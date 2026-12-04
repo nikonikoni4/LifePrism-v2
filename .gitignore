@@ -1,0 +1,62 @@
+# Local dev data & scratch (never commit)
+.local/
+.scratch/
+
+# Secrets & env
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.mobileprovision
+
+# Databases & personal data dumps
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+
+# OS junk
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Node / pnpm / Electron
+node_modules/
+.vite/
+out/
+release/
+*.tsbuildinfo
+*.log
+
+# Xcode / Swift / iOS
+DerivedData/
+.build/
+.swiftpm/
+*.xcuserstate
+*.xcscmblueprint
+xcuserdata/
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# IDE
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
