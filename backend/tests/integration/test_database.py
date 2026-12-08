@@ -40,6 +40,14 @@ def _accepts_uow(uow: UnitOfWork) -> None:
         pass
 
 
+def _seed_base_migration_dir(tmp_path: Path, name: str = "migrations") -> Path:
+    """Create an isolated migration directory containing only 0001_sync_base.sql."""
+    mig_dir = tmp_path / name
+    mig_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(default_migrations_dir() / "0001_sync_base.sql", mig_dir / "0001_sync_base.sql")
+    return mig_dir
+
+
 def test_database_pragmas_and_base_tables_on_file(tmp_path: Path) -> None:
     db_file = tmp_path / "lifeprism.db"
     clk = _FixedClock(datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC))
@@ -61,7 +69,7 @@ def test_database_pragmas_and_base_tables_on_file(tmp_path: Path) -> None:
         assert timeout == 5000
         assert {"schema_migrations", "local_meta", "sync_peer_cursors"}.issubset(tables)
         assert not hasattr(db, "connection")
-        assert len(db.newly_applied_migrations) == 1
+        assert len(db.newly_applied_migrations) >= 1
         assert db.newly_applied_migrations[0].version == 1
         assert db.newly_applied_migrations[0].applied_at == "2026-12-08T12:00:00.000000Z"
         _accepts_uow(db)
@@ -257,8 +265,7 @@ def test_instance_id_persists_across_reopen_and_rotates_on_reinstall(tmp_path: P
 
 
 def test_migrator_handles_multi_stmt_line_block_comments_triggers_and_bom(tmp_path: Path) -> None:
-    mig_dir = tmp_path / "migrations"
-    shutil.copytree(default_migrations_dir(), mig_dir)
+    mig_dir = _seed_base_migration_dir(tmp_path)
     complex_sql = (
         "\ufeff"  # Windows UTF-8 BOM
         "/* leading block comment */\n"
@@ -280,8 +287,7 @@ def test_migrator_handles_multi_stmt_line_block_comments_triggers_and_bom(tmp_pa
 
 
 def test_migrator_rejects_tamper_missing_out_of_order_and_explicit_commit(tmp_path: Path) -> None:
-    mig_dir = tmp_path / "migrations"
-    shutil.copytree(default_migrations_dir(), mig_dir)
+    mig_dir = _seed_base_migration_dir(tmp_path)
     db_file = tmp_path / "app.db"
 
     with Database(db_file, migrations_dir=mig_dir) as db:
@@ -341,8 +347,7 @@ def test_migrator_rejects_tamper_missing_out_of_order_and_explicit_commit(tmp_pa
 
 
 def test_migrator_rolls_back_partially_failing_script_atomically(tmp_path: Path) -> None:
-    mig_dir = tmp_path / "migrations"
-    shutil.copytree(default_migrations_dir(), mig_dir)
+    mig_dir = _seed_base_migration_dir(tmp_path)
     bad = mig_dir / "0002_broken.sql"
     bad.write_text(
         "CREATE TABLE should_not_exist (id TEXT PRIMARY KEY NOT NULL);\nTHIS IS INVALID SQL;\n",

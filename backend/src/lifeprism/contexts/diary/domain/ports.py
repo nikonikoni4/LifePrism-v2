@@ -1,0 +1,67 @@
+from __future__ import annotations
+
+from typing import Protocol
+
+from lifeprism.contexts.diary.domain.entities import (
+    DiaryConflictCopy,
+    DiaryEntry,
+    DiaryMirrorState,
+    DiskDiaryFile,
+)
+from lifeprism.shared import LocalDate
+
+
+class DiaryRepository(Protocol):
+    """Outbound persistence port for diary entries (defined by domain per DIP)."""
+
+    def get(self, diary_date: LocalDate) -> DiaryEntry | None: ...
+
+    def list_range(
+        self,
+        *,
+        start_date: LocalDate | None = None,
+        end_date: LocalDate | None = None,
+        keyword: str | None = None,
+        include_deleted: bool = False,
+    ) -> list[DiaryEntry]: ...
+
+    def list_all_dates(self) -> list[LocalDate]: ...
+
+    def save(self, entry: DiaryEntry) -> DiaryEntry: ...
+
+
+class DiaryConflictRepository(Protocol):
+    """Outbound persistence port for diary_conflict_copies."""
+
+    def get(self, conflict_id: str) -> DiaryConflictCopy | None: ...
+
+    def list_by_date(
+        self,
+        diary_date: LocalDate | None = None,
+        *,
+        unresolved_only: bool = False,
+    ) -> list[DiaryConflictCopy]: ...
+
+    def save(self, conflict: DiaryConflictCopy) -> DiaryConflictCopy: ...
+
+
+class DiaryMirrorStateRepository(Protocol):
+    """Outbound persistence port for Windows local-only diary_file_mirror_state."""
+
+    def get(self, diary_date: LocalDate) -> DiaryMirrorState | None: ...
+
+    def save(self, state: DiaryMirrorState) -> None: ...
+
+
+class DiaryFileStore(Protocol):
+    """Outbound filesystem port for Windows local .md diary files."""
+
+    def stat_mtime_ns(self, diary_date: LocalDate) -> int | None: ...
+
+    def read(self, diary_date: LocalDate) -> DiskDiaryFile: ...
+
+    def write_atomic(self, diary_date: LocalDate, content_md: str) -> int: ...
+
+    def remove_if_exists(self, diary_date: LocalDate) -> None: ...
+
+    def list_dates(self) -> list[LocalDate]: ...
