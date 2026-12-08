@@ -1,0 +1,471 @@
+from __future__ import annotations
+
+import ast
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+
+from lifeprism.infra.db import Database
+
+SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "lifeprism"
+
+FORBIDDEN_DOMAIN_PACKAGES = frozenset(
+    {
+        "fastapi",
+        "starlette",
+        "sqlite3",
+        "aiosqlite",
+        "sqlalchemy",
+        "litellm",
+        "openai",
+        "httpx",
+        "importlib",
+    }
+)
+LLM_ALLOWED_PREFIXES = (
+    "lifeprism.infra.llm",
+    "lifeprism.infra.asr",
+    "lifeprism.contexts.activity.application",
+    "lifeprism.contexts.memory",
+    "lifeprism.adapters.agent",
+    "lifeprism.bootstrap",
+)
+# Tables explicitly scoped to a single local device (never synced across Windows <-> iOS).
+LOCAL_ONLY_TABLES = frozenset(
+    {
+        "schema_migrations",
+        "local_meta",
+        "sync_peer_cursors",
+        "diary_file_mirror_state",
+        "screen_captures",
+    }
+)
+# Mandatory sync columns for every syncable table: col_name -> (sqlite_type, must_be_not_null)
+REQUIRED_SYNC_COLUMNS: dict[str, tuple[str, bool]] = {
+    "created_at": ("TEXT", True),
+    "updated_at": ("TEXT", True),
+    "updated_by": ("TEXT", True),
+    "deleted_at": ("TEXT", False),
+    "received_from_peer": ("TEXT", False),
+    "sync_seq": ("INTEGER", True),
+}
+
+_AUTOINCREMENT_RE = re.compile(r"\bAUTOINCREMENT\b", re.IGNORECASE)
+
+
+def _iter_python_modules() -> list[tuple[str, Path, bool]]:
+    modules: list[tuple[str, Path, bool]] = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        rel = path.relative_to(SRC_ROOT.parent).with_suffix("")
+        parts = list(rel.parts)
+        is_init = parts[-1] == "__init__"
+        if is_init:
+            parts.pop()
+        modules.append((".".join(parts), path, is_init))
+    return modules
+
+
+def _matches_prefix(mod: str, prefix: str) -> bool:
+    return mod == prefix or mod.startswith(prefix + ".")
+
+
+def _matches_any_prefix(mod: str, prefixes: tuple[str, ...]) -> bool:
+    return any(_matches_prefix(mod, p) for p in prefixes)
+
+
+def _top_package(mod: str) -> str:
+    return mod.split(".", 1)[0]
+
+
+def _resolve_relative_base(
+    mod_name: str,
+    is_package_init: bool,
+    level: int,
+    node_module: str | None,
+) -> str:
+    pkg_parts = mod_name.split(".") if is_package_init else mod_name.split(".")[:-1]
+    up = level - 1
+    if up > len(pkg_parts):
+        return node_module or ""
+    anchor = pkg_parts[: len(pkg_parts) - up] if up > 0 else pkg_parts
+    if node_module:
+        return ".".join([*anchor, node_module])
+    return ".".join(anchor)
+
+
+def _extract_imports_and_dynamic(
+    tree: ast.AST,
+    mod_name: str,
+    is_package_init: bool,
+) -> tuple[set[str], list[str]]:
+    imported: set[str] = set()
+    dynamic_calls: list[str] = []
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            base = (
+                _resolve_relative_base(mod_name, is_package_init, node.level, node.module)
+                if node.level > 0
+                else (node.module or "")
+            )
+            if base:
+                imported.add(base)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                candidate = f"{base}.{alias.name}" if base else alias.name
+                imported.add(candidate)
+        elif isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "__import__":
+                dynamic_calls.append("__import__")
+            elif isinstance(node.func, ast.Attribute) and node.func.attr == "import_module":
+                dynamic_calls.append("import_module")
+
+    return imported, dynamic_calls
+
+
+def _check_db_rollback_catches_base_exception(tree: ast.AST, mod_name: str) -> list[str]:
+    """Ensure every ROLLBACK error handler in infra/db catches BaseException (e.g. CancelledError)."""
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Try):
+            continue
+        for handler in node.handlers:
+            has_rollback = any(
+                isinstance(sub, ast.Constant)
+                and isinstance(sub.value, str)
+                and "ROLLBACK" in sub.value.upper()
+                for sub in ast.walk(handler)
+            )
+            if not has_rollback:
+                continue
+            catches_base = handler.type is None or (
+                isinstance(handler.type, ast.Name) and handler.type.id == "BaseException"
+            )
+            if not catches_base:
+                violations.append(
+                    f"{mod_name}:{handler.lineno} ROLLBACK handler must catch BaseException "
+                    f"(so asyncio.CancelledError cannot wedge SQLite transactions)"
+                )
+    return violations
+
+
+def _check_module_source(
+    mod_name: str,
+    source: str,
+    *,
+    is_package_init: bool = False,
+) -> list[str]:
+    tree = ast.parse(source, filename=mod_name)
+    imports, dynamic_calls = _extract_imports_and_dynamic(tree, mod_name, is_package_init)
+    parts = mod_name.split(".")
+    violations: list[str] = []
+
+    # 1. shared/ must stay completely free of outer layers, frameworks, and dynamic imports.
+    if _matches_prefix(mod_name, "lifeprism.shared"):
+        for dyn in dynamic_calls:
+            violations.append(f"{mod_name} must not use dynamic import {dyn!r}")
+        for imp in imports:
+            if _top_package(imp) in FORBIDDEN_DOMAIN_PACKAGES:
+                violations.append(f"{mod_name} must not import framework {imp!r}")
+            if _matches_any_prefix(
+                imp,
+                (
+                    "lifeprism.infra",
+                    "lifeprism.adapters",
+                    "lifeprism.contexts",
+                    "lifeprism.workflows",
+                    "lifeprism.bootstrap",
+                ),
+            ):
+                violations.append(f"{mod_name} must not import outer layer {imp!r}")
+
+    # 2. infra/ must never depend upward on contexts, adapters, workflows, or bootstrap.
+    if _matches_prefix(mod_name, "lifeprism.infra"):
+        for imp in imports:
+            if _matches_any_prefix(
+                imp,
+                (
+                    "lifeprism.contexts",
+                    "lifeprism.adapters",
+                    "lifeprism.workflows",
+                    "lifeprism.bootstrap",
+                ),
+            ):
+                violations.append(f"{mod_name} (infra) must not import upper layer {imp!r}")
+        if _matches_prefix(mod_name, "lifeprism.infra.db"):
+            violations.extend(_check_db_rollback_catches_base_exception(tree, mod_name))
+
+    # 3. contexts/<ctx>/... (including contexts/<ctx>/__init__.py)
+    if len(parts) >= 3 and parts[1] == "contexts":
+        ctx_name = parts[2]
+        layer = parts[3] if len(parts) >= 4 else "__init__"
+
+        if layer in {"domain", "application"}:
+            for dyn in dynamic_calls:
+                violations.append(f"{mod_name} ({layer}) must not use dynamic import {dyn!r}")
+
+        for imp in imports:
+            if _matches_any_prefix(
+                imp, ("lifeprism.workflows", "lifeprism.bootstrap", "lifeprism.adapters")
+            ):
+                violations.append(f"{mod_name} must not import {imp!r}")
+
+            if layer == "domain":
+                if _top_package(imp) in FORBIDDEN_DOMAIN_PACKAGES:
+                    violations.append(f"{mod_name} (domain) must not import {imp!r}")
+                if _matches_any_prefix(
+                    imp,
+                    (
+                        "lifeprism.infra",
+                        f"lifeprism.contexts.{ctx_name}.application",
+                        f"lifeprism.contexts.{ctx_name}.infra",
+                    ),
+                ):
+                    violations.append(f"{mod_name} (domain) must not import {imp!r}")
+
+            if layer == "application":
+                if _top_package(imp) in FORBIDDEN_DOMAIN_PACKAGES:
+                    violations.append(f"{mod_name} (application) must not import {imp!r}")
+                if _matches_any_prefix(
+                    imp,
+                    (
+                        "lifeprism.infra",
+                        f"lifeprism.contexts.{ctx_name}.infra",
+                    ),
+                ):
+                    violations.append(f"{mod_name} (application) must not import {imp!r}")
+
+            # Cross-context isolation: disallow importing another context's domain/infra internals.
+            if _matches_prefix(imp, "lifeprism.contexts"):
+                imp_parts = imp.split(".")
+                if len(imp_parts) >= 4 and imp_parts[2] != ctx_name:
+                    other_layer = imp_parts[3]
+                    is_report_read_infra = ctx_name == "report" and layer == "infra"
+                    if other_layer in {"domain", "infra"} and not is_report_read_infra:
+                        violations.append(f"{mod_name} must not cross-import internal {imp!r}")
+
+    # 4. workflows/ (including workflows/__init__.py)
+    if _matches_prefix(mod_name, "lifeprism.workflows"):
+        for imp in imports:
+            if (
+                _matches_prefix(imp, "lifeprism.workflows")
+                and imp != mod_name
+                and not is_package_init
+            ):
+                violations.append(f"{mod_name} must not import sibling workflow {imp!r}")
+            if _matches_any_prefix(imp, ("lifeprism.adapters", "lifeprism.infra")):
+                violations.append(f"{mod_name} must not import {imp!r}")
+
+    # 5. infra.llm isolation (segment-aware prefix matching)
+    for imp in imports:
+        if _matches_prefix(imp, "lifeprism.infra.llm") and not _matches_any_prefix(
+            mod_name, LLM_ALLOWED_PREFIXES
+        ):
+            violations.append(f"{mod_name} is not allowed to import {imp!r}")
+
+    return violations
+
+
+def test_import_layer_boundaries() -> None:
+    """Enforce DDD / Hexagonal dependency direction across src/lifeprism/ via AST scan."""
+    violations: list[str] = []
+    for mod_name, path, is_init in _iter_python_modules():
+        source = path.read_text(encoding="utf-8")
+        violations.extend(_check_module_source(mod_name, source, is_package_init=is_init))
+    assert not violations, "Architecture boundary violations:\n" + "\n".join(violations)
+
+
+def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
+    """Negative self-test guaranteeing AST boundary rules cannot be trivially bypassed."""
+    # 1. Relative imports (including `from .. import infra` where node.module is None)
+    assert _check_module_source("lifeprism.shared.x", "from ..infra.db import Database")
+    assert _check_module_source("lifeprism.shared.x", "from .. import infra")
+    assert _check_module_source("lifeprism.contexts.diary.domain.entry", "from ..infra import repo")
+    # 2. Parent-package submodule imports via alias.name
+    assert _check_module_source("lifeprism.shared.x", "from lifeprism import infra")
+    assert _check_module_source(
+        "lifeprism.contexts.diary.application.svc", "from lifeprism.contexts.diary import infra"
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.diary.application.svc",
+        "from lifeprism.contexts.habits import domain",
+    )
+    # 3. Dynamic imports in domain/shared/application
+    assert _check_module_source(
+        "lifeprism.contexts.diary.domain.entry",
+        "import importlib\nimportlib.import_module('sqlite3')",
+    )
+    assert _check_module_source("lifeprism.shared.x", "__import__('fastapi')")
+    # 4. Upward dependency from infra -> contexts/adapters
+    assert _check_module_source(
+        "lifeprism.infra.db.database", "from lifeprism.contexts.diary import domain"
+    )
+    # 5. Segment-aware LLM prefix check (memory_extra must NOT match memory)
+    assert _check_module_source(
+        "lifeprism.contexts.memory_extra.service", "from lifeprism.infra.llm import port"
+    )
+    assert not _check_module_source(
+        "lifeprism.contexts.memory.service", "from lifeprism.infra.llm import port"
+    )
+    # 6. infra/db ROLLBACK handler catching Exception instead of BaseException
+    bad_tx = "try:\n    conn.execute('BEGIN')\nexcept Exception:\n    conn.execute('ROLLBACK')\n"
+    assert _check_module_source("lifeprism.infra.db.database", bad_tx)
+    good_tx = (
+        "try:\n    conn.execute('BEGIN')\nexcept BaseException:\n    conn.execute('ROLLBACK')\n"
+    )
+    assert not _check_module_source("lifeprism.infra.db.database", good_tx)
+
+
+def _strip_sql_comments_and_strings(sql: str) -> str:
+    """Remove comments and quoted literals before token-level DDL inspections."""
+    out: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            i += 2
+            while i < n and sql[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            end = sql.find("*/", i + 2)
+            i = n if end == -1 else end + 2
+            out.append(" ")
+            continue
+        if ch in {"'", '"', "`"}:
+            quote = ch
+            i += 1
+            while i < n:
+                if sql[i] == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        i += 2
+                        continue
+                    i += 1
+                    break
+                i += 1
+            out.append(" ")
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _check_syncable_schema_contract(conn: sqlite3.Connection) -> list[str]:
+    """Validate SQLite metadata for all non-local tables against LifePrism v2 sync invariants."""
+    errors: list[str] = []
+    rows = conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+    ).fetchall()
+    for row in rows:
+        name = str(row["name"])
+        ddl_clean = _strip_sql_comments_and_strings(str(row["sql"] or ""))
+        if _AUTOINCREMENT_RE.search(ddl_clean):
+            errors.append(f"Table {name!r} uses forbidden AUTOINCREMENT primary key")
+        if name in LOCAL_ONLY_TABLES:
+            continue
+
+        quoted = name.replace('"', '""')
+        col_rows = conn.execute(f'PRAGMA table_info("{quoted}")').fetchall()
+        cols = {
+            str(c["name"]): (str(c["type"]).upper(), bool(c["notnull"]), int(c["pk"]))
+            for c in col_rows
+        }
+        pk_cols = [cname for cname, (_, _, pk) in cols.items() if pk > 0]
+        if not pk_cols:
+            errors.append(f"Syncable table {name!r} has no PRIMARY KEY")
+        for pk_col in pk_cols:
+            pk_type, pk_notnull, _ = cols[pk_col]
+            if pk_type != "TEXT":
+                errors.append(
+                    f"Syncable table {name!r} PK column {pk_col!r} must be TEXT, got {pk_type}"
+                )
+            if not pk_notnull:
+                errors.append(
+                    f"Syncable table {name!r} TEXT PK column {pk_col!r} must declare NOT NULL "
+                    f"(SQLite allows NULL in TEXT PRIMARY KEY otherwise)"
+                )
+
+        for req_col, (req_type, must_not_null) in REQUIRED_SYNC_COLUMNS.items():
+            if req_col not in cols:
+                errors.append(f"Syncable table {name!r} is missing required column {req_col!r}")
+                continue
+            col_type, col_notnull, _ = cols[req_col]
+            if col_type != req_type:
+                errors.append(
+                    f"Syncable table {name!r} column {req_col!r} must be {req_type}, got {col_type}"
+                )
+            if must_not_null and not col_notnull:
+                errors.append(f"Syncable table {name!r} column {req_col!r} must declare NOT NULL")
+    return errors
+
+
+def test_real_migrations_satisfy_schema_contract() -> None:
+    with Database(":memory:", device_prefix="schema-check") as db, db.read() as conn:
+        errors = _check_syncable_schema_contract(conn)
+        assert not errors, "Schema contract violations:\n" + "\n".join(errors)
+
+
+def test_schema_contract_checker_catches_non_compliant_tables() -> None:
+    """Negative self-test guaranteeing the schema meta-test catches all key SQLite traps."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("CREATE TABLE bad_auto (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT)")
+        conn.execute(
+            """
+            CREATE TABLE bad_nullable_pk_and_types (
+                id TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                deleted_at TEXT,
+                received_from_peer TEXT,
+                sync_seq TEXT NOT NULL
+            )
+            """
+        )
+        errors = _check_syncable_schema_contract(conn)
+        assert any("bad_auto" in e and "AUTOINCREMENT" in e for e in errors)
+        assert any(
+            "bad_nullable_pk_and_types" in e and "must declare NOT NULL" in e for e in errors
+        )
+        assert any("created_at" in e and "must be TEXT" in e for e in errors)
+        assert any("sync_seq" in e and "must be INTEGER" in e for e in errors)
+    finally:
+        conn.close()
+
+
+def test_cold_importing_all_modules_in_subprocess_has_no_disk_side_effects(
+    tmp_path: Path,
+) -> None:
+    """Run a clean Python subprocess (no sys.modules cache) importing every package module."""
+    module_names = [mod_name for mod_name, _, _ in _iter_python_modules()]
+    assert len(module_names) >= 5
+    script = (
+        "import importlib, json, sys\n"
+        f"mods = {module_names!r}\n"
+        "for m in mods:\n"
+        "    importlib.import_module(m)\n"
+        "print(json.dumps({'imported': len(mods)}))\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(SRC_ROOT.parent)
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert f'"imported": {len(module_names)}' in result.stdout
+    assert list(tmp_path.iterdir()) == []

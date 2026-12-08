@@ -1,0 +1,75 @@
+"""Shared Kernel: minimal, framework-free building blocks shared across contexts."""
+
+from lifeprism.shared.errors import (
+    ConflictError,
+    DomainError,
+    InvalidTransitionError,
+    NotFoundError,
+    ValidationError,
+)
+from lifeprism.shared.ids import (
+    InstanceId,
+    LocalDate,
+    Sha256Hex,
+    UtcTimestamp,
+    new_uuid7,
+    parse_local_date,
+    sha256_bytes,
+    sha256_text,
+    validate_sha256,
+)
+from lifeprism.shared.time import (
+    ClockPort,
+    SystemClock,
+    format_utc_us,
+    hlc_next,
+    parse_utc_us,
+)
+from lifeprism.shared.uow import UnitOfWork
+from lifeprism.shared.versioning import (
+    VersionVector,
+    canonical_vv,
+    dot_seen,
+    dumps_vv,
+    loads_vv,
+    vv_eq,
+    vv_get,
+    vv_inc,
+    vv_leq,
+    vv_merge,
+    vv_strict_lt,
+)
+
+__all__ = [
+    "ClockPort",
+    "ConflictError",
+    "DomainError",
+    "InstanceId",
+    "InvalidTransitionError",
+    "LocalDate",
+    "NotFoundError",
+    "Sha256Hex",
+    "SystemClock",
+    "UnitOfWork",
+    "UtcTimestamp",
+    "ValidationError",
+    "VersionVector",
+    "canonical_vv",
+    "dot_seen",
+    "dumps_vv",
+    "format_utc_us",
+    "hlc_next",
+    "loads_vv",
+    "new_uuid7",
+    "parse_local_date",
+    "parse_utc_us",
+    "sha256_bytes",
+    "sha256_text",
+    "validate_sha256",
+    "vv_eq",
+    "vv_get",
+    "vv_inc",
+    "vv_leq",
+    "vv_merge",
+    "vv_strict_lt",
+]
