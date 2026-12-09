@@ -26,14 +26,24 @@ from lifeprism.shared import (
     dumps_vv,
     format_utc_us,
     loads_vv,
+    require_identifier,
+    require_sqlite_non_neg_int,
     validate_sha256,
 )
 
+# Authoritative registry checked by architecture tests against all non-local SQLite tables.
+SYNCED_TABLES: frozenset[str] = frozenset(
+    {
+        "diary",
+        "diary_conflict_copies",
+        "media_attachments",
+    }
+)
 
-def _check_non_neg_seq(value: int, label: str) -> int:
-    if isinstance(value, bool) or value < 0:
-        raise ValueError(f"{label} must be a non-negative int, got {value!r}")
-    return value
+
+def _read_seq_from_conn(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT value FROM local_meta WHERE key = 'current_sync_seq'").fetchone()
+    return int(row["value"]) if row is not None else 0
 
 
 class SqliteSyncStore:
@@ -52,6 +62,7 @@ class SqliteSyncStore:
     # ---- Peer Cursors (keyed by unique per-DB epoch instance_id) ----
 
     def get_cursor(self, peer_instance_id: InstanceId) -> SyncCursor:
+        peer_str = require_identifier(str(peer_instance_id), "peer_instance_id")
         with self._db.read() as conn:
             row = conn.execute(
                 """
@@ -59,10 +70,10 @@ class SqliteSyncStore:
                 FROM sync_peer_cursors
                 WHERE peer_instance_id = ?
                 """,
-                (str(peer_instance_id),),
+                (peer_str,),
             ).fetchone()
         if row is None:
-            return SyncCursor(peer_instance_id=peer_instance_id)
+            return SyncCursor(peer_instance_id=InstanceId(peer_str))
         return SyncCursor(
             peer_instance_id=InstanceId(str(row["peer_instance_id"])),
             last_pulled_seq=int(row["last_pulled_seq"]),
@@ -80,38 +91,38 @@ class SqliteSyncStore:
         peer_instance_id: InstanceId,
         seq: int,
     ) -> None:
-        checked = _check_non_neg_seq(seq, "last_pulled_seq")
-        cur = self.get_cursor(peer_instance_id)
-        new_pulled = max(cur.last_pulled_seq, checked)
-        now = format_utc_us(self._db.clock.now_utc())
+        peer_str = require_identifier(str(peer_instance_id), "peer_instance_id")
+        checked = require_sqlite_non_neg_int(seq, "last_pulled_seq")
+        now = str(format_utc_us(self._db.clock.now_utc()))
         conn.execute(
             """
             INSERT INTO sync_peer_cursors(
                 peer_instance_id, last_pulled_seq, last_pushed_seq, last_synced_at
-            ) VALUES (?, ?, ?, ?)
+            ) VALUES (?, ?, 0, ?)
             ON CONFLICT(peer_instance_id) DO UPDATE SET
-                last_pulled_seq = excluded.last_pulled_seq,
+                last_pulled_seq = max(sync_peer_cursors.last_pulled_seq, excluded.last_pulled_seq),
                 last_synced_at = excluded.last_synced_at
             """,
-            (str(peer_instance_id), new_pulled, cur.last_pushed_seq, str(now)),
+            (peer_str, checked, now),
         )
 
     def advance_pushed_seq(self, peer_instance_id: InstanceId, seq: int) -> None:
-        checked = _check_non_neg_seq(seq, "last_pushed_seq")
+        peer_str = require_identifier(str(peer_instance_id), "peer_instance_id")
+        checked = require_sqlite_non_neg_int(seq, "last_pushed_seq")
         with self._db.transaction() as conn:
-            cur = self.get_cursor(peer_instance_id)
-            new_pushed = max(cur.last_pushed_seq, checked)
-            now = format_utc_us(self._db.clock.now_utc())
+            now = str(format_utc_us(self._db.clock.now_utc()))
             conn.execute(
                 """
                 INSERT INTO sync_peer_cursors(
                     peer_instance_id, last_pulled_seq, last_pushed_seq, last_synced_at
-                ) VALUES (?, ?, ?, ?)
+                ) VALUES (?, 0, ?, ?)
                 ON CONFLICT(peer_instance_id) DO UPDATE SET
-                    last_pushed_seq = excluded.last_pushed_seq,
+                    last_pushed_seq = max(
+                        sync_peer_cursors.last_pushed_seq, excluded.last_pushed_seq
+                    ),
                     last_synced_at = excluded.last_synced_at
                 """,
-                (str(peer_instance_id), cur.last_pulled_seq, new_pushed, str(now)),
+                (peer_str, checked, now),
             )
 
     # ---- Row Mappers ----
@@ -247,6 +258,11 @@ class SqliteSyncStore:
                 received_from_peer, sync_seq
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
+                diary_date = excluded.diary_date,
+                content_md = excluded.content_md,
+                content_hash = excluded.content_hash,
+                source_device = excluded.source_device,
+                source_updated_at = excluded.source_updated_at,
                 resolved_at = excluded.resolved_at,
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
@@ -325,19 +341,15 @@ class SqliteSyncStore:
         since_seq: int,
         target_peer_id: InstanceId,
     ) -> SyncChangesBatch:
-        """Extract all syncable rows > since_seq from a single locked read snapshot.
+        """Extract all syncable rows > since_seq from a single BEGIN DEFERRED WAL snapshot.
 
         Suppresses 2-node echo via `received_from_peer != target_peer_id` while preserving
         3-node relay forwarding (rows received from peer B ARE forwarded to peer C).
         """
-        checked_since = _check_non_neg_seq(since_seq, "since_seq")
-        peer_str = str(target_peer_id)
+        checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
+        peer_str = require_identifier(str(target_peer_id), "target_peer_id")
         with self._db.read() as conn:
-            seq_row = conn.execute(
-                "SELECT value FROM local_meta WHERE key = 'current_sync_seq'"
-            ).fetchone()
-            max_seq = int(seq_row["value"]) if seq_row is not None else 0
-
+            max_seq = _read_seq_from_conn(conn)
             diaries = tuple(
                 self._row_to_diary(r)
                 for r in conn.execute(
@@ -438,6 +450,8 @@ class SqliteSyncStore:
                     seq = self._db.next_sync_seq()
                     self._upsert_conflict(conn, replace(merged_c, sync_seq=seq))
                     mutated += 1
+                    if merged_c.received_from_peer is None:
+                        generated_local_merges += 1
 
             for remote_m in batch.media:
                 row_m = conn.execute(
@@ -450,11 +464,13 @@ class SqliteSyncStore:
                     seq = self._db.next_sync_seq()
                     self._upsert_media(conn, replace(merged_m, sync_seq=seq))
                     mutated += 1
+                    if merged_m.received_from_peer is None:
+                        generated_local_merges += 1
 
             if advance_pull_cursor:
                 self._advance_pulled_seq_in_tx(conn, peer, batch.max_seq)
 
-            local_seq = self._db.current_sync_seq()
+            local_seq = _read_seq_from_conn(conn)
 
         return BatchApplyResult(
             mutated=mutated,
@@ -464,13 +480,20 @@ class SqliteSyncStore:
         )
 
     def active_blob_hashes(self) -> list[Sha256Hex]:
+        return sorted(self.active_blob_sizes().keys())
+
+    def active_blob_sizes(self) -> dict[Sha256Hex, frozenset[int]]:
         with self._db.read() as conn:
             rows = conn.execute(
                 """
-                SELECT DISTINCT sha256
+                SELECT DISTINCT sha256, size_bytes
                 FROM media_attachments
                 WHERE deleted_at IS NULL
-                ORDER BY sha256 ASC
+                ORDER BY sha256 ASC, size_bytes ASC
                 """
             ).fetchall()
-        return [validate_sha256(str(r["sha256"])) for r in rows]
+        grouped: dict[Sha256Hex, set[int]] = {}
+        for r in rows:
+            sha = validate_sha256(str(r["sha256"]))
+            grouped.setdefault(sha, set()).add(int(r["size_bytes"]))
+        return {sha: frozenset(sizes) for sha, sizes in grouped.items()}

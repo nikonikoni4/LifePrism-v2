@@ -9,6 +9,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from lifeprism.shared import (
+    SQLITE_INT64_MAX,
     ConflictError,
     DomainError,
     InvalidTransitionError,
@@ -23,8 +24,12 @@ from lifeprism.shared import (
     hlc_next,
     loads_vv,
     new_uuid7,
+    normalize_lf,
     parse_local_date,
     parse_utc_us,
+    require_identifier,
+    require_sqlite_non_neg_int,
+    require_valid_utf8,
     sha256_bytes,
     sha256_text,
     validate_sha256,
@@ -162,17 +167,17 @@ def test_version_vector_rejects_booleans_and_negative_counters_everywhere(
     bad_val: int | bool,
 ) -> None:
     bad_vv = cast(dict[str, int], {"win#1": bad_val})
-    with pytest.raises(ValueError, match=r"not bool|non-negative"):
+    with pytest.raises(ValueError, match=r"not bool|between 0"):
         canonical_vv(bad_vv)
-    with pytest.raises(ValueError, match=r"not bool|non-negative"):
+    with pytest.raises(ValueError, match=r"not bool|between 0"):
         vv_inc(bad_vv, "win#1")
-    with pytest.raises(ValueError, match=r"not bool|non-negative"):
+    with pytest.raises(ValueError, match=r"not bool|between 0"):
         vv_merge(bad_vv, {})
-    with pytest.raises(ValueError, match=r"not bool|non-negative"):
+    with pytest.raises(ValueError, match=r"not bool|between 0"):
         vv_leq({}, bad_vv)
-    with pytest.raises(ValueError, match=r"not bool|non-negative"):
+    with pytest.raises(ValueError, match=r"not bool|between 0"):
         vv_eq({}, bad_vv)
-    with pytest.raises(ValueError, match=r"not bool|non-negative"):
+    with pytest.raises(ValueError, match=r"not bool|between 0"):
         dot_seen("win#1", cast(int, bad_val), {})
 
 
@@ -194,7 +199,7 @@ def test_version_vector_dot_and_json_validation() -> None:
         vv_get(v2, "")
 
     for bad_json in ("[]", '{"a": true}', '{"a": -1}', '{"": 0}', '{"": 1}', '{"a": "1"}'):
-        with pytest.raises(ValueError, match=r"version_json|non-negative|not bool"):
+        with pytest.raises(ValueError, match=r"version_json|between 0|not bool|non-empty"):
             loads_vv(bad_json)
 
 
@@ -236,3 +241,26 @@ def test_epoch_ns_to_utc_exact_microsecond_precision_and_validation() -> None:
     naive = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC).replace(tzinfo=None)
     with pytest.raises(ValueError, match="Naive clamp_max"):
         epoch_ns_to_utc(epoch_ns, clamp_max=naive)
+
+
+def test_shared_validation_helpers_and_vv_hardening() -> None:
+    assert normalize_lf("a\r\nb\rc\n") == "a\nb\nc\n"
+    assert require_valid_utf8("你好 🌍", "msg") == "你好 🌍"
+    assert require_identifier("win#abc", "id") == "win#abc"
+    assert require_sqlite_non_neg_int(0, "seq") == 0
+    assert require_sqlite_non_neg_int(SQLITE_INT64_MAX, "seq") == SQLITE_INT64_MAX
+
+    with pytest.raises(ValueError, match="valid UTF-8"):
+        require_valid_utf8("bad\ud800", "msg")
+    for bad_id in ("", "   ", " win#1", "win#1 ", "win\ud800"):
+        with pytest.raises(ValueError, match=r"non-empty|valid UTF-8"):
+            require_identifier(bad_id, "actor")
+    for bad_int in (True, False, -1, 1.5, "1", SQLITE_INT64_MAX + 1):
+        with pytest.raises(ValueError, match=r"not bool|between 0"):
+            require_sqlite_non_neg_int(bad_int, "seq")
+
+    for bad_actor in ("", "   ", " win#1 ", "win\ud800"):
+        with pytest.raises(ValueError, match=r"non-empty|valid UTF-8"):
+            canonical_vv({bad_actor: 1})
+    with pytest.raises(ValueError, match="between 0"):
+        canonical_vv({"win#1": SQLITE_INT64_MAX + 1})

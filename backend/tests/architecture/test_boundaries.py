@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from lifeprism.contexts.sync.infra import SYNCED_TABLES
 from lifeprism.infra.db import Database
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "lifeprism"
@@ -37,8 +38,33 @@ FORBIDDEN_PURE_LAYER_PACKAGES = frozenset(
         "time",
         "http",
         "urllib",
+        "asyncio",
+        "ssl",
+        "aiohttp",
+        "requests",
+        "websockets",
+        "zeroconf",
     }
 )
+FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
+    {
+        "fastapi",
+        "starlette",
+        "httpx",
+        "http",
+        "urllib",
+        "socket",
+        "ssl",
+        "aiohttp",
+        "requests",
+        "websockets",
+        "zeroconf",
+        "openai",
+        "litellm",
+        "sqlalchemy",
+    }
+)
+ALLOWED_CONTEXT_LAYERS = frozenset({"domain", "application", "infra"})
 _FORBIDDEN_WALL_CLOCK_ATTRS = frozenset({"fromtimestamp", "utcfromtimestamp", "utcnow"})
 _FORBIDDEN_DATETIME_NOW_ATTRS = frozenset({"now", "today"})
 LLM_ALLOWED_PREFIXES = (
@@ -185,13 +211,16 @@ def _check_forbidden_wall_clock_calls(tree: ast.AST, mod_name: str) -> list[str]
                     f"{mod_name}:{node.lineno} must not call .{func.attr}() directly "
                     f"(use ClockPort or shared.epoch_ns_to_utc)"
                 )
-            elif (
-                func.attr in _FORBIDDEN_DATETIME_NOW_ATTRS
-                and isinstance(func.value, ast.Name)
-                and func.value.id in {"datetime", "date"}
+            elif func.attr in _FORBIDDEN_DATETIME_NOW_ATTRS and (
+                (isinstance(func.value, ast.Name) and func.value.id in {"datetime", "date"})
+                or (
+                    isinstance(func.value, ast.Attribute)
+                    and func.value.attr in {"datetime", "date"}
+                )
             ):
+                owner = func.value.id if isinstance(func.value, ast.Name) else func.value.attr
                 violations.append(
-                    f"{mod_name}:{node.lineno} must not call {func.value.id}.{func.attr}() "
+                    f"{mod_name}:{node.lineno} must not call {owner}.{func.attr}() "
                     f"(inject ClockPort instead)"
                 )
     return violations
@@ -246,9 +275,17 @@ def _check_module_source(
     # 3. contexts/<ctx>/... (including contexts/<ctx>/__init__.py)
     if len(parts) >= 3 and parts[1] == "contexts":
         ctx_name = parts[2]
-        layer = parts[3] if len(parts) >= 4 else "__init__"
+        layer = (
+            parts[3] if len(parts) >= 4 else ("__init__" if is_package_init else "__root_file__")
+        )
 
-        if layer in {"domain", "application"}:
+        if layer not in ALLOWED_CONTEXT_LAYERS and layer != "__init__":
+            violations.append(
+                f"{mod_name} sits in disallowed context sublayer {layer!r}; "
+                f"place modules inside domain/, application/, or infra/"
+            )
+
+        if layer in {"domain", "application", "__init__"}:
             for dyn in dynamic_calls:
                 violations.append(f"{mod_name} ({layer}) must not use dynamic import {dyn!r}")
             violations.extend(_check_forbidden_wall_clock_calls(tree, mod_name))
@@ -258,6 +295,15 @@ def _check_module_source(
                 imp, ("lifeprism.workflows", "lifeprism.bootstrap", "lifeprism.adapters")
             ):
                 violations.append(f"{mod_name} must not import {imp!r}")
+
+            if layer == "__init__":
+                if (
+                    _top_package(imp) in FORBIDDEN_DOMAIN_PACKAGES
+                    or _top_package(imp) in FORBIDDEN_PURE_LAYER_PACKAGES
+                ):
+                    violations.append(f"{mod_name} (__init__) must not import {imp!r}")
+                if _matches_any_prefix(imp, ("lifeprism.infra",)):
+                    violations.append(f"{mod_name} (__init__) must not import {imp!r}")
 
             if layer == "domain":
                 if _top_package(imp) in FORBIDDEN_DOMAIN_PACKAGES:
@@ -289,26 +335,37 @@ def _check_module_source(
                     ),
                 ):
                     violations.append(f"{mod_name} (application) must not import {imp!r}")
-                # DIP: application services must not directly import concrete sibling *Service
-                # classes; depend on a narrow Protocol port instead.
+                # DIP: application modules must not directly import concrete sibling
+                # *Service / *Engine classes; depend on a narrow Protocol port instead.
                 app_prefix = f"lifeprism.contexts.{ctx_name}.application."
+                leaf = imp.rsplit(".", 1)[-1]
                 if (
                     not is_package_init
                     and imp.startswith(app_prefix)
-                    and imp.rsplit(".", 1)[-1].endswith("Service")
+                    and leaf.endswith(("Service", "Engine"))
                 ):
                     violations.append(
                         f"{mod_name} (application) must not import concrete sibling service "
                         f"{imp!r}; depend on a Protocol port instead"
                     )
 
-            # Cross-context isolation: disallow importing another context's domain/infra internals.
+            if layer == "infra" and _top_package(imp) in FORBIDDEN_CONTEXT_INFRA_PACKAGES:
+                violations.append(
+                    f"{mod_name} (infra) must not import web/network/LLM package {imp!r} "
+                    f"(network adapters belong in top-layer adapters/)"
+                )
+
+            # Cross-context isolation: block 3-segment package imports, domain/infra internals,
+            # and ALL cross-context imports into/from contexts.sync.
             if _matches_prefix(imp, "lifeprism.contexts"):
                 imp_parts = imp.split(".")
-                if len(imp_parts) >= 4 and imp_parts[2] != ctx_name:
-                    other_layer = imp_parts[3]
+                if len(imp_parts) >= 3 and imp_parts[2] != ctx_name:
+                    other_layer = imp_parts[3] if len(imp_parts) >= 4 else "__init__"
                     is_report_read_infra = ctx_name == "report" and layer == "infra"
-                    if other_layer in {"domain", "infra"} and not is_report_read_infra:
+                    if ctx_name == "sync" or layer in {"domain", "infra", "__init__"}:
+                        if not is_report_read_infra:
+                            violations.append(f"{mod_name} must not cross-import context {imp!r}")
+                    elif other_layer != "application":
                         violations.append(f"{mod_name} must not cross-import internal {imp!r}")
 
     # 4. workflows/ (including workflows/__init__.py)
@@ -367,12 +424,14 @@ def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
     assert _check_module_source(
         "lifeprism.infra.db.database", "from lifeprism.contexts.diary import domain"
     )
-    # 5. Segment-aware LLM prefix check (memory_extra must NOT match memory)
+    # 5. Segment-aware LLM prefix check (agent_extra must NOT match agent)
     assert _check_module_source(
-        "lifeprism.contexts.memory_extra.service", "from lifeprism.infra.llm import port"
+        "lifeprism.adapters.agent_extra.runner",
+        "from lifeprism.infra.llm import port",
     )
     assert not _check_module_source(
-        "lifeprism.contexts.memory.service", "from lifeprism.infra.llm import port"
+        "lifeprism.adapters.agent.runner",
+        "from lifeprism.infra.llm import port",
     )
     # 6. infra/db ROLLBACK handler catching Exception instead of BaseException
     bad_tx = "try:\n    conn.execute('BEGIN')\nexcept Exception:\n    conn.execute('ROLLBACK')\n"
@@ -403,6 +462,29 @@ def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
         "lifeprism.contexts.diary.application",
         "from lifeprism.contexts.diary.application.mirror_service import DiaryMirrorService",
         is_package_init=True,
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.sync.application.other",
+        "from lifeprism.contexts.sync.application.engine import SyncEngine",
+    )
+    # 9. Aliased module wall-clock call (dt.datetime.now) caught
+    assert _check_module_source(
+        "lifeprism.contexts.diary.domain.x",
+        "import datetime as dt\nnow = dt.datetime.now(dt.UTC)",
+    )
+    # 10. Web/network/LLM packages forbidden in contexts/*/infra (adapters belong in adapters/)
+    assert _check_module_source("lifeprism.contexts.sync.infra.http_client", "import httpx")
+    assert _check_module_source("lifeprism.contexts.sync.infra.router", "import fastapi")
+    # 11. Stray top-level context file / disallowed sublayer caught
+    assert _check_module_source("lifeprism.contexts.diary.stray", "x = 1")
+    # 12. 3-segment cross-context import and sync cross-context import caught
+    assert _check_module_source(
+        "lifeprism.contexts.diary.application.svc",
+        "from lifeprism.contexts import media",
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.sync.application.engine",
+        "from lifeprism.contexts.diary.application import DiaryService",
     )
 
 
@@ -514,6 +596,17 @@ def test_real_migrations_satisfy_schema_contract() -> None:
     with Database(":memory:", device_prefix="schema-check") as db, db.read() as conn:
         errors = _check_syncable_schema_contract(conn)
         assert not errors, "Schema contract violations:\n" + "\n".join(errors)
+
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+        discovered_syncable = {
+            str(r["name"]) for r in rows if str(r["name"]) not in LOCAL_ONLY_TABLES
+        }
+        assert discovered_syncable == SYNCED_TABLES, (
+            f"Every syncable SQLite table must be registered in SqliteSyncStore.SYNCED_TABLES! "
+            f"db={sorted(discovered_syncable)} vs SYNCED_TABLES={sorted(SYNCED_TABLES)}"
+        )
 
 
 def test_schema_contract_checker_catches_non_compliant_tables() -> None:

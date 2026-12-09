@@ -5,7 +5,7 @@
 --   3. diary_file_mirror_state (Windows local-only, never synced)
 
 CREATE TABLE IF NOT EXISTS diary (
-    date               TEXT PRIMARY KEY NOT NULL,
+    date               TEXT PRIMARY KEY NOT NULL CHECK (length(date) = 10),
     content_md         TEXT NOT NULL DEFAULT '',
     content_hash       TEXT NOT NULL,
     word_count         INTEGER NOT NULL DEFAULT 0 CHECK (word_count >= 0),
@@ -14,16 +14,21 @@ CREATE TABLE IF NOT EXISTS diary (
     version_json       TEXT NOT NULL DEFAULT '{}',
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL,
-    updated_by         TEXT NOT NULL CHECK (length(updated_by) > 0),
+    updated_by         TEXT NOT NULL CHECK (length(trim(updated_by)) > 0 AND updated_by = trim(updated_by)),
     deleted_at         TEXT DEFAULT NULL,
-    received_from_peer TEXT DEFAULT NULL,
+    received_from_peer TEXT DEFAULT NULL CHECK (
+        received_from_peer IS NULL
+        OR (length(trim(received_from_peer)) > 0 AND received_from_peer = trim(received_from_peer))
+    ),
     sync_seq           INTEGER NOT NULL CHECK (sync_seq >= 0),
     CHECK (
         (
             deleted_at IS NULL
-            AND length(dot_actor) > 0
+            AND length(trim(dot_actor)) > 0
+            AND dot_actor = trim(dot_actor)
             AND dot_seq >= 1
-            AND length(content_hash) > 0
+            AND length(content_hash) = 64
+            AND content_hash NOT GLOB '*[^0-9a-f]*'
         )
         OR
         (
@@ -40,18 +45,27 @@ CREATE TABLE IF NOT EXISTS diary (
 CREATE INDEX IF NOT EXISTS idx_diary_sync_seq ON diary(sync_seq);
 
 CREATE TABLE IF NOT EXISTS diary_conflict_copies (
-    id                 TEXT PRIMARY KEY NOT NULL CHECK (length(id) > 0),
-    diary_date         TEXT NOT NULL,
+    id                 TEXT PRIMARY KEY NOT NULL CHECK (length(trim(id)) > 0 AND id = trim(id)),
+    diary_date         TEXT NOT NULL CHECK (length(diary_date) = 10),
     content_md         TEXT NOT NULL,
-    content_hash       TEXT NOT NULL CHECK (length(content_hash) > 0),
-    source_device      TEXT NOT NULL CHECK (length(source_device) > 0),
+    content_hash       TEXT NOT NULL CHECK (
+        length(content_hash) = 64 AND content_hash NOT GLOB '*[^0-9a-f]*'
+    ),
+    source_device      TEXT NOT NULL CHECK (
+        length(trim(source_device)) > 0 AND source_device = trim(source_device)
+    ),
     source_updated_at  TEXT NOT NULL,
     resolved_at        TEXT DEFAULT NULL,
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL,
-    updated_by         TEXT NOT NULL CHECK (length(updated_by) > 0),
+    updated_by         TEXT NOT NULL CHECK (
+        length(trim(updated_by)) > 0 AND updated_by = trim(updated_by)
+    ),
     deleted_at         TEXT DEFAULT NULL,
-    received_from_peer TEXT DEFAULT NULL,
+    received_from_peer TEXT DEFAULT NULL CHECK (
+        received_from_peer IS NULL
+        OR (length(trim(received_from_peer)) > 0 AND received_from_peer = trim(received_from_peer))
+    ),
     sync_seq           INTEGER NOT NULL CHECK (sync_seq >= 0)
 );
 
@@ -59,7 +73,7 @@ CREATE INDEX IF NOT EXISTS idx_diary_conflicts_date ON diary_conflict_copies(dia
 CREATE INDEX IF NOT EXISTS idx_diary_conflicts_sync_seq ON diary_conflict_copies(sync_seq);
 
 CREATE TABLE IF NOT EXISTS diary_file_mirror_state (
-    diary_date         TEXT PRIMARY KEY NOT NULL,
+    diary_date         TEXT PRIMARY KEY NOT NULL CHECK (length(diary_date) = 10),
     file_mtime_ns      INTEGER NOT NULL,
     file_size          INTEGER NOT NULL DEFAULT 0 CHECK (file_size >= 0),
     last_mirrored_hash TEXT NOT NULL,

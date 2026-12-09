@@ -488,3 +488,69 @@ def test_real_user_data_guard_blocks_bypasses(
 
     with pytest.raises(ValueError, match="device_prefix"):
         Settings(paths=AppPaths(data_dir=tmp_path / "ok"), device_prefix="win#bad")
+    with pytest.raises(ValueError, match="device_prefix"):
+        Settings(paths=AppPaths(data_dir=tmp_path / "ok"), device_prefix=" win ")
+
+
+def test_read_provides_wal_snapshot_isolation_across_two_database_handles(tmp_path: Path) -> None:
+    """Two separate Database handles on the same WAL file must not observe cross-table torn reads."""
+    db_file = tmp_path / "wal_snapshot.db"
+    clk = _FixedClock(datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC))
+    with (
+        Database(db_file, device_prefix="win", clock=clk) as db_reader,
+        Database(db_file, device_prefix="win", clock=clk) as db_writer,
+    ):
+        with db_reader.read() as rconn:
+            seq1 = int(
+                rconn.execute(
+                    "SELECT value FROM local_meta WHERE key = 'current_sync_seq'"
+                ).fetchone()["value"]
+            )
+            assert seq1 == 0
+
+            # External connection commits a new WAL transaction mid-read
+            with db_writer.transaction() as wconn:
+                nxt = db_writer.next_sync_seq()
+                assert nxt == 1
+                wconn.execute(
+                    "INSERT INTO local_meta(key, value) VALUES ('external_marker', 'committed')"
+                )
+
+            # Same read() block MUST still observe the original WAL snapshot (zero torn read)
+            seq2 = int(
+                rconn.execute(
+                    "SELECT value FROM local_meta WHERE key = 'current_sync_seq'"
+                ).fetchone()["value"]
+            )
+            marker = rconn.execute(
+                "SELECT value FROM local_meta WHERE key = 'external_marker'"
+            ).fetchone()
+            assert seq2 == 0
+            assert marker is None
+
+        # Next fresh read() immediately observes the committed snapshot
+        assert db_reader.current_sync_seq() == 1
+        with db_reader.read() as rconn2:
+            row = rconn2.execute(
+                "SELECT value FROM local_meta WHERE key = 'external_marker'"
+            ).fetchone()
+            assert row is not None
+            assert str(row["value"]) == "committed"
+
+        # 0001_sync_base.sql CHECK constraints block empty/padded peer IDs and negative cursors
+        for bad_peer, pulled, pushed in [
+            ("", 0, 0),
+            ("   ", 0, 0),
+            (" ios#1 ", 0, 0),
+            ("ios#1", -1, 0),
+            ("ios#1", 0, -5),
+        ]:
+            with pytest.raises(sqlite3.IntegrityError), db_writer.transaction() as wconn:
+                wconn.execute(
+                    """
+                    INSERT INTO sync_peer_cursors(
+                        peer_instance_id, last_pulled_seq, last_pushed_seq
+                    ) VALUES (?, ?, ?)
+                    """,
+                    (bad_peer, pulled, pushed),
+                )

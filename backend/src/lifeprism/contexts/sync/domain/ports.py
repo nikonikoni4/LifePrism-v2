@@ -40,6 +40,8 @@ class SyncStorePort(Protocol):
 
     def active_blob_hashes(self) -> list[Sha256Hex]: ...
 
+    def active_blob_sizes(self) -> dict[Sha256Hex, frozenset[int]]: ...
+
 
 class SyncBlobPort(Protocol):
     """Outbound content-addressed blob port (satisfied structurally by LocalBlobStore)."""
@@ -71,6 +73,12 @@ class SyncTransportPort(Protocol):
     def download_blob(self, sha256: Sha256Hex) -> bytes | None: ...
 
     def upload_blob(self, sha256: Sha256Hex, data: bytes) -> None: ...
+
+
+class PreSyncHookPort(Protocol):
+    """Optional narrow hook triggered before reading local deltas (e.g. fast-path .md scan)."""
+
+    def before_sync_read(self) -> None: ...
 
 
 class PostSyncHookPort(Protocol):

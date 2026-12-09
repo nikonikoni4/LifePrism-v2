@@ -3,12 +3,14 @@ from __future__ import annotations
 import contextlib
 import os
 import sqlite3
+import sys
 import tempfile
+import threading
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import override
+from typing import cast, override
 
 import pytest
 from hypothesis import settings as hyp_settings
@@ -16,10 +18,12 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from lifeprism.bootstrap import AppContainer
+from lifeprism.contexts.diary.domain import normalize_diary_content
 from lifeprism.contexts.media.domain import MediaAttachment, MediaRepository
 from lifeprism.contexts.media.infra import LocalBlobStore, SqliteMediaRepository
 from lifeprism.contexts.sync.application import SyncEngine
 from lifeprism.contexts.sync.domain import (
+    MAX_SYNC_ROUNDS,
     PushAck,
     SyncChangesBatch,
     SyncHello,
@@ -27,6 +31,7 @@ from lifeprism.contexts.sync.domain import (
 from lifeprism.infra.config import Settings
 from lifeprism.infra.db import Database
 from lifeprism.shared import (
+    SQLITE_INT64_MAX,
     ConflictError,
     DataIntegrityError,
     InstanceId,
@@ -35,6 +40,7 @@ from lifeprism.shared import (
     ValidationError,
     format_utc_us,
     sha256_bytes,
+    vv_strict_lt,
 )
 from tests.unit.test_media_and_sync_merge import FakeMediaRepo
 
@@ -47,6 +53,9 @@ class _MutableClock:
         return self._now
 
     def advance(self, seconds: int) -> None:
+        self._now += timedelta(seconds=seconds)
+
+    def shift(self, seconds: int) -> None:
         self._now += timedelta(seconds=seconds)
 
 
@@ -66,25 +75,43 @@ class InMemorySyncTransport:
         *,
         drop_next_push_ack: bool = False,
         protocol_version_override: int | None = None,
+        hello_seq_override: int | None = None,
         override_pull_from_id: InstanceId | None = None,
+        override_pull_max_seq: int | None = None,
+        override_push_host_id: InstanceId | None = None,
         inflate_ack_client_seq: int = 0,
         corrupt_download_for: set[Sha256Hex] | None = None,
+        missing_blobs_override: Sequence[Sha256Hex] | None = None,
+        before_hello_hook: Callable[[], None] | None = None,
         after_pull_hook: Callable[[], None] | None = None,
     ) -> None:
         self._host = host
         self.drop_next_push_ack = drop_next_push_ack
         self.protocol_version_override = protocol_version_override
+        self.hello_seq_override = hello_seq_override
         self.override_pull_from_id = override_pull_from_id
+        self.override_pull_max_seq = override_pull_max_seq
+        self.override_push_host_id = override_push_host_id
         self.inflate_ack_client_seq = inflate_ack_client_seq
         self.corrupt_download_for = corrupt_download_for or set()
+        self.missing_blobs_override = missing_blobs_override
+        self.before_hello_hook = before_hello_hook
         self.after_pull_hook = after_pull_hook
+        self.pull_calls = 0
+        self.push_calls = 0
         self.uploaded_blobs: list[Sha256Hex] = []
         self.downloaded_blobs: list[Sha256Hex] = []
 
     def hello(self) -> SyncHello:
+        if self.before_hello_hook is not None:
+            hook = self.before_hello_hook
+            self.before_hello_hook = None
+            hook()
         h = self._host.hello()
         if self.protocol_version_override is not None:
-            return replace(h, protocol_version=self.protocol_version_override)
+            h = replace(h, protocol_version=self.protocol_version_override)
+        if self.hello_seq_override is not None:
+            h = replace(h, current_sync_seq=self.hello_seq_override)
         return h
 
     def pull_changes(
@@ -92,25 +119,36 @@ class InMemorySyncTransport:
         client_instance_id: InstanceId,
         since_seq: int,
     ) -> SyncChangesBatch:
+        self.pull_calls += 1
         batch = self._host.handle_pull(client_instance_id, since_seq)
         if self.after_pull_hook is not None:
             hook = self.after_pull_hook
             self.after_pull_hook = None
             hook()
         if self.override_pull_from_id is not None:
-            return replace(batch, from_instance_id=self.override_pull_from_id)
+            batch = replace(batch, from_instance_id=self.override_pull_from_id)
+        if self.override_pull_max_seq is not None:
+            batch = SyncChangesBatch(
+                from_instance_id=batch.from_instance_id,
+                max_seq=self.override_pull_max_seq,
+            )
         return batch
 
     def push_changes(self, batch: SyncChangesBatch) -> PushAck:
+        self.push_calls += 1
         ack = self._host.handle_push(batch)
         if self.drop_next_push_ack:
             self.drop_next_push_ack = False
             raise _DroppedAckError("Simulated LAN drop after host committed push")
+        if self.override_push_host_id is not None:
+            ack = replace(ack, host_instance_id=self.override_push_host_id)
         if self.inflate_ack_client_seq:
-            return replace(ack, acked_client_seq=ack.acked_client_seq + self.inflate_ack_client_seq)
+            ack = replace(ack, acked_client_seq=ack.acked_client_seq + self.inflate_ack_client_seq)
         return ack
 
     def missing_blobs(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]:
+        if self.missing_blobs_override is not None:
+            return list(self.missing_blobs_override)
         return self._host.missing_blobs(sha256_list)
 
     def download_blob(self, sha256: Sha256Hex) -> bytes | None:
@@ -119,7 +157,7 @@ class InMemorySyncTransport:
             return None
         self.downloaded_blobs.append(sha256)
         if sha256 in self.corrupt_download_for:
-            return data + b"-tampered"
+            return data[:-1] + bytes([data[-1] ^ 0xFF])
         return data
 
     def upload_blob(self, sha256: Sha256Hex, data: bytes) -> None:
@@ -138,12 +176,16 @@ def _build_node(
     clock: _MutableClock,
     *,
     enable_mirror: bool,
+    reconcile_before_sync: bool = True,
+    max_blob_bytes: int = 512 * 1024 * 1024,
 ) -> AppContainer:
     settings = Settings.for_testing(root, device_prefix=prefix)
     return AppContainer.build(
         settings,
         clock=clock,
         enable_diary_mirror=enable_mirror,
+        reconcile_before_sync=reconcile_before_sync,
+        max_blob_bytes=max_blob_bytes,
         retry_sleep=lambda _: None,
     )
 
@@ -151,43 +193,47 @@ def _build_node(
 def _snapshot_node_logical_state(
     app: AppContainer,
 ) -> tuple[
-    dict[str, tuple[object, ...]],
-    dict[str, tuple[object, ...]],
-    dict[str, tuple[object, ...]],
+    dict[str, tuple[tuple[object, ...], str]],
+    dict[str, tuple[tuple[object, ...], str]],
+    dict[str, tuple[tuple[object, ...], str]],
 ]:
     batch = app.sync_store.get_changes_since(0, InstanceId("observer#snapshot"))
-    diaries = {str(d.date): d.logical_tuple() for d in batch.diaries}
-    conflicts = {c.id: c.logical_tuple() for c in batch.conflicts}
-    media = {m.id: m.logical_tuple() for m in batch.media}
+    diaries = {str(d.date): (d.logical_tuple(), str(d.created_at)) for d in batch.diaries}
+    conflicts = {c.id: (c.logical_tuple(), str(c.created_at)) for c in batch.conflicts}
+    media = {m.id: (m.logical_tuple(), str(m.created_at)) for m in batch.media}
     return diaries, conflicts, media
 
 
-def test_local_blob_store_dedup_tamper_bitrot_heal_traversal_and_retry(
+def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    store = LocalBlobStore(tmp_path / "media", retry_sleep=lambda _: None)
+    # Reject invalid retry arguments (bool, <1, negative delay)
+    with pytest.raises(ValueError, match="replace_retries"):
+        LocalBlobStore(tmp_path / "bad1", replace_retries=cast(int, True))
+    with pytest.raises(ValueError, match="replace_retries"):
+        LocalBlobStore(tmp_path / "bad2", replace_retries=0)
+    with pytest.raises(ValueError, match="retry_base_delay_s"):
+        LocalBlobStore(tmp_path / "bad3", retry_base_delay_s=-0.1)
+
+    store = LocalBlobStore(tmp_path / "media", replace_retries=3, retry_sleep=lambda _: None)
     payload = b"immutable-photo-payload-v1"
     digest = sha256_bytes(payload)
 
-    # Missing blob checks never raise FileNotFoundError
     assert not store.has(digest)
     assert store.get(digest) is None
     assert store.missing_from([digest, digest]) == [digest]
 
-    # Invalid / path-traversal SHA-256 rejected
     for bad in ("../escape", "ABC" * 21 + "A", "short", "z" * 64):
         with pytest.raises(ValueError, match="Invalid SHA-256"):
             store.path_for(bad)
 
-    # Tampered payload rejected before writing
     wrong_digest = sha256_bytes(b"different")
     with pytest.raises(DataIntegrityError):
         store.put(payload, expected_sha256=wrong_digest)
     assert not store.has(digest)
-    assert not store.has(wrong_digest)
 
-    # Write with transient Windows PermissionError retry on os.replace
+    # Transient Windows PermissionError retry succeeds; exhausted retries re-raise
     real_replace = os.replace
     attempts = {"n": 0}
 
@@ -198,26 +244,57 @@ def test_local_blob_store_dedup_tamper_bitrot_heal_traversal_and_retry(
         real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", _flaky_replace)
-    stored = store.put(payload, expected_sha256=digest)
-    assert stored == digest
+    assert store.put(payload, expected_sha256=digest) == digest
     assert attempts["n"] == 3
-    assert store.has(digest)
     assert store.get(digest, verify=True) == payload
-    assert store.missing_from([digest]) == []
 
-    # Deduplication skips rewrite when intact verified copy exists
-    attempts["n"] = 0
+    def _always_locked(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> None:
+        raise PermissionError("Permanent lock")
+
+    monkeypatch.setattr(os, "replace", _always_locked)
+    with pytest.raises(PermissionError, match="Permanent lock"):
+        store.put(b"never-replaced")
+    monkeypatch.setattr(os, "replace", real_replace)
+
+    # P2-1: Deduplication streams via file_digest and MUST NOT call store.get() (zero 2x RAM)
+    def _forbid_get(*_args: object, **_kwargs: object) -> bytes | None:
+        raise AssertionError("put() must stream via hashlib.file_digest instead of get()")
+
+    monkeypatch.setattr(store, "get", _forbid_get)
     assert store.put(payload) == digest
-    assert attempts["n"] == 0
+    monkeypatch.undo()
 
-    # Silent on-disk bitrot detected by get(verify=True), healed automatically on put()
+    # Silent bitrot detected on get(verify=True) and healed automatically on put()
     blob_path = store.path_for(digest)
     blob_path.write_bytes(b"corrupted-disk-bytes")
     with pytest.raises(DataIntegrityError):
         store.get(digest, verify=True)
-    monkeypatch.setattr(os, "replace", real_replace)
     assert store.put(payload, expected_sha256=digest) == digest
     assert store.get(digest, verify=True) == payload
+
+    # P2-2: Directory at blob path must NOT crash get() with Windows PermissionError
+    dir_payload = b"dir-collision"
+    dir_sha = sha256_bytes(dir_payload)
+    dir_path = store.path_for(dir_sha)
+    dir_path.mkdir(parents=True, exist_ok=True)
+    assert not store.has(dir_sha)
+    assert store.get(dir_sha) is None
+    with pytest.raises(DataIntegrityError, match="directory"):
+        store.put(dir_payload, expected_sha256=dir_sha)
+
+    # P2-3: Internal/external symlink rejected deterministically (even without Admin privileges)
+    real_is_symlink = Path.is_symlink
+
+    def _fake_symlink(self_path: Path) -> bool:
+        if self_path == blob_path:
+            return True
+        return real_is_symlink(self_path)
+
+    monkeypatch.setattr(Path, "is_symlink", _fake_symlink)
+    with pytest.raises(DataIntegrityError, match="Symlink"):
+        store.path_for(digest)
+    with pytest.raises(DataIntegrityError, match="Symlink"):
+        store.put(payload, expected_sha256=digest)
 
 
 @pytest.mark.parametrize("backend_kind", ["fake", "sqlite"])
@@ -294,7 +371,7 @@ def test_media_repository_contract_identical_between_fake_and_sqlite(
             db.close()
 
 
-def test_sqlite_media_check_constraints_and_bootstrap_lifecycle(
+def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -304,31 +381,105 @@ def test_sqlite_media_check_constraints_and_bootstrap_lifecycle(
 
     with _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as app:
         assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3]
-        # Invalid media_kind
-        with pytest.raises(sqlite3.IntegrityError), app.db.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO media_attachments(
-                    id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
-                    sort_order, created_at, updated_at, updated_by, sync_seq
-                ) VALUES ('x1', 'diary', '2026-12-08', ?, 'exe', 'bin', 'app/bin', 1, 0, ?, ?, 'win#1', 1)
-                """,
-                (good_sha, ts, ts),
-            )
-        # Short sha256
-        with pytest.raises(sqlite3.IntegrityError), app.db.transaction() as conn:
-            conn.execute(
-                """
-                INSERT INTO media_attachments(
-                    id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
-                    sort_order, created_at, updated_at, updated_by, sync_seq
-                ) VALUES ('x2', 'diary', '2026-12-08', 'deadbeef', 'image', 'png', 'image/png', 1, 0, ?, ?, 'win#1', 1)
-                """,
-                (ts, ts),
-            )
-        app.close()  # Idempotent close inside with-block must not fail on __exit__
 
-    # Verify DB is closed if container assembly fails mid-way
+        # P2-4: tightened SQLite CHECK constraints reject bad kind, non-hex/uppercase sha,
+        # bad ext, padded/blank identifiers, and empty received_from_peer
+        bad_rows = [
+            ("x1", "diary", "2026-12-08", good_sha, "exe", "png", "image/png", 1, "win#1", None),
+            (
+                "x2",
+                "diary",
+                "2026-12-08",
+                "deadbeef",
+                "image",
+                "png",
+                "image/png",
+                1,
+                "win#1",
+                None,
+            ),
+            (
+                "x3",
+                "diary",
+                "2026-12-08",
+                good_sha.upper(),
+                "image",
+                "png",
+                "image/png",
+                1,
+                "win#1",
+                None,
+            ),
+            (
+                "x4",
+                "diary",
+                "2026-12-08",
+                "../" + "a" * 61,
+                "image",
+                "png",
+                "image/png",
+                1,
+                "win#1",
+                None,
+            ),
+            ("x5", "diary", "2026-12-08", good_sha, "image", "../x", "image/png", 1, "win#1", None),
+            ("x6", "   ", "2026-12-08", good_sha, "image", "png", "image/png", 1, "win#1", None),
+            (
+                " x7 ",
+                "diary",
+                "2026-12-08",
+                good_sha,
+                "image",
+                "png",
+                "image/png",
+                1,
+                "win#1",
+                None,
+            ),
+            ("x8", "diary", "2026-12-08", good_sha, "image", "png", "image/png", -1, "win#1", None),
+            ("x9", "diary", "2026-12-08", good_sha, "image", "png", "image/png", 1, "win#1", ""),
+        ]
+        for row_vals in bad_rows:
+            with pytest.raises(sqlite3.IntegrityError), app.db.transaction() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO media_attachments(
+                        id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
+                        sort_order, created_at, updated_at, updated_by, received_from_peer, sync_seq
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 1)
+                    """,
+                    (*row_vals[:8], ts, ts, row_vals[8], row_vals[9]),
+                )
+
+        # P1-7: Surrogate transcript MUST NOT leak orphan blob file onto real disk
+        orphan_payload = b"must-not-touch-disk"
+        with pytest.raises(ValidationError, match="valid UTF-8"):
+            app.media_service.attach_bytes(
+                owner_type="diary",
+                owner_id="2026-12-08",
+                data=orphan_payload,
+                media_kind="audio",
+                ext="m4a",
+                mime_type="audio/mp4",
+                transcript_text="bad\ud800",
+            )
+        assert not app.blob_store.has(sha256_bytes(orphan_payload))
+
+        # P2-2: Directory at diary .md path returns missing DiskDiaryFile cleanly on Windows
+        assert app.diary_files is not None
+        dir_md = app.diary_files.path_for_date(LocalDate("2026-11-11"))
+        dir_md.mkdir(parents=True, exist_ok=True)
+        assert not app.diary_files.read(LocalDate("2026-11-11")).exists
+
+        # P2-10: close() during active db.read() raises RuntimeError and MUST NOT wedge _closed!
+        with app.db.read(), pytest.raises(RuntimeError, match="Cannot close Database"):
+            app.close()
+        app.close()  # Now actually closes DB!
+        with pytest.raises(RuntimeError, match="closed"):
+            app.db.current_sync_seq()
+        app.close()  # Subsequent close is cleanly idempotent
+
+    # Mid-wiring failure closes DB handle cleanly
     closed_flag = {"called": False}
     orig_close = Database.close
 
@@ -346,18 +497,41 @@ def test_sqlite_media_check_constraints_and_bootstrap_lifecycle(
     assert closed_flag["called"] is True
 
 
-def test_sync_protocol_guards_push_ack_drop_reinstall_concurrent_push_and_3node_relay(
+def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
     tmp_path: Path,
 ) -> None:
     clk = _MutableClock()
     with (
-        _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as win,
-        _build_node(tmp_path / "ios", "ios", clk, enable_mirror=False) as ios,
-        _build_node(tmp_path / "ipad", "ipad", clk, enable_mirror=False) as ipad,
+        _build_node(
+            tmp_path / "win",
+            "win",
+            clk,
+            enable_mirror=True,
+            max_blob_bytes=1024,
+        ) as win,
+        _build_node(tmp_path / "ios", "ios", clk, enable_mirror=False, max_blob_bytes=1024) as ios,
+        _build_node(
+            tmp_path / "ipad", "ipad", clk, enable_mirror=False, max_blob_bytes=1024
+        ) as ipad,
     ):
-        # 1. Protocol safety guards
+        # 1. Input & protocol safety guards (self-sync, padded peer ID, int64 overflow, max_rounds)
         with pytest.raises(ValidationError, match="itself"):
             win.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
+        with pytest.raises(ValidationError, match="itself"):
+            win.sync_engine.handle_pull(win.instance_id, 0)
+        with pytest.raises(ValidationError, match="whitespace"):
+            win.sync_engine.handle_pull(InstanceId(f" {win.instance_id} "), 0)
+        with pytest.raises(ValidationError, match="between 0"):
+            win.sync_engine.handle_pull(ios.instance_id, SQLITE_INT64_MAX + 1)
+        with pytest.raises(ValidationError, match="itself"):
+            win.sync_engine.handle_push(
+                SyncChangesBatch(from_instance_id=win.instance_id, max_seq=0)
+            )
+        for bad_rounds in (0, cast(int, True), MAX_SYNC_ROUNDS + 1):
+            with pytest.raises(ValidationError, match="max_rounds"):
+                ios.sync_engine.sync_with(
+                    InMemorySyncTransport(win.sync_engine), max_rounds=bad_rounds
+                )
         with pytest.raises(ValidationError, match="protocol_version"):
             ios.sync_engine.sync_with(
                 InMemorySyncTransport(win.sync_engine, protocol_version_override=99)
@@ -368,88 +542,249 @@ def test_sync_protocol_guards_push_ack_drop_reinstall_concurrent_push_and_3node_
                     win.sync_engine, override_pull_from_id=InstanceId("win#rotated")
                 )
             )
+        with pytest.raises(ValidationError, match="Invalid SHA-256"):
+            win.sync_engine.missing_blobs([Sha256Hex("bad")])
+        with pytest.raises(ValidationError, match="Invalid SHA-256"):
+            win.sync_engine.read_blob(Sha256Hex("bad"))
+        with pytest.raises(ValidationError, match="Invalid SHA-256"):
+            win.sync_engine.store_blob(Sha256Hex("bad"), b"x")
 
+        # SyncEngine without blob store returns safe empty/None and rejects store_blob
+        no_blob_engine = SyncEngine(store=ios.sync_store, uow=ios.db, blobs=None)
+        dummy_sha = sha256_bytes(b"dummy")
+        assert no_blob_engine.missing_blobs([dummy_sha]) == []
+        assert no_blob_engine.read_blob(dummy_sha) is None
+        with pytest.raises(ValidationError, match="not configured"):
+            no_blob_engine.store_blob(dummy_sha, b"dummy")
+
+        # P2-9: Single-flight concurrency lock rejects simultaneous sync_with calls
+        entered_hello = threading.Event()
+        release_hello = threading.Event()
+
+        def _pause_before_hello() -> None:
+            entered_hello.set()
+            assert release_hello.wait(timeout=5.0)
+
+        tx_slow = InMemorySyncTransport(
+            win.sync_engine,
+            before_hello_hook=_pause_before_hello,
+        )
+        t_err: list[BaseException] = []
+
+        def _slow_sync() -> None:
+            try:
+                ios.sync_engine.sync_with(tx_slow)
+            except BaseException as exc:
+                t_err.append(exc)
+
+        th = threading.Thread(target=_slow_sync)
+        th.start()
+        assert entered_hello.wait(timeout=5.0)
+        with pytest.raises(ConflictError, match="already in progress"):
+            ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
+        release_hello.set()
+        th.join(timeout=5.0)
+        assert not t_err
+
+        # 2. P1-4: Host backup rollback (seq regression with SAME instance_id) rejected!
+        win.diary_service.save_diary("2026-12-07", "win baseline")
+        pull_only_tx = InMemorySyncTransport(win.sync_engine)
+        pull_sum = ios.sync_engine.sync_with(pull_only_tx)
+        assert pull_sum.pulled_rows == 1
+        assert pull_sum.converged
+        # P3-3: Pull-only sync sends ZERO empty push_changes RPCs!
+        assert pull_only_tx.push_calls == 0
+
+        with pytest.raises(ConflictError, match="regressed"):
+            ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine, hello_seq_override=0))
+        with pytest.raises(ConflictError, match="regressed"):
+            ios.sync_engine.sync_with(
+                InMemorySyncTransport(win.sync_engine, override_pull_max_seq=0)
+            )
+
+        # 3. Push host epoch change & inflated ack seq guards
+        clk.advance(5)
         ios.diary_service.save_diary("2026-12-08", "v1 from ios")
+        with pytest.raises(ConflictError, match="during push"):
+            ios.sync_engine.sync_with(
+                InMemorySyncTransport(
+                    win.sync_engine, override_push_host_id=InstanceId("win#other")
+                )
+            )
         with pytest.raises(ValidationError, match="future client seq"):
             ios.sync_engine.sync_with(
                 InMemorySyncTransport(win.sync_engine, inflate_ack_client_seq=5)
             )
 
-        # 2. Quint Catch #1: Push Ack drop + subsequent host edit -> ZERO false conflict!
+        # 4. Quint Catch #1: Push Ack drop + subsequent host edit -> ZERO false conflict!
         clk.advance(5)
         ios.diary_service.save_diary("2026-12-08", "v2 from ios")
-        flaky = InMemorySyncTransport(win.sync_engine, drop_next_push_ack=True)
         with pytest.raises(_DroppedAckError):
-            ios.sync_engine.sync_with(flaky)
-
-        # Host already received v2 AND immediately mirrored it to Windows .md!
+            ios.sync_engine.sync_with(
+                InMemorySyncTransport(win.sync_engine, drop_next_push_ack=True)
+            )
         assert win.diary_files is not None
         assert win.diary_files.read(LocalDate("2026-12-08")).content_md == "v2 from ios"
 
-        # Now host edits v2 -> v3 BEFORE iOS retries its un-acked push!
         clk.advance(10)
         win.diary_service.save_diary("2026-12-08", "v3 edited on win")
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
-
-        assert ios.diary_service.get_diary("2026-12-08") is not None
         assert ios.diary_service.list_conflicts(diary_date="2026-12-08") == []
         assert win.diary_service.list_conflicts(diary_date="2026-12-08") == []
         ios_d = ios.diary_service.get_diary("2026-12-08")
         assert ios_d is not None
         assert ios_d.content_md == "v3 edited on win"
 
-        # 3. 2-node echo suppression: immediate repeat sync transfers 0 rows!
+        # 5. P2-12: Stale external .md edit on Windows IS visible to iOS pull-only sync!
+        clk.advance(10)
+        p_ext = win.diary_files.path_for_date(LocalDate("2026-12-12"))
+        p_ext.parent.mkdir(parents=True, exist_ok=True)
+        p_ext.write_text("edited in obsidian", encoding="utf-8")
+        _set_mtime(p_ext, clk.now_utc())
+        pull_ext = ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
+        assert pull_ext.pulled_rows >= 1
+        ios_ext = ios.diary_service.get_diary("2026-12-12")
+        assert ios_ext is not None
+        assert ios_ext.content_md == "edited in obsidian"
+
+        # 6. P1-2 (host mid-push mirror conflict): external .md edit happens BETWEEN pull & push!
+        clk.advance(10)
+        ios.diary_service.save_diary("2026-12-12", "ios older edit")
+        p_12 = win.diary_files.path_for_date(LocalDate("2026-12-12"))
+
+        def _drop_external_md_mid_sync() -> None:
+            clk.advance(30)
+            p_12.write_text("win external newer mid-sync", encoding="utf-8")
+            _set_mtime(p_12, clk.now_utc())
+
+        mid_md_sum = ios.sync_engine.sync_with(
+            InMemorySyncTransport(win.sync_engine, after_pull_hook=_drop_external_md_mid_sync),
+            max_rounds=3,
+        )
+        assert mid_md_sum.rounds >= 2
+        assert mid_md_sum.converged
+        assert _snapshot_node_logical_state(ios) == _snapshot_node_logical_state(win)
+        assert len(ios.diary_service.list_conflicts(diary_date="2026-12-12")) == 1
+
+        # 7. P1-2 (Windows as initiator): pulled edit conflicts with external .md -> pushed same session!
+        clk.advance(10)
+        ios.diary_service.save_diary("2026-12-12", "ios newer while win offline")
+        clk.advance(20)
+        p_12.write_text("win initiator external", encoding="utf-8")
+        _set_mtime(p_12, clk.now_utc())
+        win_init_sum = win.sync_engine.sync_with(InMemorySyncTransport(ios.sync_engine))
+        assert win_init_sum.converged
+        assert _snapshot_node_logical_state(win) == _snapshot_node_logical_state(ios)
+
+        # 8. P3-4: max_rounds=1 exhaustion reports converged=False cleanly
+        clk.advance(10)
+        ios.diary_service.save_diary("2026-12-13", "ios race 1")
+
+        def _win_race() -> None:
+            clk.advance(20)
+            win.diary_service.save_diary("2026-12-13", "win race 1")
+
+        unconv = ios.sync_engine.sync_with(
+            InMemorySyncTransport(win.sync_engine, after_pull_hook=_win_race),
+            max_rounds=1,
+        )
+        assert not unconv.converged
+        # Follow-up sync finishes convergence cleanly
+        conv = ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
+        assert conv.converged
+        assert _snapshot_node_logical_state(ios) == _snapshot_node_logical_state(win)
+
+        # 9. 2-node echo suppression + 3-node relay forwarding (win -> ios -> ipad)
         quiet = ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert quiet.pulled_rows == 0
         assert quiet.pushed_rows == 0
-
-        # 4. 3-node relay forwarding: iPad syncs ONLY with iOS and receives Windows's v3!
-        ipad_summary = ipad.sync_engine.sync_with(InMemorySyncTransport(ios.sync_engine))
-        assert ipad_summary.pulled_rows >= 1
+        assert ipad.sync_engine.sync_with(InMemorySyncTransport(ios.sync_engine)).pulled_rows >= 1
         assert _snapshot_node_logical_state(ipad) == _snapshot_node_logical_state(win)
 
-        # 5. Host concurrent edit between client's pull and push -> auto round 2 fetches conflict!
-        clk.advance(10)
-        ios.diary_service.save_diary("2026-12-09", "ios offline draft")
-
-        def _win_sneaky_edit() -> None:
-            clk.advance(20)
-            win.diary_service.save_diary("2026-12-09", "win sneaky concurrent edit")
-
-        race_transport = InMemorySyncTransport(win.sync_engine, after_pull_hook=_win_sneaky_edit)
-        raced = ios.sync_engine.sync_with(race_transport, max_rounds=3)
-        assert raced.rounds >= 2
-        assert _snapshot_node_logical_state(ios) == _snapshot_node_logical_state(win)
-        assert len(ios.diary_service.list_conflicts(diary_date="2026-12-09")) == 1
-
-        # 6. Blob delta sync + tamper rejection + deduplicated skip
-        img_bytes = b"\x89PNG-fake-image-content"
-        att = win.media_service.attach_bytes(
+        # 10. P1-3 & P2-13: Blob security (unrequested/soft-deleted exfiltration, dedup, size, upload)
+        secret_att = ios.media_service.attach_bytes(
             owner_type="diary",
-            owner_id="2026-12-09",
-            data=img_bytes,
+            owner_id="2026-12-08",
+            data=b"private-deleted-photo",
             media_kind="image",
             ext="png",
             mime_type="image/png",
         )
-        # Tampered download fails with DataIntegrityError without polluting disk
-        tampered_tx = InMemorySyncTransport(win.sync_engine, corrupt_download_for={att.sha256})
+        clk.advance(2)
+        ios.media_service.delete_attachment(secret_att.id)
+        assert ios.blob_store.has(secret_att.sha256)
+        assert (
+            ios.sync_engine.read_blob(secret_att.sha256) is None
+        )  # Host refuses soft-deleted blob!
+
+        live_bytes = b"live-client-upload"
+        live_att = ios.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            data=live_bytes,
+            media_kind="image",
+            ext="png",
+            mime_type="image/png",
+        )
+        # Host rejects unreferenced store_blob before metadata arrives
+        with pytest.raises(ValidationError, match="unreferenced"):
+            win.sync_engine.store_blob(live_att.sha256, live_bytes)
+
+        # Malicious peer asking for soft-deleted blob via missing_blobs() is blocked!
+        evil_tx = InMemorySyncTransport(win.sync_engine, missing_blobs_override=[secret_att.sha256])
+        with pytest.raises(ValidationError, match="unoffered"):
+            ios.sync_engine.sync_with(evil_tx)
+        assert evil_tx.uploaded_blobs == []
+
+        # Peer returning duplicate hashes in missing_blobs() uploads ONCE (no DoS amplification)
+        dup_tx = InMemorySyncTransport(
+            win.sync_engine, missing_blobs_override=[live_att.sha256, live_att.sha256]
+        )
+        up_sum = ios.sync_engine.sync_with(dup_tx)
+        assert up_sum.blobs_uploaded == 1
+        assert dup_tx.uploaded_blobs == [live_att.sha256]
+        assert win.blob_store.get(live_att.sha256, verify=True) == live_bytes
+
+        # Tampered download (same length, flipped byte) aborts immediately with DataIntegrityError
+        win_att = win.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            data=b"win-photo-bytes",
+            media_kind="image",
+            ext="png",
+            mime_type="image/png",
+        )
         with pytest.raises(DataIntegrityError):
-            ios.sync_engine.sync_with(tampered_tx)
-        assert not ios.blob_store.has(att.sha256)
+            ios.sync_engine.sync_with(
+                InMemorySyncTransport(win.sync_engine, corrupt_download_for={win_att.sha256})
+            )
+        assert not ios.blob_store.has(win_att.sha256)
+        assert (
+            ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine)).blobs_downloaded == 1
+        )
 
-        # Clean retry downloads verified blob; second sync transfers 0 blobs
-        clean_tx = InMemorySyncTransport(win.sync_engine)
-        blob_sum = ios.sync_engine.sync_with(clean_tx)
-        assert blob_sum.blobs_downloaded == 1
-        assert blob_sum.blobs_uploaded == 0
-        assert ios.blob_store.get(att.sha256, verify=True) == img_bytes
+        # Forged size_bytes mismatch on store_blob raises DataIntegrityError
+        forged_data = b"size-test"
+        forged_sha = sha256_bytes(forged_data)
+        with win.db.transaction() as conn:
+            seq = win.db.next_sync_seq()
+            ts = str(format_utc_us(clk.now_utc()))
+            conn.execute(
+                """
+                INSERT INTO media_attachments(
+                    id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
+                    sort_order, created_at, updated_at, updated_by, sync_seq
+                ) VALUES ('forged-sz', 'diary', '2026-12-08', ?, 'file', 'bin', 'app/bin', 999,
+                          0, ?, ?, ?, ?)
+                """,
+                (str(forged_sha), ts, ts, str(win.instance_id), seq),
+            )
+        with pytest.raises(DataIntegrityError, match="size_bytes"):
+            win.sync_engine.store_blob(forged_sha, forged_data)
+        # Clean up forged row before reinstall snapshot comparison
+        win.media_service.delete_attachment("forged-sz")
 
-        blob_sum2 = ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
-        assert blob_sum2.blobs_downloaded == 0
-        assert blob_sum2.blobs_uploaded == 0
-
-        # 7. Post-sync Windows .md mirror hook isolates a corrupted GBK file on one date
+        # 11. P2-11: Post-sync mirror error persists across subsequent healthy syncs until repaired!
         bad_date = LocalDate("2026-12-20")
         good_date = LocalDate("2026-12-21")
         bad_path = win.diary_files.path_for_date(bad_date)
@@ -458,37 +793,58 @@ def test_sync_protocol_guards_push_ack_drop_reinstall_concurrent_push_and_3node_
 
         clk.advance(10)
         ios.diary_service.save_diary(str(bad_date), "synced to corrupt date")
+        ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
+        assert bad_date in win.last_mirror_hook_errors
+
+        # Second sync on a DIFFERENT healthy date MUST NOT erase bad_date's unresolved error!
+        clk.advance(10)
         ios.diary_service.save_diary(str(good_date), "synced to healthy date")
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
-
         assert bad_date in win.last_mirror_hook_errors
         assert win.diary_files.read(good_date).content_md == "synced to healthy date"
 
-        # 8. Quint Catch #2: Single-device reinstall (fresh DB, new instance_id epoch)
+        # Repairing bad_date clears its error automatically on next sync
+        bad_path.write_text("repaired utf8", encoding="utf-8")
+        _set_mtime(bad_path, clk.now_utc())
+        ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
+        assert bad_date not in win.last_mirror_hook_errors
+
         old_ios_id = ios.instance_id
 
-    with _build_node(tmp_path / "ios_reinstalled", "ios", clk, enable_mirror=False) as ios_new:
+    # 12. Quint Catch #2: Single-device reinstall (new instance_id epoch) re-syncs cleanly
+    with (
+        _build_node(tmp_path / "ios_reinstalled", "ios", clk, enable_mirror=False) as ios_new,
+        _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as win_reopened,
+    ):
         assert ios_new.instance_id != old_ios_id
-        with _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as win_reopened:
-            resync = ios_new.sync_engine.sync_with(InMemorySyncTransport(win_reopened.sync_engine))
-            assert resync.pulled_rows >= 3
-            assert resync.blobs_downloaded == 1
-            assert _snapshot_node_logical_state(ios_new) == _snapshot_node_logical_state(
-                win_reopened
-            )
+        resync = ios_new.sync_engine.sync_with(InMemorySyncTransport(win_reopened.sync_engine))
+        assert resync.pulled_rows >= 4
+        assert resync.blobs_downloaded == 2
+        assert _snapshot_node_logical_state(ios_new) == _snapshot_node_logical_state(win_reopened)
 
 
 class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
     """3-node real SQLite WAL + Windows .md disk + SHA-256 BlobStore stateful verification.
 
-    Mirrors sync_protocol.qnt invariants directly against production backend code.
+    Enforces Quint's core safety invariants directly against production code:
+      - inv_no_lost_diary_edits (via ghost sets all_written / superseded / wiped_unbacked)
+      - inv_no_lww_zombie (monotonic deleted media timestamps never regress)
+      - inv_deleted_dot_canonical (canonical tombstone dot & empty hash)
+      - inv_seq_and_cursor_safety (no cursor exceeds peer's current_sync_seq)
+      - strong eventual convergence + 0-row echo + 0 ping-pong + verified blobs
+        with INDEPENDENT skewable/rewindable clocks per node and mandatory teardown convergence.
     """
 
     def __init__(self) -> None:
         super().__init__()
         self._tmp = tempfile.TemporaryDirectory(prefix="lifeprism_3node_")
         self._root = Path(self._tmp.name)
-        self._clk = _MutableClock(datetime(2026, 12, 8, 10, 0, 0, tzinfo=UTC))
+        t0 = datetime(2026, 12, 8, 10, 0, 0, tzinfo=UTC)
+        self._clocks: dict[str, _MutableClock] = {
+            "win": _MutableClock(t0),
+            "ios": _MutableClock(t0),
+            "ipad": _MutableClock(t0),
+        }
         self._epoch = {"win": 0, "ios": 0, "ipad": 0}
         self._nodes: dict[str, AppContainer] = {
             "win": self._open("win", 0, enable_mirror=True),
@@ -497,59 +853,111 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         }
         self._date = LocalDate("2026-12-08")
         self._counter = 0
-        self._media_ids: list[str] = ["med-slot-1", "med-slot-2"]
+        self._media_ids = ["med-slot-1", "med-slot-2"]
         self._did_reset = False
+
+        # Ghost sets mirroring sync_protocol.qnt
+        self._all_written: set[str] = set()
+        self._superseded: set[str] = set()
+        self._wiped_unbacked: set[str] = set()
+        self._deleted_media_ts: dict[str, str] = {}
+        self._node_deleted_media_ts: dict[str, dict[str, str]] = {
+            "win": {},
+            "ios": {},
+            "ipad": {},
+        }
+        self._seen_conflict_ids: set[str] = set()
+        self._edit_vv: dict[str, dict[str, int]] = {}
 
     def _open(self, name: str, epoch: int, *, enable_mirror: bool) -> AppContainer:
         return _build_node(
             self._root / f"{name}_e{epoch}",
             name,
-            self._clk,
+            self._clocks[name],
             enable_mirror=enable_mirror,
+            reconcile_before_sync=False,  # Exercise un-reconciled external .md race paths too!
         )
 
-    @override
-    def teardown(self) -> None:
-        for app in self._nodes.values():
-            app.close()
-        self._tmp.cleanup()
+    def _content_present_on_node(self, name: str, text: str) -> bool:
+        app = self._nodes[name]
+        entry = app.diary_service.get_diary(str(self._date))
+        if entry is not None and entry.content_md == text:
+            return True
+        if any(
+            c.content_md == text
+            for c in app.diary_service.list_conflicts(diary_date=str(self._date))
+        ):
+            return True
+        if name == "win" and app.diary_files is not None:
+            disk = app.diary_files.read(self._date)
+            if disk.exists and disk.content_md == text:
+                return True
+        return False
 
-    def _next_text(self, tag: str, crlf: bool = False) -> str:
+    def _content_exists_anywhere(self, text: str) -> bool:
+        return any(self._content_present_on_node(n, text) for n in self._nodes)
+
+    def _next_text(self, tag: str, crlf: bool = False) -> tuple[str, str]:
         self._counter += 1
-        sep = "\r\n" if crlf else "\n"
-        return f"{tag}-{self._counter}{sep}body"
+        norm = f"{tag}-{self._counter}\nbody"
+        raw = norm.replace("\n", "\r\n") if crlf else norm
+        return raw, norm
+
+    @rule(
+        node=st.sampled_from(["win", "ios", "ipad"]), delta=st.integers(min_value=-20, max_value=20)
+    )
+    def skew_node_clock(self, node: str, delta: int) -> None:
+        self._clocks[node].shift(delta)
 
     @rule(node=st.sampled_from(["win", "ios", "ipad"]), crlf=st.booleans())
     def edit_diary(self, node: str, crlf: bool) -> None:
-        self._clk.advance(5)
-        self._nodes[node].diary_service.save_diary(
-            str(self._date),
-            self._next_text(node, crlf=crlf),
-        )
+        app = self._nodes[node]
+        prev = app.diary_service.get_diary(str(self._date))
+        if prev is not None:
+            self._superseded.add(prev.content_md)
+        raw, norm = self._next_text(node, crlf=crlf)
+        saved = app.diary_service.save_diary(str(self._date), raw)
+        self._all_written.add(norm)
+        if saved.content_md == norm:
+            self._edit_vv[norm] = dict(saved.vv)
 
     @rule(node=st.sampled_from(["win", "ios", "ipad"]))
     def delete_diary(self, node: str) -> None:
-        self._clk.advance(5)
-        self._nodes[node].diary_service.delete_diary(str(self._date))
+        app = self._nodes[node]
+        prev = app.diary_service.get_diary(str(self._date))
+        if prev is not None:
+            self._superseded.add(prev.content_md)
+        app.diary_service.delete_diary(str(self._date))
 
     @rule(crlf=st.booleans(), skew_sec=st.integers(min_value=-15, max_value=15))
     def win_external_md_edit(self, crlf: bool, skew_sec: int) -> None:
-        self._clk.advance(5)
         win = self._nodes["win"]
         assert win.diary_files is not None
+        prev_disk = win.diary_files.read(self._date)
+        if prev_disk.exists:
+            self._superseded.add(prev_disk.content_md)
+        raw, norm = self._next_text("ext", crlf=crlf)
         p = win.diary_files.path_for_date(self._date)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(self._next_text("ext", crlf=crlf).encode("utf-8"))
-        _set_mtime(p, self._clk.now_utc() + timedelta(seconds=skew_sec))
+        p.write_bytes(raw.encode("utf-8"))
+        _set_mtime(p, self._clocks["win"].now_utc() + timedelta(seconds=skew_sec))
+        self._all_written.add(norm)
+
+    @rule()
+    def win_external_md_delete(self) -> None:
+        win = self._nodes["win"]
+        assert win.diary_files is not None
+        prev_disk = win.diary_files.read(self._date)
+        if prev_disk.exists:
+            self._superseded.add(prev_disk.content_md)
+        win.diary_files.remove_if_exists(self._date)
 
     @rule()
     def win_reconcile_mirror(self) -> None:
-        self._clk.advance(5)
         win = self._nodes["win"]
         assert win.diary_mirror is not None
         win.diary_mirror.reconcile_date(str(self._date))
         seq = win.db.current_sync_seq()
-        # Immediate second scan must NEVER ping-pong
         assert win.diary_mirror.reconcile_date(str(self._date)) == "noop"
         assert win.db.current_sync_seq() == seq
 
@@ -559,12 +967,10 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         payload_idx=st.sampled_from([1, 2, 3]),
     )
     def attach_or_transcribe_media(self, node: str, slot: int, payload_idx: int) -> None:
-        self._clk.advance(5)
         mid = self._media_ids[slot]
         app = self._nodes[node]
         existing = app.media_service.get_attachment(mid)
         if existing is None:
-            # Skip if a soft-deleted row with this slot ID already exists locally
             if SqliteMediaRepository(app.db).get(mid) is not None:
                 return
             data = f"blob-payload-{payload_idx}".encode()
@@ -579,16 +985,22 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
             )
         else:
             self._counter += 1
-            app.media_service.update_transcript(mid, f"tr-{node}-{self._counter}")
+            text = "" if self._counter % 3 == 0 else f"tr-{node}-{self._counter}"
+            app.media_service.update_transcript(mid, text)
 
     @rule(node=st.sampled_from(["win", "ios", "ipad"]), slot=st.sampled_from([0, 1]))
     def delete_media(self, node: str, slot: int) -> None:
-        self._clk.advance(5)
-        self._nodes[node].media_service.delete_attachment(self._media_ids[slot])
+        mid = self._media_ids[slot]
+        app = self._nodes[node]
+        if app.media_service.delete_attachment(mid):
+            row = SqliteMediaRepository(app.db).get(mid)
+            assert row is not None
+            prev_ts = self._deleted_media_ts.get(mid)
+            if prev_ts is None or str(row.updated_at) > prev_ts:
+                self._deleted_media_ts[mid] = str(row.updated_at)
 
     @rule(node=st.sampled_from(["win", "ios", "ipad"]))
     def resolve_first_conflict(self, node: str) -> None:
-        self._clk.advance(5)
         app = self._nodes[node]
         unresolved = app.diary_service.list_conflicts(
             diary_date=str(self._date),
@@ -608,11 +1020,25 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
             ]
         ),
         drop_ack=st.booleans(),
+        mid_race=st.booleans(),
     )
-    def sync_pair(self, pair: tuple[str, str], drop_ack: bool) -> None:
+    def sync_pair(self, pair: tuple[str, str], drop_ack: bool, mid_race: bool) -> None:
         src, dst = pair
-        self._clk.advance(2)
-        tx = InMemorySyncTransport(self._nodes[dst].sync_engine, drop_next_push_ack=drop_ack)
+
+        def _inject_host_edit() -> None:
+            host = self._nodes[dst]
+            prev = host.diary_service.get_diary(str(self._date))
+            if prev is not None:
+                self._superseded.add(prev.content_md)
+            raw, norm = self._next_text(f"race-{dst}")
+            host.diary_service.save_diary(str(self._date), raw)
+            self._all_written.add(norm)
+
+        tx = InMemorySyncTransport(
+            self._nodes[dst].sync_engine,
+            drop_next_push_ack=drop_ack,
+            after_pull_hook=_inject_host_edit if mid_race else None,
+        )
         with contextlib.suppress(_DroppedAckError):
             self._nodes[src].sync_engine.sync_with(tx)
 
@@ -621,25 +1047,33 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         if self._did_reset:
             return
         self._did_reset = True
+        only_here = {
+            t
+            for t in self._all_written
+            if self._content_present_on_node("ipad", t)
+            and not self._content_present_on_node("win", t)
+            and not self._content_present_on_node("ios", t)
+        }
+        self._wiped_unbacked.update(only_here)
         self._nodes["ipad"].close()
         self._epoch["ipad"] += 1
+        self._node_deleted_media_ts["ipad"] = {}
         self._nodes["ipad"] = self._open("ipad", self._epoch["ipad"], enable_mirror=False)
 
-    @rule()
-    def converge_all_and_assert_strong_eventual_consistency(self) -> None:
+    def _assert_full_convergence(self) -> None:
         win = self._nodes["win"]
         assert win.diary_mirror is not None
         assert win.diary_files is not None
-        win.diary_mirror.reconcile_date(str(self._date))
+        # Use force=True on convergence sweep so even same-ns same-byte-size external edits converge
+        win.diary_mirror.reconcile_date(str(self._date), force=True)
 
-        # Full gossip across all pairs until quiescent
-        pairs = [("ios", "win"), ("ipad", "win"), ("ios", "ipad"), ("ios", "win"), ("ipad", "win")]
-        for src, dst in pairs:
-            self._nodes[src].sync_engine.sync_with(
-                InMemorySyncTransport(self._nodes[dst].sync_engine)
-            )
-        win.diary_mirror.reconcile_date(str(self._date))
-        for src, dst in [("ios", "win"), ("ipad", "win")]:
+        for src, dst in [
+            ("ios", "win"),
+            ("ipad", "win"),
+            ("ios", "ipad"),
+            ("ios", "win"),
+            ("ipad", "win"),
+        ]:
             self._nodes[src].sync_engine.sync_with(
                 InMemorySyncTransport(self._nodes[dst].sync_engine)
             )
@@ -649,28 +1083,54 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         snap_ipad = _snapshot_node_logical_state(self._nodes["ipad"])
         assert snap_win == snap_ios == snap_ipad
 
-        # Verify every active blob exists & passes SHA-256 on all 3 nodes
+        # Zero-row echo after full convergence
+        for src, dst in [("ios", "win"), ("ipad", "win")]:
+            q = self._nodes[src].sync_engine.sync_with(
+                InMemorySyncTransport(self._nodes[dst].sync_engine)
+            )
+            assert q.pulled_rows == 0
+            assert q.pushed_rows == 0
+
+        # Every active blob exists & passes SHA-256 on all 3 nodes
         active_hashes = win.sync_store.active_blob_hashes()
         for name, app in self._nodes.items():
             assert app.sync_store.active_blob_hashes() == active_hashes
             for sha in active_hashes:
                 assert app.blob_store.get(sha, verify=True) is not None, f"{name} missing {sha}"
 
-        # Windows .md mirror strictly matches converged DB with zero ping-pong
+        # Windows .md mirror strictly matches converged DB with zero ping-pong (fast & full scan)
         win_entry = win.diary_service.get_diary(str(self._date))
         disk = win.diary_files.read(self._date)
         if win_entry is None:
             assert not disk.exists
         else:
             assert disk.exists
-            assert disk.content_md == win_entry.content_md
+            assert disk.content_md == normalize_diary_content(win_entry.content_md)
         seq_before = win.db.current_sync_seq()
-        assert win.diary_mirror.reconcile_date(str(self._date)) == "noop"
+        assert win.diary_mirror.reconcile_date(str(self._date), force=False) == "noop"
+        assert win.diary_mirror.reconcile_date(str(self._date), force=True) == "noop"
         assert win.db.current_sync_seq() == seq_before
 
+        # inv_no_lww_zombie (global): once converged, no active media has updated_at <= del_ts
+        win_batch = win.sync_store.get_changes_since(0, InstanceId("observer#conv"))
+        for m in win_batch.media:
+            global_del_ts = self._deleted_media_ts.get(m.id)
+            if global_del_ts is not None and not m.is_deleted:
+                assert str(m.updated_at) > global_del_ts
+
+    @rule()
+    def converge_all_and_assert_strong_eventual_consistency(self) -> None:
+        self._assert_full_convergence()
+
     @invariant()
-    def canonical_invariants_hold_on_every_node(self) -> None:
-        for app in self._nodes.values():
+    def quint_safety_invariants_hold_on_every_step(self) -> None:
+        # 1. inv_no_lost_diary_edits: every non-superseded, non-wiped edit survives somewhere!
+        for text in self._all_written - self._superseded - self._wiped_unbacked:
+            assert self._content_exists_anywhere(text), f"Lost live diary edit: {text!r}"
+
+        # 2. inv_deleted_dot_canonical + inv_seq_and_cursor_safety + inv_no_lww_zombie
+        id_to_seq = {app.instance_id: app.db.current_sync_seq() for app in self._nodes.values()}
+        for name, app in self._nodes.items():
             batch = app.sync_store.get_changes_since(0, InstanceId("observer#inv"))
             for d in batch.diaries:
                 if d.is_deleted:
@@ -681,11 +1141,60 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
                     assert d.dot_actor != ""
                     assert d.dot_seq >= 1
                     assert "\r" not in d.content_md
+            # inv_no_false_conflict (at conflict-creation time): a brand-new conflict copy
+            # must NOT be strictly causally dominated by the node's own winning content VV!
+            cur_entry = app.diary_service.get_diary(str(self._date))
+            for c in batch.conflicts:
+                if c.id not in self._seen_conflict_ids:
+                    self._seen_conflict_ids.add(c.id)
+                    if (
+                        cur_entry is not None
+                        and c.content_md in self._edit_vv
+                        and cur_entry.content_md in self._edit_vv
+                    ):
+                        assert not vv_strict_lt(
+                            self._edit_vv[c.content_md],
+                            self._edit_vv[cur_entry.content_md],
+                        )
+                        assert not vv_strict_lt(
+                            self._edit_vv[cur_entry.content_md],
+                            self._edit_vv[c.content_md],
+                        )
+            seen_del = self._node_deleted_media_ts[name]
+            for m in batch.media:
+                if m.is_deleted:
+                    prev_node_del = seen_del.get(m.id)
+                    if prev_node_del is None or str(m.updated_at) > prev_node_del:
+                        seen_del[m.id] = str(m.updated_at)
+                else:
+                    # Per-node inv_no_lww_zombie: once this node observes deletion at del_ts,
+                    # an active row at <= del_ts must NEVER resurrect it!
+                    node_del_ts = seen_del.get(m.id)
+                    if node_del_ts is not None:
+                        assert str(m.updated_at) > node_del_ts
+            for peer_id, peer_seq in id_to_seq.items():
+                if peer_id == app.instance_id:
+                    continue
+                cur = app.sync_store.get_cursor(peer_id)
+                assert cur.last_pulled_seq <= peer_seq
+                assert cur.last_pushed_seq <= app.db.current_sync_seq()
+
+    @override
+    def teardown(self) -> None:
+        try:
+            # Always verify final convergence on every trace that didn't already fail a rule
+            if sys.exc_info()[0] is None:
+                self._assert_full_convergence()
+        finally:
+            for app in self._nodes.values():
+                with contextlib.suppress(RuntimeError):
+                    app.close()
+            self._tmp.cleanup()
 
 
 TestThreeNodeSyncStateMachine = _ThreeNodeSyncStateMachine.TestCase
 TestThreeNodeSyncStateMachine.settings = hyp_settings(
-    max_examples=20,
+    max_examples=25,
     stateful_step_count=18,
     deadline=None,
 )

@@ -35,8 +35,14 @@ class Database:
         migrations_dir: Path | None = None,
         allow_real_user_data: bool = False,
     ) -> None:
-        if not device_prefix or "#" in device_prefix:
-            raise ValueError(f"device_prefix must be non-empty and exclude '#': {device_prefix!r}")
+        if not device_prefix or device_prefix != device_prefix.strip() or "#" in device_prefix:
+            raise ValueError(
+                f"device_prefix must be trimmed, non-empty, and exclude '#': {device_prefix!r}"
+            )
+        try:
+            device_prefix.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("device_prefix must be valid UTF-8") from exc
         raw_path = str(db_path).strip()
         if not raw_path:
             raise ValueError("db_path must be a non-empty file path or ':memory:'")
@@ -128,14 +134,33 @@ class Database:
 
     @contextmanager
     def read(self) -> Generator[sqlite3.Connection]:
-        """Locked read-only access with engine-enforced PRAGMA query_only = ON."""
+        """Locked read-only access with PRAGMA query_only = ON and WAL snapshot isolation.
+
+        Opens a top-level BEGIN DEFERRED read transaction so multi-SELECT reads observe one
+        consistent SQLite WAL snapshot even when another OS process commits concurrently.
+        """
         with self._lock:
             conn = self._require_open_conn()
+            started_read_tx = False
             if self._read_depth == 0:
                 conn.execute("PRAGMA query_only = ON;")
+                if self._tx_depth == 0 and not conn.in_transaction:
+                    try:
+                        conn.execute("BEGIN DEFERRED")
+                    except BaseException:
+                        conn.execute("PRAGMA query_only = OFF;")
+                        raise
+                    started_read_tx = True
             self._read_depth += 1
             try:
                 yield conn
+            except BaseException:
+                if started_read_tx and not self._closed and conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+            else:
+                if started_read_tx and not self._closed and conn.in_transaction:
+                    conn.execute("ROLLBACK")
             finally:
                 self._read_depth -= 1
                 if self._read_depth == 0 and not self._closed:

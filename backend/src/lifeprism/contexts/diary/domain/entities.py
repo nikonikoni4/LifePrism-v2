@@ -13,8 +13,12 @@ from lifeprism.shared import (
     canonical_vv,
     dumps_vv,
     hlc_next,
+    normalize_lf,
     parse_local_date,
     parse_utc_us,
+    require_identifier,
+    require_sqlite_non_neg_int,
+    require_valid_utf8,
     sha256_text,
     vv_inc,
 )
@@ -24,7 +28,7 @@ EXTERNAL_MD_SOURCE = InstanceId("win-external-md")
 
 def normalize_diary_content(content_md: str) -> str:
     """Normalize CRLF/CR line endings to canonical LF so Windows/iOS/.md hashes always agree."""
-    return content_md.replace("\r\n", "\n").replace("\r", "\n")
+    return normalize_lf(content_md)
 
 
 def count_words(content_md: str) -> int:
@@ -67,14 +71,12 @@ class DiaryEntry:
         canonical = canonical_vv(self.vv)
         object.__setattr__(self, "vv", MappingProxyType(canonical))
 
-        if isinstance(self.word_count, bool) or self.word_count < 0:
-            raise ValueError(f"word_count must be a non-negative int, got {self.word_count!r}")
-        if isinstance(self.dot_seq, bool) or self.dot_seq < 0:
-            raise ValueError(f"dot_seq must be a non-negative int, got {self.dot_seq!r}")
-        if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
-            raise ValueError(f"sync_seq must be a non-negative int, got {self.sync_seq!r}")
-        if not str(self.updated_by):
-            raise ValueError("updated_by must be non-empty")
+        require_sqlite_non_neg_int(self.word_count, "word_count")
+        require_sqlite_non_neg_int(self.dot_seq, "dot_seq")
+        require_sqlite_non_neg_int(self.sync_seq, "sync_seq")
+        require_identifier(str(self.updated_by), "updated_by")
+        if self.received_from_peer is not None:
+            require_identifier(str(self.received_from_peer), "received_from_peer")
 
         parse_utc_us(self.created_at)
         parse_utc_us(self.updated_at)
@@ -92,6 +94,7 @@ class DiaryEntry:
                     "and tombstone dot ('', 0)"
                 )
         else:
+            require_valid_utf8(self.content_md, "content_md")
             if "\r" in self.content_md:
                 raise ValueError("DiaryEntry content_md must use canonical LF line endings")
             expected_hash = str(sha256_text(self.content_md))
@@ -102,6 +105,7 @@ class DiaryEntry:
                 raise ValueError("DiaryEntry word_count does not match content_md")
             if not self.dot_actor or self.dot_seq < 1:
                 raise ValueError("Active DiaryEntry must have non-empty dot_actor and dot_seq >= 1")
+            require_identifier(self.dot_actor, "dot_actor")
             if canonical.get(self.dot_actor, 0) < self.dot_seq:
                 raise ValueError(
                     f"Active DiaryEntry vv must observe its own dot "
@@ -242,17 +246,17 @@ class DiaryConflictCopy:
     sync_seq: int = 0
 
     def __post_init__(self) -> None:
-        if not self.id:
-            raise ValueError("DiaryConflictCopy id must be non-empty")
-        parse_local_date(str(self.diary_date))
+        require_identifier(self.id, "DiaryConflictCopy id")
+        valid_date = parse_local_date(str(self.diary_date))
+        require_valid_utf8(self.content_md, "DiaryConflictCopy content_md")
         if "\r" in self.content_md:
             raise ValueError("DiaryConflictCopy content_md must use canonical LF line endings")
         if self.content_hash != str(sha256_text(self.content_md)):
             raise ValueError("DiaryConflictCopy content_hash does not match content_md")
-        if not str(self.source_device):
-            raise ValueError("DiaryConflictCopy source_device must be non-empty")
-        if not str(self.updated_by):
-            raise ValueError("DiaryConflictCopy updated_by must be non-empty")
+        require_identifier(str(self.source_device), "DiaryConflictCopy source_device")
+        require_identifier(str(self.updated_by), "DiaryConflictCopy updated_by")
+        if self.received_from_peer is not None:
+            require_identifier(str(self.received_from_peer), "DiaryConflictCopy received_from_peer")
         parse_utc_us(self.source_updated_at)
         parse_utc_us(self.created_at)
         parse_utc_us(self.updated_at)
@@ -260,8 +264,17 @@ class DiaryConflictCopy:
             parse_utc_us(self.resolved_at)
         if self.deleted_at is not None:
             parse_utc_us(self.deleted_at)
-        if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
-            raise ValueError(f"sync_seq must be a non-negative int, got {self.sync_seq!r}")
+        require_sqlite_non_neg_int(self.sync_seq, "sync_seq")
+        expected_id = deterministic_conflict_id(
+            diary_date=valid_date,
+            content_hash=self.content_hash,
+            source_device=str(self.source_device),
+            source_updated_at=self.source_updated_at,
+        )
+        if self.id != expected_id:
+            raise ValueError(
+                f"DiaryConflictCopy id mismatch: expected {expected_id!r}, got {self.id!r}"
+            )
 
     @property
     def is_resolved(self) -> bool:

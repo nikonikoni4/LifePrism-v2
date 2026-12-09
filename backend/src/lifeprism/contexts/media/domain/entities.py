@@ -12,7 +12,11 @@ from lifeprism.shared import (
     UtcTimestamp,
     hlc_next,
     new_uuid7,
+    normalize_lf,
     parse_utc_us,
+    require_identifier,
+    require_sqlite_non_neg_int,
+    require_valid_utf8,
     validate_sha256,
 )
 
@@ -23,15 +27,18 @@ _EXT_RE = re.compile(r"^[a-z0-9]{1,16}$")
 
 def normalize_ext(raw_ext: str) -> str:
     """Normalize a file extension (strip leading dots, lowercase ASCII alphanumeric only)."""
+    require_valid_utf8(raw_ext, "ext")
     cleaned = raw_ext.strip().lstrip(".").lower()
     if _EXT_RE.match(cleaned) is None:
         raise ValueError(f"Media extension must be 1-16 ASCII alphanumeric chars, got {raw_ext!r}")
     return cleaned
 
 
-def _require_non_neg_int(value: int, label: str) -> None:
-    if isinstance(value, bool) or value < 0:
-        raise ValueError(f"{label} must be a non-negative int, got {value!r}")
+def _normalize_optional_transcript(transcript_text: str | None) -> str | None:
+    if transcript_text is None:
+        return None
+    require_valid_utf8(transcript_text, "transcript_text")
+    return normalize_lf(transcript_text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,24 +63,27 @@ class MediaAttachment:
     sync_seq: int = 0
 
     def __post_init__(self) -> None:
-        if not self.id or not self.id.strip():
-            raise ValueError("MediaAttachment id must be non-empty")
-        if not self.owner_type or not self.owner_type.strip():
-            raise ValueError("MediaAttachment owner_type must be non-empty")
-        if not self.owner_id or not self.owner_id.strip():
-            raise ValueError("MediaAttachment owner_id must be non-empty")
+        require_identifier(self.id, "MediaAttachment id")
+        require_identifier(self.owner_type, "MediaAttachment owner_type")
+        require_identifier(self.owner_id, "MediaAttachment owner_id")
         validate_sha256(str(self.sha256))
         if self.media_kind not in VALID_MEDIA_KINDS:
             raise ValueError(f"Unsupported media_kind: {self.media_kind!r}")
         if _EXT_RE.match(self.ext) is None:
             raise ValueError(f"MediaAttachment ext must be normalized lowercase, got {self.ext!r}")
-        if not self.mime_type or not self.mime_type.strip():
-            raise ValueError("MediaAttachment mime_type must be non-empty")
-        _require_non_neg_int(self.size_bytes, "size_bytes")
-        _require_non_neg_int(self.sort_order, "sort_order")
-        _require_non_neg_int(self.sync_seq, "sync_seq")
-        if not str(self.updated_by):
-            raise ValueError("MediaAttachment updated_by must be non-empty")
+        require_identifier(self.mime_type, "MediaAttachment mime_type")
+        require_sqlite_non_neg_int(self.size_bytes, "size_bytes")
+        require_sqlite_non_neg_int(self.sort_order, "sort_order")
+        require_sqlite_non_neg_int(self.sync_seq, "sync_seq")
+        if self.transcript_text is not None:
+            require_valid_utf8(self.transcript_text, "MediaAttachment transcript_text")
+            if "\r" in self.transcript_text:
+                raise ValueError(
+                    "MediaAttachment transcript_text must use canonical LF line endings"
+                )
+        require_identifier(str(self.updated_by), "MediaAttachment updated_by")
+        if self.received_from_peer is not None:
+            require_identifier(str(self.received_from_peer), "MediaAttachment received_from_peer")
         parse_utc_us(self.created_at)
         parse_utc_us(self.updated_at)
         if self.deleted_at is not None:
@@ -100,18 +110,23 @@ class MediaAttachment:
         transcript_text: str | None = None,
         attachment_id: str | None = None,
     ) -> MediaAttachment:
+        checked_id = (
+            require_identifier(attachment_id, "attachment_id")
+            if attachment_id is not None
+            else new_uuid7()
+        )
         ts = hlc_next(now_utc, None)
         return cls(
-            id=attachment_id if attachment_id is not None else new_uuid7(),
-            owner_type=owner_type.strip(),
-            owner_id=owner_id.strip(),
+            id=checked_id,
+            owner_type=require_identifier(owner_type.strip(), "owner_type"),
+            owner_id=require_identifier(owner_id.strip(), "owner_id"),
             sha256=validate_sha256(str(sha256)),
             media_kind=media_kind,
             ext=normalize_ext(ext),
-            mime_type=mime_type.strip(),
+            mime_type=require_identifier(mime_type.strip(), "mime_type"),
             size_bytes=size_bytes,
             sort_order=sort_order,
-            transcript_text=transcript_text,
+            transcript_text=_normalize_optional_transcript(transcript_text),
             created_at=ts,
             updated_at=ts,
             updated_by=actor,
@@ -127,17 +142,18 @@ class MediaAttachment:
         now_utc: datetime,
         actor: InstanceId,
     ) -> MediaAttachment:
-        """Backfill or update ASR transcript text on an active attachment."""
+        """Backfill or update ASR transcript text on an active attachment (canonical LF)."""
         if self.is_deleted:
             raise InvalidTransitionError(
                 f"Cannot update transcript on deleted media attachment {self.id}"
             )
-        if self.transcript_text == transcript_text:
+        normalized = _normalize_optional_transcript(transcript_text)
+        if self.transcript_text == normalized:
             return self
         ts = hlc_next(now_utc, self.updated_at)
         return replace(
             self,
-            transcript_text=transcript_text,
+            transcript_text=normalized,
             updated_at=ts,
             updated_by=actor,
             received_from_peer=None,
@@ -153,13 +169,13 @@ class MediaAttachment:
         """Reorder an active attachment monotonically."""
         if self.is_deleted:
             raise InvalidTransitionError(f"Cannot reorder deleted media attachment {self.id}")
-        _require_non_neg_int(sort_order, "sort_order")
-        if self.sort_order == sort_order:
+        checked_order = require_sqlite_non_neg_int(sort_order, "sort_order")
+        if self.sort_order == checked_order:
             return self
         ts = hlc_next(now_utc, self.updated_at)
         return replace(
             self,
-            sort_order=sort_order,
+            sort_order=checked_order,
             updated_at=ts,
             updated_by=actor,
             received_from_peer=None,

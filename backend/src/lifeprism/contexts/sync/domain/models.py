@@ -15,25 +15,20 @@ from lifeprism.shared import (
     dumps_vv,
     parse_local_date,
     parse_utc_us,
+    require_identifier,
+    require_sqlite_non_neg_int,
+    require_valid_utf8,
     sha256_text,
     validate_sha256,
 )
 
 SYNC_PROTOCOL_VERSION = 1
+MAX_SYNC_ROUNDS = 16
+DEFAULT_MAX_BLOB_BYTES = 512 * 1024 * 1024  # 512 MiB sanity ceiling per immutable blob
 
 SyncMediaKind = Literal["image", "video", "audio", "file"]
 VALID_SYNC_MEDIA_KINDS: frozenset[str] = frozenset(get_args(SyncMediaKind))
 _EXT_RE = re.compile(r"^[a-z0-9]{1,16}$")
-
-
-def _require_non_neg_int(value: int, label: str) -> None:
-    if isinstance(value, bool) or value < 0:
-        raise ValueError(f"{label} must be a non-negative int, got {value!r}")
-
-
-def _require_non_empty(value: str, label: str) -> None:
-    if not value or not value.strip():
-        raise ValueError(f"{label} must be non-empty")
 
 
 def _count_non_ws(content_md: str) -> int:
@@ -61,10 +56,11 @@ class SyncHello:
     current_sync_seq: int
 
     def __post_init__(self) -> None:
-        _require_non_empty(str(self.instance_id), "instance_id")
-        if isinstance(self.protocol_version, bool) or self.protocol_version < 1:
+        require_identifier(str(self.instance_id), "instance_id")
+        ver = require_sqlite_non_neg_int(self.protocol_version, "protocol_version")
+        if ver < 1:
             raise ValueError(f"protocol_version must be >= 1, got {self.protocol_version!r}")
-        _require_non_neg_int(self.current_sync_seq, "current_sync_seq")
+        require_sqlite_non_neg_int(self.current_sync_seq, "current_sync_seq")
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,9 +73,9 @@ class SyncCursor:
     last_synced_at: UtcTimestamp | None = None
 
     def __post_init__(self) -> None:
-        _require_non_empty(str(self.peer_instance_id), "peer_instance_id")
-        _require_non_neg_int(self.last_pulled_seq, "last_pulled_seq")
-        _require_non_neg_int(self.last_pushed_seq, "last_pushed_seq")
+        require_identifier(str(self.peer_instance_id), "peer_instance_id")
+        require_sqlite_non_neg_int(self.last_pulled_seq, "last_pulled_seq")
+        require_sqlite_non_neg_int(self.last_pushed_seq, "last_pushed_seq")
         if self.last_synced_at is not None:
             parse_utc_us(self.last_synced_at)
 
@@ -107,10 +103,12 @@ class DiarySyncRecord:
         canonical = canonical_vv(self.vv)
         object.__setattr__(self, "vv", MappingProxyType(canonical))
 
-        _require_non_neg_int(self.word_count, "word_count")
-        _require_non_neg_int(self.dot_seq, "dot_seq")
-        _require_non_neg_int(self.sync_seq, "sync_seq")
-        _require_non_empty(str(self.updated_by), "updated_by")
+        require_sqlite_non_neg_int(self.word_count, "word_count")
+        require_sqlite_non_neg_int(self.dot_seq, "dot_seq")
+        require_sqlite_non_neg_int(self.sync_seq, "sync_seq")
+        require_identifier(str(self.updated_by), "updated_by")
+        if self.received_from_peer is not None:
+            require_identifier(str(self.received_from_peer), "received_from_peer")
         parse_utc_us(self.created_at)
         parse_utc_us(self.updated_at)
 
@@ -128,6 +126,7 @@ class DiarySyncRecord:
                     "word_count and tombstone dot ('', 0)"
                 )
         else:
+            require_valid_utf8(self.content_md, "DiarySyncRecord content_md")
             if "\r" in self.content_md:
                 raise ValueError("DiarySyncRecord content_md must use canonical LF line endings")
             if self.content_hash != str(sha256_text(self.content_md)):
@@ -138,6 +137,7 @@ class DiarySyncRecord:
                 raise ValueError(
                     "Active DiarySyncRecord must have non-empty dot_actor and dot_seq >= 1"
                 )
+            require_identifier(self.dot_actor, "dot_actor")
             if canonical.get(self.dot_actor, 0) < self.dot_seq:
                 raise ValueError(
                     f"Active DiarySyncRecord vv must observe its own dot "
@@ -182,16 +182,19 @@ class DiaryConflictSyncRecord:
     sync_seq: int = 0
 
     def __post_init__(self) -> None:
-        _require_non_empty(self.id, "id")
-        parse_local_date(str(self.diary_date))
+        require_identifier(self.id, "id")
+        valid_date = parse_local_date(str(self.diary_date))
+        require_valid_utf8(self.content_md, "DiaryConflictSyncRecord content_md")
         if "\r" in self.content_md:
             raise ValueError(
                 "DiaryConflictSyncRecord content_md must use canonical LF line endings"
             )
         if self.content_hash != str(sha256_text(self.content_md)):
             raise ValueError("DiaryConflictSyncRecord content_hash does not match content_md")
-        _require_non_empty(str(self.source_device), "source_device")
-        _require_non_empty(str(self.updated_by), "updated_by")
+        require_identifier(str(self.source_device), "source_device")
+        require_identifier(str(self.updated_by), "updated_by")
+        if self.received_from_peer is not None:
+            require_identifier(str(self.received_from_peer), "received_from_peer")
         parse_utc_us(self.source_updated_at)
         parse_utc_us(self.created_at)
         parse_utc_us(self.updated_at)
@@ -199,7 +202,17 @@ class DiaryConflictSyncRecord:
             parse_utc_us(self.resolved_at)
         if self.deleted_at is not None:
             parse_utc_us(self.deleted_at)
-        _require_non_neg_int(self.sync_seq, "sync_seq")
+        require_sqlite_non_neg_int(self.sync_seq, "sync_seq")
+        expected_id = sync_conflict_id(
+            diary_date=valid_date,
+            content_hash=self.content_hash,
+            source_device=str(self.source_device),
+            source_updated_at=self.source_updated_at,
+        )
+        if self.id != expected_id:
+            raise ValueError(
+                f"DiaryConflictSyncRecord id mismatch: expected {expected_id!r}, got {self.id!r}"
+            )
 
     def logical_tuple(self) -> tuple[object, ...]:
         return (
@@ -238,9 +251,9 @@ class MediaSyncRecord:
     sync_seq: int = 0
 
     def __post_init__(self) -> None:
-        _require_non_empty(self.id, "id")
-        _require_non_empty(self.owner_type, "owner_type")
-        _require_non_empty(self.owner_id, "owner_id")
+        require_identifier(self.id, "id")
+        require_identifier(self.owner_type, "owner_type")
+        require_identifier(self.owner_id, "owner_id")
         validate_sha256(str(self.sha256))
         if self.media_kind not in VALID_SYNC_MEDIA_KINDS:
             raise ValueError(f"Unsupported media_kind: {self.media_kind!r}")
@@ -248,11 +261,19 @@ class MediaSyncRecord:
             raise ValueError(
                 f"MediaSyncRecord ext must be lowercase alphanumeric, got {self.ext!r}"
             )
-        _require_non_empty(self.mime_type, "mime_type")
-        _require_non_neg_int(self.size_bytes, "size_bytes")
-        _require_non_neg_int(self.sort_order, "sort_order")
-        _require_non_neg_int(self.sync_seq, "sync_seq")
-        _require_non_empty(str(self.updated_by), "updated_by")
+        require_identifier(self.mime_type, "mime_type")
+        require_sqlite_non_neg_int(self.size_bytes, "size_bytes")
+        require_sqlite_non_neg_int(self.sort_order, "sort_order")
+        require_sqlite_non_neg_int(self.sync_seq, "sync_seq")
+        if self.transcript_text is not None:
+            require_valid_utf8(self.transcript_text, "MediaSyncRecord transcript_text")
+            if "\r" in self.transcript_text:
+                raise ValueError(
+                    "MediaSyncRecord transcript_text must use canonical LF line endings"
+                )
+        require_identifier(str(self.updated_by), "updated_by")
+        if self.received_from_peer is not None:
+            require_identifier(str(self.received_from_peer), "received_from_peer")
         parse_utc_us(self.created_at)
         parse_utc_us(self.updated_at)
         if self.deleted_at is not None:
@@ -282,7 +303,11 @@ class MediaSyncRecord:
 
 @dataclass(frozen=True, slots=True)
 class SyncChangesBatch:
-    """Immutable incremental delta payload exchanged during pull and push."""
+    """Immutable incremental delta payload exchanged during pull and push.
+
+    Enforces snapshot integrity: every row must satisfy row.sync_seq <= max_seq and contain
+    strictly unique primary keys within the batch.
+    """
 
     from_instance_id: InstanceId
     max_seq: int
@@ -291,8 +316,41 @@ class SyncChangesBatch:
     media: tuple[MediaSyncRecord, ...] = ()
 
     def __post_init__(self) -> None:
-        _require_non_empty(str(self.from_instance_id), "from_instance_id")
-        _require_non_neg_int(self.max_seq, "max_seq")
+        require_identifier(str(self.from_instance_id), "from_instance_id")
+        require_sqlite_non_neg_int(self.max_seq, "max_seq")
+
+        seen_dates: set[LocalDate] = set()
+        for d in self.diaries:
+            if d.sync_seq > self.max_seq:
+                raise ValueError(
+                    f"Diary row {d.date} sync_seq ({d.sync_seq}) exceeds batch max_seq "
+                    f"({self.max_seq})"
+                )
+            if d.date in seen_dates:
+                raise ValueError(f"Duplicate diary date in SyncChangesBatch: {d.date}")
+            seen_dates.add(d.date)
+
+        seen_conflicts: set[str] = set()
+        for c in self.conflicts:
+            if c.sync_seq > self.max_seq:
+                raise ValueError(
+                    f"Conflict row {c.id} sync_seq ({c.sync_seq}) exceeds batch max_seq "
+                    f"({self.max_seq})"
+                )
+            if c.id in seen_conflicts:
+                raise ValueError(f"Duplicate conflict id in SyncChangesBatch: {c.id}")
+            seen_conflicts.add(c.id)
+
+        seen_media: set[str] = set()
+        for m in self.media:
+            if m.sync_seq > self.max_seq:
+                raise ValueError(
+                    f"Media row {m.id} sync_seq ({m.sync_seq}) exceeds batch max_seq "
+                    f"({self.max_seq})"
+                )
+            if m.id in seen_media:
+                raise ValueError(f"Duplicate media id in SyncChangesBatch: {m.id}")
+            seen_media.add(m.id)
 
     @property
     def row_count(self) -> int:
@@ -309,9 +367,9 @@ class BatchApplyResult:
     local_sync_seq: int = 0
 
     def __post_init__(self) -> None:
-        _require_non_neg_int(self.mutated, "mutated")
-        _require_non_neg_int(self.generated_local_merges, "generated_local_merges")
-        _require_non_neg_int(self.local_sync_seq, "local_sync_seq")
+        require_sqlite_non_neg_int(self.mutated, "mutated")
+        require_sqlite_non_neg_int(self.generated_local_merges, "generated_local_merges")
+        require_sqlite_non_neg_int(self.local_sync_seq, "local_sync_seq")
 
 
 @dataclass(frozen=True, slots=True)
@@ -325,10 +383,10 @@ class PushAck:
     requires_repull: bool = False
 
     def __post_init__(self) -> None:
-        _require_non_empty(str(self.host_instance_id), "host_instance_id")
-        _require_non_neg_int(self.acked_client_seq, "acked_client_seq")
-        _require_non_neg_int(self.mutated, "mutated")
-        _require_non_neg_int(self.host_current_seq, "host_current_seq")
+        require_identifier(str(self.host_instance_id), "host_instance_id")
+        require_sqlite_non_neg_int(self.acked_client_seq, "acked_client_seq")
+        require_sqlite_non_neg_int(self.mutated, "mutated")
+        require_sqlite_non_neg_int(self.host_current_seq, "host_current_seq")
 
 
 @dataclass(frozen=True, slots=True)
@@ -344,3 +402,4 @@ class SyncSummary:
     blobs_downloaded: int
     blobs_uploaded: int
     changed_diary_dates: frozenset[LocalDate]
+    converged: bool = True

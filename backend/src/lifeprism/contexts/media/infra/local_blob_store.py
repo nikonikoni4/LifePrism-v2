@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import stat as stat_mod
 import time
@@ -19,6 +20,8 @@ class LocalBlobStore:
     """Immutable content-addressed SHA-256 blob store: <root>/<sha[:2]>/<sha>.bin.
 
     Satisfies both media's BlobStorePort and sync's SyncBlobPort via structural typing.
+    Rejects symlinks (both external and internal) so put() can never overwrite an unrelated blob,
+    and streams existing files via hashlib.file_digest during dedup to avoid 2x RAM spikes.
     """
 
     def __init__(
@@ -29,8 +32,10 @@ class LocalBlobStore:
         retry_base_delay_s: float = 0.02,
         retry_sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if replace_retries < 1:
-            raise ValueError("replace_retries must be >= 1")
+        if isinstance(replace_retries, bool) or replace_retries < 1:
+            raise ValueError("replace_retries must be an int >= 1 (not bool)")
+        if isinstance(retry_base_delay_s, bool) or retry_base_delay_s < 0:
+            raise ValueError("retry_base_delay_s must be >= 0")
         self._root = root_dir.expanduser().resolve()
         self._root.mkdir(parents=True, exist_ok=True)
         self._replace_retries = replace_retries
@@ -53,15 +58,44 @@ class LocalBlobStore:
 
     def path_for(self, sha256: Sha256Hex | str) -> Path:
         checked = validate_sha256(str(sha256))
-        target = (self._root / checked[:2] / f"{checked}.bin").resolve()
-        if not target.is_relative_to(self._root):
-            raise ValueError(f"Blob path escaped root directory: {target}")
-        return target
+        shard = self._root / checked[:2]
+        raw = shard / f"{checked}.bin"
+        if shard.is_symlink() or raw.is_symlink():
+            raise DataIntegrityError(
+                f"Symlink is forbidden inside content-addressed blob store: {raw}",
+                code="BLOB_SYMLINK_FORBIDDEN",
+            )
+        resolved = raw.resolve()
+        if not resolved.is_relative_to(self._root) or resolved != raw:
+            raise DataIntegrityError(
+                f"Blob path failed canonical root verification: {raw} -> {resolved}",
+                code="BLOB_PATH_INVALID",
+            )
+        return raw
+
+    def _existing_matches_digest(self, path: Path, expected: Sha256Hex) -> bool:
+        """Stream-hash an existing blob file without loading its entire payload into RAM."""
+        try:
+            with path.open("rb") as fp:
+                st = os.fstat(fp.fileno())
+                if not stat_mod.S_ISREG(st.st_mode):
+                    return False
+                digest = hashlib.file_digest(fp, "sha256").hexdigest()
+        except (FileNotFoundError, IsADirectoryError):
+            return False
+        except PermissionError:
+            if path.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular blob file but found directory: {path}",
+                    code="BLOB_IS_DIRECTORY",
+                ) from None
+            raise
+        return digest == str(expected)
 
     def has(self, sha256: Sha256Hex) -> bool:
         path = self.path_for(sha256)
         try:
-            st = path.stat()
+            st = path.lstat()
         except FileNotFoundError:
             return False
         return stat_mod.S_ISREG(st.st_mode)
@@ -77,6 +111,11 @@ class LocalBlobStore:
                 data = fp.read()
         except (FileNotFoundError, IsADirectoryError):
             return None
+        except PermissionError:
+            # On Windows, opening a directory in binary mode raises PermissionError (Errno 13).
+            if path.is_dir():
+                return None
+            raise
         if verify:
             actual = sha256_bytes(data)
             if actual != checked:
@@ -96,12 +135,14 @@ class LocalBlobStore:
                     code="BLOB_HASH_MISMATCH",
                 )
         target = self.path_for(actual)
-        # Skip rewrite if an intact verified copy already exists; heal silently if bitrot occurred.
-        try:
-            existing = self.get(actual, verify=True)
-        except DataIntegrityError:
-            existing = None
-        if existing is not None:
+        if target.is_dir():
+            raise DataIntegrityError(
+                f"Expected regular blob file but found directory: {target}",
+                code="BLOB_IS_DIRECTORY",
+            )
+        # Skip rewrite if an intact verified copy already exists (streaming hash, zero 2x RAM);
+        # heal automatically if bitrot altered the on-disk file.
+        if self._existing_matches_digest(target, actual):
             return actual
 
         target.parent.mkdir(parents=True, exist_ok=True)

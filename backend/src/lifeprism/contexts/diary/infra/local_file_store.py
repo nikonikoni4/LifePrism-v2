@@ -26,8 +26,10 @@ class LocalDiaryFileStore:
         retry_base_delay_s: float = 0.02,
         retry_sleep: Callable[[float], None] = time.sleep,
     ) -> None:
-        if replace_retries < 1:
-            raise ValueError("replace_retries must be >= 1")
+        if isinstance(replace_retries, bool) or replace_retries < 1:
+            raise ValueError("replace_retries must be an int >= 1 (not bool)")
+        if isinstance(retry_base_delay_s, bool) or retry_base_delay_s < 0:
+            raise ValueError("retry_base_delay_s must be >= 0")
         self._root = diary_dir.expanduser().resolve()
         self._root.mkdir(parents=True, exist_ok=True)
         self._replace_retries = replace_retries
@@ -81,6 +83,13 @@ class LocalDiaryFileStore:
             return DiskDiaryFile(
                 exists=False, content_md="", content_hash="", mtime_ns=0, file_size=0
             )
+        except PermissionError:
+            # On Windows, opening a directory in binary mode raises PermissionError (Errno 13).
+            if path.is_dir():
+                return DiskDiaryFile(
+                    exists=False, content_md="", content_hash="", mtime_ns=0, file_size=0
+                )
+            raise
         text = normalize_diary_content(raw.decode("utf-8-sig"))
         return DiskDiaryFile(
             exists=True,

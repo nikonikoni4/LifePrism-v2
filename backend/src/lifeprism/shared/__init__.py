@@ -28,6 +28,13 @@ from lifeprism.shared.time import (
     parse_utc_us,
 )
 from lifeprism.shared.uow import UnitOfWork
+from lifeprism.shared.validation import (
+    SQLITE_INT64_MAX,
+    normalize_lf,
+    require_identifier,
+    require_sqlite_non_neg_int,
+    require_valid_utf8,
+)
 from lifeprism.shared.versioning import (
     VersionVector,
     canonical_vv,
@@ -43,6 +50,7 @@ from lifeprism.shared.versioning import (
 )
 
 __all__ = [
+    "SQLITE_INT64_MAX",
     "ClockPort",
     "ConflictError",
     "DataIntegrityError",
@@ -65,8 +73,12 @@ __all__ = [
     "hlc_next",
     "loads_vv",
     "new_uuid7",
+    "normalize_lf",
     "parse_local_date",
     "parse_utc_us",
+    "require_identifier",
+    "require_sqlite_non_neg_int",
+    "require_valid_utf8",
     "sha256_bytes",
     "sha256_text",
     "validate_sha256",
