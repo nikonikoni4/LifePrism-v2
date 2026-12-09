@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Protocol
 
 from lifeprism.contexts.diary.domain.entities import (
@@ -7,8 +8,28 @@ from lifeprism.contexts.diary.domain.entities import (
     DiaryEntry,
     DiaryMirrorState,
     DiskDiaryFile,
+    DiskFileStat,
 )
+from lifeprism.contexts.diary.domain.mirror_policy import MirrorAction
 from lifeprism.shared import LocalDate
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorReconcileReport:
+    """Batch reconciliation result isolating per-date IO/encoding errors from healthy dates."""
+
+    actions: dict[LocalDate, MirrorAction]
+    errors: dict[LocalDate, str]
+
+    @property
+    def has_errors(self) -> bool:
+        return bool(self.errors)
+
+
+class DiaryMirrorPort(Protocol):
+    """Narrow port allowing DiaryService to trigger mirror reconciliation without concrete coupling."""
+
+    def reconcile_date(self, diary_date: str, *, force: bool = False) -> MirrorAction: ...
 
 
 class DiaryRepository(Protocol):
@@ -56,11 +77,11 @@ class DiaryMirrorStateRepository(Protocol):
 class DiaryFileStore(Protocol):
     """Outbound filesystem port for Windows local .md diary files."""
 
-    def stat_mtime_ns(self, diary_date: LocalDate) -> int | None: ...
+    def stat(self, diary_date: LocalDate) -> DiskFileStat | None: ...
 
     def read(self, diary_date: LocalDate) -> DiskDiaryFile: ...
 
-    def write_atomic(self, diary_date: LocalDate, content_md: str) -> int: ...
+    def write_atomic(self, diary_date: LocalDate, content_md: str) -> DiskFileStat: ...
 
     def remove_if_exists(self, diary_date: LocalDate) -> None: ...
 

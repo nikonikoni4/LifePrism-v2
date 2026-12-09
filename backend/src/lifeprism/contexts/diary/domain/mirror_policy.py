@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from lifeprism.contexts.diary.domain.entities import (
@@ -8,7 +8,11 @@ from lifeprism.contexts.diary.domain.entities import (
     DiaryMirrorState,
     DiskDiaryFile,
 )
-from lifeprism.shared import parse_utc_us
+from lifeprism.shared import epoch_ns_to_utc, parse_utc_us
+
+# Allow small positive OS clock jitter on local files while preventing wildly future file
+# mtimes (e.g. year 2035 from ZIP/USB) from winning conflicts or poisoning monotonic HLC.
+MAX_EXTERNAL_MTIME_FUTURE_SKEW = timedelta(seconds=5)
 
 MirrorAction = Literal[
     "noop",
@@ -24,11 +28,18 @@ MirrorAction = Literal[
 ]
 
 
+def safe_disk_mtime_utc(mtime_ns: int, *, now_utc: datetime | None = None) -> datetime:
+    """Convert raw file mtime_ns to a safe UTC datetime bounded against future clock poisoning."""
+    clamp_max = (now_utc + MAX_EXTERNAL_MTIME_FUTURE_SKEW) if now_utc is not None else None
+    return epoch_ns_to_utc(mtime_ns, clamp_max=clamp_max)
+
+
 def decide_mirror_action(
     *,
     db_entry: DiaryEntry | None,
     disk_file: DiskDiaryFile,
     mirror_state: DiaryMirrorState | None,
+    now_utc: datetime | None = None,
 ) -> MirrorAction:
     """Pure domain policy deciding how Windows .md file and SQLite diary reconcile.
 
@@ -68,6 +79,6 @@ def decide_mirror_action(
 
     if db_entry is None:
         raise RuntimeError("Unreachable: both-active mirror branch requires non-None db_entry")
-    disk_dt = datetime.fromtimestamp(disk_file.mtime_ns / 1_000_000_000, tz=UTC)
+    disk_dt = safe_disk_mtime_utc(disk_file.mtime_ns, now_utc=now_utc)
     db_dt = parse_utc_us(db_entry.updated_at)
     return "conflict_file_wins" if disk_dt > db_dt else "conflict_db_wins"

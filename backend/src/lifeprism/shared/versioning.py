@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from typing import cast
 
-VersionVector = dict[str, int]
+VersionVector = Mapping[str, int]
 
 
 def _validate_non_negative_int(value: object, *, label: str) -> int:
@@ -15,9 +16,9 @@ def _validate_non_negative_int(value: object, *, label: str) -> int:
     return value
 
 
-def canonical_vv(vv: VersionVector) -> VersionVector:
-    """Validate and return a sorted copy containing only strictly positive counters."""
-    out: VersionVector = {}
+def canonical_vv(vv: VersionVector) -> dict[str, int]:
+    """Validate and return a sorted dict copy containing only strictly positive counters."""
+    out: dict[str, int] = {}
     for actor, seq in sorted(vv.items()):
         if not actor:
             raise ValueError("VersionVector actor key must be non-empty")
@@ -33,7 +34,7 @@ def vv_get(vv: VersionVector, actor: str) -> int:
     return canonical_vv(vv).get(actor, 0)
 
 
-def vv_inc(vv: VersionVector, actor: str) -> VersionVector:
+def vv_inc(vv: VersionVector, actor: str) -> dict[str, int]:
     if not actor:
         raise ValueError("VersionVector actor key must be non-empty")
     nxt = canonical_vv(vv)
@@ -41,7 +42,7 @@ def vv_inc(vv: VersionVector, actor: str) -> VersionVector:
     return canonical_vv(nxt)
 
 
-def vv_merge(a: VersionVector, b: VersionVector) -> VersionVector:
+def vv_merge(a: VersionVector, b: VersionVector) -> dict[str, int]:
     """Point-wise maximum (join-semilattice supremum) of two version vectors."""
     ca = canonical_vv(a)
     cb = canonical_vv(b)
@@ -89,11 +90,11 @@ def dumps_vv(vv: VersionVector) -> str:
     return json.dumps(canonical_vv(vv), separators=(",", ":"), sort_keys=True)
 
 
-def loads_vv(raw: str) -> VersionVector:
+def loads_vv(raw: str) -> dict[str, int]:
     parsed: object = json.loads(raw)
     if not isinstance(parsed, dict):
         raise ValueError("version_json must be a JSON object")
-    out: VersionVector = {}
+    out: dict[str, int] = {}
     for k, v in cast(dict[object, object], parsed).items():
         if not isinstance(k, str) or not k:
             raise ValueError("version_json keys must be non-empty strings")

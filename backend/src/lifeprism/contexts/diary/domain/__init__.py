@@ -4,29 +4,44 @@ from lifeprism.contexts.diary.domain.entities import (
     DiaryEntry,
     DiaryMirrorState,
     DiskDiaryFile,
+    DiskFileStat,
     count_words,
     deterministic_conflict_id,
+    normalize_diary_content,
 )
-from lifeprism.contexts.diary.domain.mirror_policy import MirrorAction, decide_mirror_action
+from lifeprism.contexts.diary.domain.mirror_policy import (
+    MAX_EXTERNAL_MTIME_FUTURE_SKEW,
+    MirrorAction,
+    decide_mirror_action,
+    safe_disk_mtime_utc,
+)
 from lifeprism.contexts.diary.domain.ports import (
     DiaryConflictRepository,
     DiaryFileStore,
+    DiaryMirrorPort,
     DiaryMirrorStateRepository,
     DiaryRepository,
+    MirrorReconcileReport,
 )
 
 __all__ = [
     "EXTERNAL_MD_SOURCE",
+    "MAX_EXTERNAL_MTIME_FUTURE_SKEW",
     "DiaryConflictCopy",
     "DiaryConflictRepository",
     "DiaryEntry",
     "DiaryFileStore",
+    "DiaryMirrorPort",
     "DiaryMirrorState",
     "DiaryMirrorStateRepository",
     "DiaryRepository",
     "DiskDiaryFile",
+    "DiskFileStat",
     "MirrorAction",
+    "MirrorReconcileReport",
     "count_words",
     "decide_mirror_action",
     "deterministic_conflict_id",
+    "normalize_diary_content",
+    "safe_disk_mtime_utc",
 ]

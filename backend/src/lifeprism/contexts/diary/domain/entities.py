@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime
+from types import MappingProxyType
 
 from lifeprism.shared import (
     InstanceId,
+    InvalidTransitionError,
     LocalDate,
     UtcTimestamp,
     VersionVector,
@@ -12,6 +14,7 @@ from lifeprism.shared import (
     dumps_vv,
     hlc_next,
     parse_local_date,
+    parse_utc_us,
     sha256_text,
     vv_inc,
 )
@@ -19,9 +22,14 @@ from lifeprism.shared import (
 EXTERNAL_MD_SOURCE = InstanceId("win-external-md")
 
 
+def normalize_diary_content(content_md: str) -> str:
+    """Normalize CRLF/CR line endings to canonical LF so Windows/iOS/.md hashes always agree."""
+    return content_md.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def count_words(content_md: str) -> int:
-    """Count non-surrounding-whitespace characters for diary list/calendar summaries."""
-    return len(content_md.strip())
+    """Count non-whitespace characters for consistent CJK + Latin diary summaries."""
+    return sum(not ch.isspace() for ch in content_md)
 
 
 def deterministic_conflict_id(
@@ -36,9 +44,9 @@ def deterministic_conflict_id(
     return "cf-" + str(sha256_text(raw))[:24]
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class DiaryEntry:
-    """Core diary aggregate root (one entry per YYYY-MM-DD calendar day)."""
+    """Core diary aggregate root (one immutable entry per YYYY-MM-DD calendar day)."""
 
     date: LocalDate
     content_md: str
@@ -54,6 +62,52 @@ class DiaryEntry:
     received_from_peer: InstanceId | None = None
     sync_seq: int = 0
 
+    def __post_init__(self) -> None:
+        parse_local_date(str(self.date))
+        canonical = canonical_vv(self.vv)
+        object.__setattr__(self, "vv", MappingProxyType(canonical))
+
+        if isinstance(self.word_count, bool) or self.word_count < 0:
+            raise ValueError(f"word_count must be a non-negative int, got {self.word_count!r}")
+        if isinstance(self.dot_seq, bool) or self.dot_seq < 0:
+            raise ValueError(f"dot_seq must be a non-negative int, got {self.dot_seq!r}")
+        if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
+            raise ValueError(f"sync_seq must be a non-negative int, got {self.sync_seq!r}")
+        if not str(self.updated_by):
+            raise ValueError("updated_by must be non-empty")
+
+        parse_utc_us(self.created_at)
+        parse_utc_us(self.updated_at)
+        if self.deleted_at is not None:
+            parse_utc_us(self.deleted_at)
+            if (
+                self.content_md != ""
+                or self.content_hash != ""
+                or self.word_count != 0
+                or self.dot_actor != ""
+                or self.dot_seq != 0
+            ):
+                raise ValueError(
+                    "Soft-deleted DiaryEntry must have canonical empty content/hash/word_count "
+                    "and tombstone dot ('', 0)"
+                )
+        else:
+            if "\r" in self.content_md:
+                raise ValueError("DiaryEntry content_md must use canonical LF line endings")
+            expected_hash = str(sha256_text(self.content_md))
+            if self.content_hash != expected_hash:
+                raise ValueError("DiaryEntry content_hash does not match content_md")
+            expected_words = count_words(self.content_md)
+            if self.word_count != expected_words:
+                raise ValueError("DiaryEntry word_count does not match content_md")
+            if not self.dot_actor or self.dot_seq < 1:
+                raise ValueError("Active DiaryEntry must have non-empty dot_actor and dot_seq >= 1")
+            if canonical.get(self.dot_actor, 0) < self.dot_seq:
+                raise ValueError(
+                    f"Active DiaryEntry vv must observe its own dot "
+                    f"({self.dot_actor!r}, {self.dot_seq})"
+                )
+
     @property
     def is_deleted(self) -> bool:
         return self.deleted_at is not None
@@ -68,13 +122,14 @@ class DiaryEntry:
         actor: InstanceId,
     ) -> DiaryEntry:
         valid_date = parse_local_date(diary_date)
+        normalized = normalize_diary_content(content_md)
         ts = hlc_next(now_utc, None)
         vv = vv_inc({}, str(actor))
         return cls(
             date=valid_date,
-            content_md=content_md,
-            content_hash=str(sha256_text(content_md)),
-            word_count=count_words(content_md),
+            content_md=normalized,
+            content_hash=str(sha256_text(normalized)),
+            word_count=count_words(normalized),
             dot_actor=str(actor),
             dot_seq=vv[str(actor)],
             vv=vv,
@@ -94,13 +149,14 @@ class DiaryEntry:
         actor: InstanceId,
     ) -> DiaryEntry:
         """Return a new DiaryEntry updated with monotonic HLC and incremented DVV dot."""
+        normalized = normalize_diary_content(content_md)
         ts = hlc_next(now_utc, self.updated_at)
         new_vv = vv_inc(self.vv, str(actor))
         return replace(
             self,
-            content_md=content_md,
-            content_hash=str(sha256_text(content_md)),
-            word_count=count_words(content_md),
+            content_md=normalized,
+            content_hash=str(sha256_text(normalized)),
+            word_count=count_words(normalized),
             dot_actor=str(actor),
             dot_seq=new_vv[str(actor)],
             vv=new_vv,
@@ -141,6 +197,10 @@ class DiaryEntry:
         Preserving (dot_actor, dot_seq, updated_at, updated_by) ensures another peer that already
         edited on top of this DB version still causally dominates it without creating a ghost copy.
         """
+        if self.is_deleted:
+            raise InvalidTransitionError(
+                f"Cannot absorb external mirror conflict on deleted diary {self.date}"
+            )
         new_vv = vv_inc(self.vv, str(actor))
         return replace(
             self,
@@ -163,9 +223,9 @@ class DiaryEntry:
         )
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class DiaryConflictCopy:
-    """Preserved losing full text from a concurrent diary edit (sync or external .md)."""
+    """Immutable preserved losing full text from a concurrent diary edit (sync or external .md)."""
 
     id: str
     diary_date: LocalDate
@@ -181,6 +241,28 @@ class DiaryConflictCopy:
     received_from_peer: InstanceId | None = None
     sync_seq: int = 0
 
+    def __post_init__(self) -> None:
+        if not self.id:
+            raise ValueError("DiaryConflictCopy id must be non-empty")
+        parse_local_date(str(self.diary_date))
+        if "\r" in self.content_md:
+            raise ValueError("DiaryConflictCopy content_md must use canonical LF line endings")
+        if self.content_hash != str(sha256_text(self.content_md)):
+            raise ValueError("DiaryConflictCopy content_hash does not match content_md")
+        if not str(self.source_device):
+            raise ValueError("DiaryConflictCopy source_device must be non-empty")
+        if not str(self.updated_by):
+            raise ValueError("DiaryConflictCopy updated_by must be non-empty")
+        parse_utc_us(self.source_updated_at)
+        parse_utc_us(self.created_at)
+        parse_utc_us(self.updated_at)
+        if self.resolved_at is not None:
+            parse_utc_us(self.resolved_at)
+        if self.deleted_at is not None:
+            parse_utc_us(self.deleted_at)
+        if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
+            raise ValueError(f"sync_seq must be a non-negative int, got {self.sync_seq!r}")
+
     @property
     def is_resolved(self) -> bool:
         return self.resolved_at is not None
@@ -194,17 +276,19 @@ class DiaryConflictCopy:
         source_device: InstanceId,
         source_updated_at: UtcTimestamp,
     ) -> DiaryConflictCopy:
-        content_hash = str(sha256_text(content_md))
+        valid_date = parse_local_date(str(diary_date))
+        normalized = normalize_diary_content(content_md)
+        content_hash = str(sha256_text(normalized))
         cid = deterministic_conflict_id(
-            diary_date=diary_date,
+            diary_date=valid_date,
             content_hash=content_hash,
             source_device=str(source_device),
             source_updated_at=source_updated_at,
         )
         return cls(
             id=cid,
-            diary_date=diary_date,
-            content_md=content_md,
+            diary_date=valid_date,
+            content_md=normalized,
             content_hash=content_hash,
             source_device=source_device,
             source_updated_at=source_updated_at,
@@ -218,6 +302,8 @@ class DiaryConflictCopy:
         )
 
     def resolve(self, *, now_utc: datetime, actor: InstanceId) -> DiaryConflictCopy:
+        if self.deleted_at is not None:
+            raise InvalidTransitionError(f"Cannot resolve deleted diary conflict copy {self.id}")
         if self.is_resolved:
             return self
         ts = hlc_next(now_utc, self.updated_at)
@@ -231,6 +317,14 @@ class DiaryConflictCopy:
 
 
 @dataclass(frozen=True, slots=True)
+class DiskFileStat:
+    """Lightweight stat snapshot (mtime_ns + raw byte size) from a single stat syscall."""
+
+    mtime_ns: int
+    file_size: int
+
+
+@dataclass(frozen=True, slots=True)
 class DiskDiaryFile:
     """Pure value object representing a local .md diary file read from disk."""
 
@@ -238,6 +332,7 @@ class DiskDiaryFile:
     content_md: str
     content_hash: str
     mtime_ns: int
+    file_size: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,3 +344,4 @@ class DiaryMirrorState:
     last_mirrored_hash: str
     mirrored_exists: bool
     last_synced_at: UtcTimestamp
+    file_size: int = 0

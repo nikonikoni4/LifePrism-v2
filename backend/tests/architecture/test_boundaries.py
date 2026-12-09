@@ -25,6 +25,20 @@ FORBIDDEN_DOMAIN_PACKAGES = frozenset(
         "importlib",
     }
 )
+FORBIDDEN_PURE_LAYER_PACKAGES = frozenset(
+    {
+        "os",
+        "pathlib",
+        "shutil",
+        "subprocess",
+        "socket",
+        "io",
+        "tempfile",
+        "time",
+    }
+)
+_FORBIDDEN_WALL_CLOCK_ATTRS = frozenset({"fromtimestamp", "utcfromtimestamp", "utcnow"})
+_FORBIDDEN_DATETIME_NOW_ATTRS = frozenset({"now", "today"})
 LLM_ALLOWED_PREFIXES = (
     "lifeprism.infra.llm",
     "lifeprism.infra.asr",
@@ -156,6 +170,31 @@ def _check_db_rollback_catches_base_exception(tree: ast.AST, mod_name: str) -> l
     return violations
 
 
+def _check_forbidden_wall_clock_calls(tree: ast.AST, mod_name: str) -> list[str]:
+    """Forbid direct wall-clock / unsafe fromtimestamp calls in domain/application layers."""
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute):
+            if func.attr in _FORBIDDEN_WALL_CLOCK_ATTRS:
+                violations.append(
+                    f"{mod_name}:{node.lineno} must not call .{func.attr}() directly "
+                    f"(use ClockPort or shared.epoch_ns_to_utc)"
+                )
+            elif (
+                func.attr in _FORBIDDEN_DATETIME_NOW_ATTRS
+                and isinstance(func.value, ast.Name)
+                and func.value.id in {"datetime", "date"}
+            ):
+                violations.append(
+                    f"{mod_name}:{node.lineno} must not call {func.value.id}.{func.attr}() "
+                    f"(inject ClockPort instead)"
+                )
+    return violations
+
+
 def _check_module_source(
     mod_name: str,
     source: str,
@@ -210,6 +249,7 @@ def _check_module_source(
         if layer in {"domain", "application"}:
             for dyn in dynamic_calls:
                 violations.append(f"{mod_name} ({layer}) must not use dynamic import {dyn!r}")
+            violations.extend(_check_forbidden_wall_clock_calls(tree, mod_name))
 
         for imp in imports:
             if _matches_any_prefix(
@@ -220,6 +260,8 @@ def _check_module_source(
             if layer == "domain":
                 if _top_package(imp) in FORBIDDEN_DOMAIN_PACKAGES:
                     violations.append(f"{mod_name} (domain) must not import {imp!r}")
+                if _top_package(imp) in FORBIDDEN_PURE_LAYER_PACKAGES:
+                    violations.append(f"{mod_name} (domain) must not import OS/IO/time {imp!r}")
                 if _matches_any_prefix(
                     imp,
                     (
@@ -233,6 +275,10 @@ def _check_module_source(
             if layer == "application":
                 if _top_package(imp) in FORBIDDEN_DOMAIN_PACKAGES:
                     violations.append(f"{mod_name} (application) must not import {imp!r}")
+                if _top_package(imp) in FORBIDDEN_PURE_LAYER_PACKAGES:
+                    violations.append(
+                        f"{mod_name} (application) must not import OS/IO/time {imp!r}"
+                    )
                 if _matches_any_prefix(
                     imp,
                     (
@@ -241,6 +287,18 @@ def _check_module_source(
                     ),
                 ):
                     violations.append(f"{mod_name} (application) must not import {imp!r}")
+                # DIP: application services must not directly import concrete sibling *Service
+                # classes; depend on a narrow Protocol port instead.
+                app_prefix = f"lifeprism.contexts.{ctx_name}.application."
+                if (
+                    not is_package_init
+                    and imp.startswith(app_prefix)
+                    and imp.rsplit(".", 1)[-1].endswith("Service")
+                ):
+                    violations.append(
+                        f"{mod_name} (application) must not import concrete sibling service "
+                        f"{imp!r}; depend on a Protocol port instead"
+                    )
 
             # Cross-context isolation: disallow importing another context's domain/infra internals.
             if _matches_prefix(imp, "lifeprism.contexts"):
@@ -321,6 +379,29 @@ def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
         "try:\n    conn.execute('BEGIN')\nexcept BaseException:\n    conn.execute('ROLLBACK')\n"
     )
     assert not _check_module_source("lifeprism.infra.db.database", good_tx)
+    # 7. OS/IO/time imports and direct wall-clock calls banned in domain/application
+    assert _check_module_source("lifeprism.contexts.diary.domain.x", "import os")
+    assert _check_module_source(
+        "lifeprism.contexts.diary.application.x", "from pathlib import Path"
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.diary.domain.x",
+        "from datetime import UTC, datetime\ndt = datetime.fromtimestamp(0, tz=UTC)",
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.diary.application.x",
+        "from datetime import UTC, datetime\ndt = datetime.now(UTC)",
+    )
+    # 8. Concrete sibling *Service import banned inside application/ modules (except __init__.py)
+    assert _check_module_source(
+        "lifeprism.contexts.diary.application.service",
+        "from lifeprism.contexts.diary.application.mirror_service import DiaryMirrorService",
+    )
+    assert not _check_module_source(
+        "lifeprism.contexts.diary.application",
+        "from lifeprism.contexts.diary.application.mirror_service import DiaryMirrorService",
+        is_package_init=True,
+    )
 
 
 def _strip_sql_comments_and_strings(sql: str) -> str:
@@ -405,6 +486,25 @@ def _check_syncable_schema_contract(conn: sqlite3.Connection) -> list[str]:
                 )
             if must_not_null and not col_notnull:
                 errors.append(f"Syncable table {name!r} column {req_col!r} must declare NOT NULL")
+
+        # Every syncable table must expose an index led by sync_seq for incremental pull scans.
+        idx_rows = conn.execute(f'PRAGMA index_list("{quoted}")').fetchall()
+        has_sync_seq_index = False
+        for idx in idx_rows:
+            idx_name = str(idx["name"]).replace('"', '""')
+            idx_cols = conn.execute(f'PRAGMA index_info("{idx_name}")').fetchall()
+            if (
+                idx_cols
+                and int(idx_cols[0]["seqno"]) == 0
+                and str(idx_cols[0]["name"]) == "sync_seq"
+            ):
+                has_sync_seq_index = True
+                break
+        if not has_sync_seq_index:
+            errors.append(
+                f"Syncable table {name!r} must declare an index led by 'sync_seq' "
+                f"for incremental sync pulls"
+            )
     return errors
 
 
@@ -433,6 +533,19 @@ def test_schema_contract_checker_catches_non_compliant_tables() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE bad_missing_sync_seq_index (
+                id TEXT PRIMARY KEY NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                deleted_at TEXT,
+                received_from_peer TEXT,
+                sync_seq INTEGER NOT NULL
+            )
+            """
+        )
         errors = _check_syncable_schema_contract(conn)
         assert any("bad_auto" in e and "AUTOINCREMENT" in e for e in errors)
         assert any(
@@ -440,6 +553,9 @@ def test_schema_contract_checker_catches_non_compliant_tables() -> None:
         )
         assert any("created_at" in e and "must be TEXT" in e for e in errors)
         assert any("sync_seq" in e and "must be INTEGER" in e for e in errors)
+        assert any(
+            "bad_missing_sync_seq_index" in e and "index led by 'sync_seq'" in e for e in errors
+        )
     finally:
         conn.close()
 

@@ -18,6 +18,7 @@ from lifeprism.shared import (
     canonical_vv,
     dot_seen,
     dumps_vv,
+    epoch_ns_to_utc,
     format_utc_us,
     hlc_next,
     loads_vv,
@@ -202,3 +203,36 @@ def test_domain_error_hierarchy() -> None:
         err = err_cls("boom")
         assert isinstance(err, DomainError)
         assert err.code
+
+
+@given(
+    epoch_ns=st.one_of(
+        st.integers(min_value=-(2**63), max_value=2**63 - 1),
+        st.sampled_from([-(10**30), -86_400_000_000_000, -1, 0, 1_796_724_000_123_456_789, 10**30]),
+    )
+)
+def test_epoch_ns_to_utc_handles_all_int64_and_extreme_values_without_crash(epoch_ns: int) -> None:
+    clamp_max = datetime(2026, 12, 8, 12, 0, 5, tzinfo=UTC)
+    dt = epoch_ns_to_utc(epoch_ns)
+    assert dt.tzinfo == UTC
+    assert format_utc_us(dt)  # Always produces valid canonical 4-digit-year UTC string
+
+    clamped = epoch_ns_to_utc(epoch_ns, clamp_max=clamp_max)
+    assert clamped <= clamp_max
+    assert clamped >= datetime(1970, 1, 1, tzinfo=UTC)
+
+
+def test_epoch_ns_to_utc_exact_microsecond_precision_and_validation() -> None:
+    # Exact 61-bit epoch_ns where float64 division loses microsecond precision
+    target = datetime(2026, 12, 8, 12, 34, 56, 987654, tzinfo=UTC)
+    epoch_ns = (
+        int((target - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(microseconds=1)) * 1_000 + 789
+    )
+    assert epoch_ns_to_utc(epoch_ns) == target
+
+    with pytest.raises(TypeError, match="not bool"):
+        epoch_ns_to_utc(cast(int, True))
+
+    naive = datetime(2026, 12, 8, 12, 0, 0, tzinfo=UTC).replace(tzinfo=None)
+    with pytest.raises(ValueError, match="Naive clamp_max"):
+        epoch_ns_to_utc(epoch_ns, clamp_max=naive)

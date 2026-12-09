@@ -249,7 +249,13 @@ class SqliteDiaryMirrorStateRepository:
         with self._db.read() as conn:
             row = conn.execute(
                 """
-                SELECT diary_date, file_mtime_ns, last_mirrored_hash, mirrored_exists, last_synced_at
+                SELECT
+                    diary_date,
+                    file_mtime_ns,
+                    file_size,
+                    last_mirrored_hash,
+                    mirrored_exists,
+                    last_synced_at
                 FROM diary_file_mirror_state
                 WHERE diary_date = ?
                 """,
@@ -260,6 +266,7 @@ class SqliteDiaryMirrorStateRepository:
         return DiaryMirrorState(
             diary_date=LocalDate(str(row["diary_date"])),
             file_mtime_ns=int(row["file_mtime_ns"]),
+            file_size=int(row["file_size"]),
             last_mirrored_hash=str(row["last_mirrored_hash"]),
             mirrored_exists=bool(int(row["mirrored_exists"])),
             last_synced_at=UtcTimestamp(str(row["last_synced_at"])),
@@ -270,10 +277,16 @@ class SqliteDiaryMirrorStateRepository:
             conn.execute(
                 """
                 INSERT INTO diary_file_mirror_state(
-                    diary_date, file_mtime_ns, last_mirrored_hash, mirrored_exists, last_synced_at
-                ) VALUES (?, ?, ?, ?, ?)
+                    diary_date,
+                    file_mtime_ns,
+                    file_size,
+                    last_mirrored_hash,
+                    mirrored_exists,
+                    last_synced_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(diary_date) DO UPDATE SET
                     file_mtime_ns = excluded.file_mtime_ns,
+                    file_size = excluded.file_size,
                     last_mirrored_hash = excluded.last_mirrored_hash,
                     mirrored_exists = excluded.mirrored_exists,
                     last_synced_at = excluded.last_synced_at
@@ -281,6 +294,7 @@ class SqliteDiaryMirrorStateRepository:
                 (
                     str(state.diary_date),
                     state.file_mtime_ns,
+                    state.file_size,
                     state.last_mirrored_hash,
                     int(state.mirrored_exists),
                     str(state.last_synced_at),

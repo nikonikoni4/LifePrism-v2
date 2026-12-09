@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from lifeprism.contexts.diary.application.mirror_service import DiaryMirrorService
 from lifeprism.contexts.diary.domain import (
     DiaryConflictCopy,
     DiaryConflictRepository,
     DiaryEntry,
+    DiaryMirrorPort,
     DiaryRepository,
+    normalize_diary_content,
 )
 from lifeprism.shared import (
     ClockPort,
@@ -28,7 +29,7 @@ class DiaryService:
         uow: UnitOfWork,
         clock: ClockPort,
         instance_id: InstanceId,
-        mirror_service: DiaryMirrorService | None = None,
+        mirror_service: DiaryMirrorPort | None = None,
     ) -> None:
         self._diaries = diary_repo
         self._conflicts = conflict_repo
@@ -49,40 +50,58 @@ class DiaryService:
         return entry
 
     def save_diary(self, diary_date: str, content_md: str) -> DiaryEntry:
-        """Create or update a day's diary entry in DB, then reconcile optional Windows .md mirror."""
+        """Create or update a day's diary entry in DB, then reconcile optional Windows .md mirror.
+
+        Idempotent on unchanged active content: repeated autosaves with identical normalized text
+        do not bump VV, dot, updated_at, or sync_seq (preventing false sync conflicts).
+        """
         try:
             valid_date = parse_local_date(diary_date)
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_DATE") from exc
 
+        normalized = normalize_diary_content(content_md)
+
         with self._uow.transaction():
             existing = self._diaries.get(valid_date)
-            now = self._clock.now_utc()
-            updated = (
-                DiaryEntry.create(
-                    diary_date=str(valid_date),
-                    content_md=content_md,
-                    now_utc=now,
-                    actor=self._instance_id,
+            if (
+                existing is not None
+                and not existing.is_deleted
+                and existing.content_md == normalized
+            ):
+                saved = existing
+            else:
+                now = self._clock.now_utc()
+                updated = (
+                    DiaryEntry.create(
+                        diary_date=str(valid_date),
+                        content_md=normalized,
+                        now_utc=now,
+                        actor=self._instance_id,
+                    )
+                    if existing is None
+                    else existing.edit(
+                        content_md=normalized,
+                        now_utc=now,
+                        actor=self._instance_id,
+                    )
                 )
-                if existing is None
-                else existing.edit(
-                    content_md=content_md,
-                    now_utc=now,
-                    actor=self._instance_id,
-                )
-            )
-            saved = self._diaries.save(updated)
+                saved = self._diaries.save(updated)
 
         if self._mirror is not None:
             self._mirror.reconcile_date(str(valid_date))
             refreshed = self._diaries.get(valid_date)
-            if refreshed is not None:
+            if refreshed is not None and not refreshed.is_deleted:
                 return refreshed
         return saved
 
     def delete_diary(self, diary_date: str) -> bool:
-        """Soft-delete an active diary entry. Returns True if an active entry was deleted."""
+        """Soft-delete an active diary entry.
+
+        Returns True only if the entry actually ends in the deleted state (returns False if the
+        entry did not exist, was already deleted, or was immediately resurrected by an unreconciled
+        external .md edit under zero-data-loss mirror rules).
+        """
         try:
             valid_date = parse_local_date(diary_date)
         except ValueError as exc:
@@ -99,7 +118,11 @@ class DiaryService:
             self._diaries.save(deleted)
 
         if self._mirror is not None:
-            self._mirror.reconcile_date(str(valid_date))
+            action = self._mirror.reconcile_date(str(valid_date))
+            if action == "external_edit_beats_delete":
+                return False
+            after = self._diaries.get(valid_date)
+            return after is None or after.is_deleted
         return True
 
     def list_diaries(

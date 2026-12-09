@@ -21,6 +21,7 @@ from lifeprism.shared.ids import (
 from lifeprism.shared.time import (
     ClockPort,
     SystemClock,
+    epoch_ns_to_utc,
     format_utc_us,
     hlc_next,
     parse_utc_us,
@@ -57,6 +58,7 @@ __all__ = [
     "canonical_vv",
     "dot_seen",
     "dumps_vv",
+    "epoch_ns_to_utc",
     "format_utc_us",
     "hlc_next",
     "loads_vv",

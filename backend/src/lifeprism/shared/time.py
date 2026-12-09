@@ -8,6 +8,37 @@ from lifeprism.shared.ids import UtcTimestamp
 
 _UTC_US_FMT = "%Y-%m-%dT%H:%M:%S.%fZ"
 _UTC_US_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
+_UNIX_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=UTC)
+_MAX_UTC_DT = datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=UTC)
+_MAX_UTC_EPOCH_US = (_MAX_UTC_DT - _UNIX_EPOCH_UTC) // timedelta(microseconds=1)
+
+
+def epoch_ns_to_utc(epoch_ns: int, *, clamp_max: datetime | None = None) -> datetime:
+    """Safely convert integer Unix epoch nanoseconds to UTC datetime without float/OS crashes.
+
+    - Uses exact integer microsecond arithmetic (zero IEEE-754 float64 precision loss).
+    - Clamps negative/pre-1970 values to 1970-01-01T00:00:00Z and extreme values to 9999-12-31,
+      avoiding Windows MSVC OSError: [Errno 22] and Python OverflowError.
+    - When clamp_max is provided, clamps untrusted future timestamps to <= clamp_max (monotonic),
+      preventing skewed file mtimes from permanently poisoning monotonic HLC clocks.
+    """
+    if isinstance(epoch_ns, bool):
+        raise TypeError("epoch_ns must be an int, not bool")
+    us = epoch_ns // 1_000
+    if us <= 0:
+        dt = _UNIX_EPOCH_UTC
+    elif us >= _MAX_UTC_EPOCH_US:
+        dt = _MAX_UTC_DT
+    else:
+        dt = _UNIX_EPOCH_UTC + timedelta(microseconds=us)
+
+    if clamp_max is not None:
+        if clamp_max.tzinfo is None or clamp_max.utcoffset() is None:
+            raise ValueError("Naive clamp_max datetime is forbidden; pass a timezone-aware UTC dt.")
+        max_utc = clamp_max.astimezone(UTC)
+        if dt > max_utc:
+            dt = max_utc
+    return dt
 
 
 class ClockPort(Protocol):
