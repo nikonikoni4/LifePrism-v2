@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from lifeprism.contexts.sync.domain import (
+    DEFAULT_BLOB_CHUNK_BYTES,
     DEFAULT_MAX_BLOB_BYTES,
+    MAX_BLOB_CHUNK_BYTES,
     MAX_SYNC_ROUNDS,
     SYNC_PROTOCOL_VERSION,
+    BlobChunk,
+    BlobSyncSummary,
     PostSyncHookPort,
     PreSyncHookPort,
     PushAck,
@@ -21,7 +25,6 @@ from lifeprism.shared import (
     ConflictError,
     DataIntegrityError,
     InstanceId,
-    LocalDate,
     Sha256Hex,
     UnitOfWork,
     ValidationError,
@@ -49,30 +52,44 @@ def _validate_seq(value: int, label: str) -> int:
         raise ValidationError(str(exc), code="INVALID_SYNC_SEQ") from exc
 
 
-def _verify_blob_size(
+def _resolve_expected_blob_size(
     sha: Sha256Hex,
-    actual_len: int,
     expected_sizes: frozenset[int],
     max_blob_bytes: int,
-) -> None:
-    if actual_len > max_blob_bytes:
-        raise ValidationError(
-            f"Blob {sha} size {actual_len} exceeds limit {max_blob_bytes}",
-            code="BLOB_TOO_LARGE",
-        )
-    if expected_sizes != frozenset({actual_len}):
+) -> int:
+    if len(expected_sizes) != 1:
         raise DataIntegrityError(
-            f"Blob {sha} length {actual_len} does not match active metadata size_bytes "
-            f"{sorted(expected_sizes)}",
+            f"Blob {sha} has conflicting active metadata size_bytes {sorted(expected_sizes)}",
             code="BLOB_SIZE_MISMATCH",
         )
+    expected = next(iter(expected_sizes))
+    if expected > max_blob_bytes:
+        raise ValidationError(
+            f"Blob {sha} size {expected} exceeds limit {max_blob_bytes}",
+            code="BLOB_TOO_LARGE",
+        )
+    return expected
+
+
+def _merge_changed_keys(
+    target: dict[str, set[str]],
+    delta: Mapping[str, frozenset[str]],
+) -> None:
+    for table_name, keys in delta.items():
+        if keys:
+            target.setdefault(table_name, set()).update(keys)
+
+
+def _freeze_changed_map(raw: dict[str, set[str]]) -> dict[str, frozenset[str]]:
+    return {tbl: frozenset(keys) for tbl, keys in raw.items() if keys}
 
 
 class SyncEngine:
-    """Pure application coordinator for peer-to-peer incremental sync (host & initiator).
+    """Table-agnostic application coordinator for peer-to-peer incremental & chunked blob sync.
 
-    Contains zero HTTP/network/SQLite imports. Top-layer adapters/sync/ exposes host handlers
-    and implements SyncTransportPort (e.g. LAN HTTP/mDNS or future encrypted object relay).
+    Contains zero HTTP/network/SQLite imports and zero business-context coupling.
+    Top-layer adapters/sync/ exposes host handlers and implements SyncTransportPort
+    (e.g. LAN HTTP/mDNS or future encrypted object relay).
     """
 
     def __init__(
@@ -81,31 +98,78 @@ class SyncEngine:
         store: SyncStorePort,
         uow: UnitOfWork,
         blobs: SyncBlobPort | None = None,
-        pre_sync_hook: PreSyncHookPort | None = None,
-        post_sync_hook: PostSyncHookPort | None = None,
+        pre_sync_hooks: Sequence[PreSyncHookPort] = (),
+        post_sync_hooks: Sequence[PostSyncHookPort] = (),
         max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES,
+        blob_chunk_bytes: int = DEFAULT_BLOB_CHUNK_BYTES,
+        max_chunk_bytes: int = MAX_BLOB_CHUNK_BYTES,
     ) -> None:
         if isinstance(max_blob_bytes, bool) or max_blob_bytes < 1:
             raise ValueError(f"max_blob_bytes must be int >= 1, got {max_blob_bytes!r}")
+        if isinstance(max_chunk_bytes, bool) or max_chunk_bytes < 1:
+            raise ValueError(f"max_chunk_bytes must be int >= 1, got {max_chunk_bytes!r}")
+        if (
+            isinstance(blob_chunk_bytes, bool)
+            or blob_chunk_bytes < 1
+            or blob_chunk_bytes > max_chunk_bytes
+        ):
+            raise ValueError(
+                f"blob_chunk_bytes must be int in [1, {max_chunk_bytes}], got {blob_chunk_bytes!r}"
+            )
         self._store = store
         self._uow = uow
         self._blobs = blobs
-        self._pre_sync_hook = pre_sync_hook
-        self._post_sync_hook = post_sync_hook
+        self._pre_sync_hooks = tuple(pre_sync_hooks)
+        self._post_sync_hooks = tuple(post_sync_hooks)
         self._max_blob_bytes = max_blob_bytes
+        self._blob_chunk_bytes = blob_chunk_bytes
+        self._max_chunk_bytes = max_chunk_bytes
         self._sync_lock = threading.Lock()
 
     @property
     def instance_id(self) -> InstanceId:
         return self._store.instance_id
 
-    def _run_pre_sync_hook(self) -> None:
-        if self._pre_sync_hook is not None:
-            self._pre_sync_hook.before_sync_read()
+    @property
+    def blob_chunk_bytes(self) -> int:
+        return self._blob_chunk_bytes
 
-    def _notify_diary_dates(self, dates: frozenset[LocalDate]) -> None:
-        if dates and self._post_sync_hook is not None:
-            self._post_sync_hook.on_diary_dates_changed(dates)
+    def _run_pre_sync_hooks(self) -> None:
+        for hook in self._pre_sync_hooks:
+            hook.before_sync_read()
+
+    def _run_post_sync_hooks(
+        self,
+        changed_keys_by_table: Mapping[str, frozenset[str]],
+    ) -> bool:
+        if not changed_keys_by_table or not self._post_sync_hooks:
+            return False
+        mutated = False
+        for hook in self._post_sync_hooks:
+            if hook.on_sync_applied(changed_keys_by_table):
+                mutated = True
+        return mutated
+
+    def _require_active_blob_size(
+        self,
+        raw_sha256: Sha256Hex,
+    ) -> tuple[SyncBlobPort, Sha256Hex, int]:
+        try:
+            checked = validate_sha256(str(raw_sha256))
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_SHA256") from exc
+        blobs = self._blobs
+        if blobs is None:
+            raise ValidationError("Blob store is not configured on this sync engine")
+        active_sizes = self._store.active_blob_sizes()
+        expected_sizes = active_sizes.get(checked)
+        if expected_sizes is None:
+            raise ValidationError(
+                f"Refusing to access unreferenced or inactive blob: {checked}",
+                code="UNREFERENCED_BLOB",
+            )
+        expected = _resolve_expected_blob_size(checked, expected_sizes, self._max_blob_bytes)
+        return blobs, checked, expected
 
     # ---- Host-side handlers (called by adapters/sync/) ----
 
@@ -123,7 +187,7 @@ class SyncEngine:
             label="peer_instance_id",
         )
         checked_seq = _validate_seq(since_seq, "since_seq")
-        self._run_pre_sync_hook()
+        self._run_pre_sync_hooks()
         return self._store.get_changes_since(checked_seq, checked_peer)
 
     def handle_push(self, batch: SyncChangesBatch) -> PushAck:
@@ -133,17 +197,17 @@ class SyncEngine:
             label="from_instance_id",
         )
         result = self._store.apply_batch(batch, advance_pull_cursor=False)
-        self._notify_diary_dates(result.changed_diary_dates)
-        # Re-read seq AFTER post-sync mirror hook so mirror-generated edits/conflicts
-        # immediately surface to the initiator via host_current_seq and requires_repull.
+        hook_mutated = self._run_post_sync_hooks(result.changed_keys_by_table)
+        # Re-read seq after post-sync hooks as defense-in-depth so hook-generated local
+        # writes immediately surface via host_current_seq and requires_repull.
         post_seq = self._store.current_sync_seq()
-        mirror_mutated = post_seq > result.local_sync_seq
+        seq_mutated = post_seq > result.local_sync_seq
         return PushAck(
             host_instance_id=self._store.instance_id,
             acked_client_seq=batch.max_seq,
             mutated=result.mutated,
             host_current_seq=post_seq,
-            requires_repull=result.generated_local_merges > 0 or mirror_mutated,
+            requires_repull=(result.generated_local_merges > 0 or hook_mutated or seq_mutated),
         )
 
     def missing_blobs(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]:
@@ -153,54 +217,125 @@ class SyncEngine:
             raise ValidationError(str(exc), code="INVALID_SHA256") from exc
         if self._blobs is None:
             return []
-        # Only request blobs actively referenced by local metadata.
         active = self._store.active_blob_sizes()
         referenced = [s for s in checked if s in active]
         return self._blobs.missing_from(referenced)
 
-    def read_blob(self, sha256: Sha256Hex) -> bytes | None:
-        """Serve verified blob bytes ONLY if actively referenced (never expose soft-deleted blobs)."""
+    def read_blob_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> BlobChunk | None:
+        """Serve a verified byte slice ONLY if actively referenced (never expose deleted blobs)."""
         try:
             checked = validate_sha256(str(sha256))
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_SHA256") from exc
+        checked_offset = _validate_seq(offset, "offset")
+        checked_length = _validate_seq(length, "length")
+        if checked_length < 1 or checked_length > self._max_chunk_bytes:
+            raise ValidationError(
+                f"Chunk length must be in [1, {self._max_chunk_bytes}], got {length!r}",
+                code="BLOB_CHUNK_TOO_LARGE",
+            )
         if self._blobs is None:
             return None
         active_sizes = self._store.active_blob_sizes()
         expected_sizes = active_sizes.get(checked)
         if expected_sizes is None:
             return None
-        data = self._blobs.get(checked, verify=True)
+        expected_size = _resolve_expected_blob_size(checked, expected_sizes, self._max_blob_bytes)
+        actual_size = self._blobs.stat_size(checked)
+        if actual_size is None:
+            return None
+        if actual_size != expected_size:
+            raise DataIntegrityError(
+                f"Blob {checked} size on disk ({actual_size}) != active metadata ({expected_size})",
+                code="BLOB_SIZE_MISMATCH",
+            )
+        if checked_offset > actual_size:
+            raise ValidationError(
+                f"Chunk offset {checked_offset} exceeds blob size {actual_size}",
+                code="BLOB_OFFSET_OUT_OF_RANGE",
+            )
+        if actual_size == 0:
+            return BlobChunk(sha256=checked, offset=0, total_size=0, data=b"", eof=True)
+
+        data = self._blobs.read_chunk(checked, offset=checked_offset, length=checked_length)
         if data is None:
             return None
-        _verify_blob_size(checked, len(data), expected_sizes, self._max_blob_bytes)
-        return data
+        eof = checked_offset + len(data) == actual_size
+        return BlobChunk(
+            sha256=checked,
+            offset=checked_offset,
+            total_size=actual_size,
+            data=data,
+            eof=eof,
+        )
 
-    def store_blob(self, sha256: Sha256Hex, data: bytes) -> Sha256Hex:
-        """Store verified blob bytes ONLY when actively referenced and matching metadata size."""
-        try:
-            checked = validate_sha256(str(sha256))
-        except ValueError as exc:
-            raise ValidationError(str(exc), code="INVALID_SHA256") from exc
-        if self._blobs is None:
-            raise ValidationError("Blob store is not configured on this sync engine")
-        active_sizes = self._store.active_blob_sizes()
-        expected_sizes = active_sizes.get(checked)
-        if expected_sizes is None:
+    def blob_upload_offset(self, sha256: Sha256Hex) -> int:
+        """Return resumable upload byte offset on host for an actively referenced blob."""
+        blobs, checked, expected_size = self._require_active_blob_size(sha256)
+        actual_size = blobs.stat_size(checked)
+        if actual_size is not None:
+            if actual_size != expected_size:
+                raise DataIntegrityError(
+                    f"Existing blob {checked} size {actual_size} != expected {expected_size}",
+                    code="BLOB_SIZE_MISMATCH",
+                )
+            return expected_size
+        staged = blobs.partial_size(checked)
+        if staged > expected_size:
+            blobs.abort_partial(checked)
+            return 0
+        return staged
+
+    def store_blob_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        data: bytes,
+    ) -> int:
+        """Stage one contiguous upload chunk for an actively referenced blob."""
+        blobs, checked, expected_size = self._require_active_blob_size(sha256)
+        checked_offset = _validate_seq(offset, "offset")
+        if len(data) > self._max_chunk_bytes:
             raise ValidationError(
-                f"Refusing to store unreferenced blob: {checked}",
-                code="UNREFERENCED_BLOB",
+                f"Chunk size {len(data)} exceeds limit {self._max_chunk_bytes}",
+                code="BLOB_CHUNK_TOO_LARGE",
             )
-        _verify_blob_size(checked, len(data), expected_sizes, self._max_blob_bytes)
-        return self._blobs.put(data, expected_sha256=checked)
+        return blobs.write_chunk(
+            checked,
+            offset=checked_offset,
+            data=data,
+            expected_total_size=expected_size,
+        )
 
-    # ---- Initiator-side bidirectional Pull -> Merge -> Mirror -> Push -> Blob Delta ----
+    def finalize_blob_upload(self, sha256: Sha256Hex) -> Sha256Hex:
+        """Verify full staged SHA-256 and atomically commit an uploaded blob on host."""
+        blobs, checked, expected_size = self._require_active_blob_size(sha256)
+        actual_size = blobs.stat_size(checked)
+        if actual_size is not None:
+            if actual_size != expected_size:
+                raise DataIntegrityError(
+                    f"Existing blob {checked} size {actual_size} != expected {expected_size}",
+                    code="BLOB_SIZE_MISMATCH",
+                )
+            blobs.abort_partial(checked)
+            return checked
+        return blobs.finalize_partial(checked, expected_total_size=expected_size)
+
+    # ---- Initiator-side bidirectional Pull -> Merge -> Hooks -> Push -> Resumable Blobs ----
 
     def sync_with(
         self,
         transport: SyncTransportPort,
         *,
         max_rounds: int = 3,
+        sync_blobs: bool = True,
     ) -> SyncSummary:
         try:
             checked_rounds = require_sqlite_non_neg_int(max_rounds, "max_rounds")
@@ -217,7 +352,23 @@ class SyncEngine:
                 code="SYNC_IN_PROGRESS",
             )
         try:
-            return self._sync_with_locked(transport, max_rounds=max_rounds)
+            return self._sync_with_locked(
+                transport,
+                max_rounds=checked_rounds,
+                sync_blobs=sync_blobs,
+            )
+        finally:
+            self._sync_lock.release()
+
+    def sync_blobs_with(self, transport: SyncTransportPort) -> BlobSyncSummary:
+        """Run a standalone resumable chunked blob transfer pass decoupled from metadata sync."""
+        if not self._sync_lock.acquire(blocking=False):
+            raise ConflictError(
+                "A sync session is already in progress on this engine",
+                code="SYNC_IN_PROGRESS",
+            )
+        try:
+            return self._sync_blobs_locked(transport)
         finally:
             self._sync_lock.release()
 
@@ -226,6 +377,7 @@ class SyncEngine:
         transport: SyncTransportPort,
         *,
         max_rounds: int,
+        sync_blobs: bool,
     ) -> SyncSummary:
         peer_hello = transport.hello()
         if peer_hello.protocol_version != SYNC_PROTOCOL_VERSION:
@@ -248,15 +400,15 @@ class SyncEngine:
                 code="PEER_SEQ_REGRESSED",
             )
 
-        self._run_pre_sync_hook()
+        self._run_pre_sync_hooks()
 
         rounds = 0
         pulled_rows = 0
         local_mutated = 0
         pushed_rows = 0
         remote_mutated = 0
-        changed_dates: set[LocalDate] = set()
-        pending_mirror_dates: set[LocalDate] = set()
+        all_changed: dict[str, set[str]] = {}
+        pending_changed: dict[str, set[str]] = {}
         converged = False
 
         try:
@@ -283,15 +435,15 @@ class SyncEngine:
                 pulled_rows += pull_batch.row_count
                 apply_res = self._store.apply_batch(pull_batch, advance_pull_cursor=True)
                 local_mutated += apply_res.mutated
-                changed_dates.update(apply_res.changed_diary_dates)
-                pending_mirror_dates.update(apply_res.changed_diary_dates)
+                _merge_changed_keys(all_changed, apply_res.changed_keys_by_table)
+                _merge_changed_keys(pending_changed, apply_res.changed_keys_by_table)
 
-                # Reconcile pulled dates BEFORE constructing push_batch so any local external
-                # .md conflict generated on this initiator is pushed back in the same round.
-                if pending_mirror_dates:
-                    to_reconcile = frozenset(pending_mirror_dates)
-                    pending_mirror_dates.clear()
-                    self._notify_diary_dates(to_reconcile)
+                # Run post-sync hooks BEFORE constructing push_batch so any hook-generated
+                # local DB mutations are pushed back to the peer in the same round.
+                if pending_changed:
+                    snapshot = _freeze_changed_map(pending_changed)
+                    pending_changed.clear()
+                    self._run_post_sync_hooks(snapshot)
 
                 cursor_after_pull = self._store.get_cursor(peer_id)
                 push_batch = self._store.get_changes_since(
@@ -333,7 +485,7 @@ class SyncEngine:
 
                 # CRITICAL (Quint-verified invariant): NEVER optimistically advance
                 # last_pulled_seq from push ack; only pull_changes advances it so
-                # host-generated concurrent merges and mirror conflicts are never skipped.
+                # host-generated concurrent merges and hook mutations are never skipped.
                 expected_host_seq = pull_batch.max_seq + ack.mutated
                 if ack.requires_repull or ack.host_current_seq > expected_host_seq:
                     converged = False
@@ -341,45 +493,10 @@ class SyncEngine:
                 converged = True
                 break
         finally:
-            if pending_mirror_dates:
-                self._notify_diary_dates(frozenset(pending_mirror_dates))
+            if pending_changed:
+                self._run_post_sync_hooks(_freeze_changed_map(pending_changed))
 
-        blobs_downloaded = 0
-        blobs_uploaded = 0
-        if self._blobs is not None:
-            active_sizes = self._store.active_blob_sizes()
-            active_hashes = sorted(active_sizes.keys())
-            needed = self._blobs.missing_from(active_hashes)
-            for sha in needed:
-                data = transport.download_blob(sha)
-                if data is not None:
-                    _verify_blob_size(sha, len(data), active_sizes[sha], self._max_blob_bytes)
-                    self._blobs.put(data, expected_sha256=sha)
-                    blobs_downloaded += 1
-
-            local_present = [h for h in active_hashes if self._blobs.has(h)]
-            offered = set(local_present)
-            raw_missing = transport.missing_blobs(local_present) if local_present else []
-            validated_missing: set[Sha256Hex] = set()
-            for raw_sha in raw_missing:
-                try:
-                    checked_sha = validate_sha256(str(raw_sha))
-                except ValueError as exc:
-                    raise ValidationError(str(exc), code="INVALID_SHA256") from exc
-                if checked_sha not in offered:
-                    raise ValidationError(
-                        f"Peer requested unoffered/inactive blob: {checked_sha}",
-                        code="UNREQUESTED_BLOB",
-                    )
-                validated_missing.add(checked_sha)
-
-            for sha in sorted(validated_missing):
-                blob = self._blobs.get(sha, verify=True)
-                if blob is not None:
-                    _verify_blob_size(sha, len(blob), active_sizes[sha], self._max_blob_bytes)
-                    transport.upload_blob(sha, blob)
-                    blobs_uploaded += 1
-
+        blob_summary = self._sync_blobs_locked(transport) if sync_blobs else BlobSyncSummary()
         return SyncSummary(
             peer_instance_id=peer_id,
             rounds=rounds,
@@ -387,8 +504,195 @@ class SyncEngine:
             local_mutated=local_mutated,
             pushed_rows=pushed_rows,
             remote_mutated=remote_mutated,
+            blobs_downloaded=blob_summary.blobs_downloaded,
+            blobs_uploaded=blob_summary.blobs_uploaded,
+            bytes_downloaded=blob_summary.bytes_downloaded,
+            bytes_uploaded=blob_summary.bytes_uploaded,
+            changed_keys_by_table=_freeze_changed_map(all_changed),
+            converged=converged,
+        )
+
+    def _download_blob_resumable(
+        self,
+        blobs: SyncBlobPort,
+        transport: SyncTransportPort,
+        sha: Sha256Hex,
+        expected_size: int,
+    ) -> tuple[bool, int]:
+        offset = blobs.partial_size(sha)
+        if offset > expected_size:
+            blobs.abort_partial(sha)
+            offset = 0
+
+        bytes_downloaded = 0
+        if expected_size == 0:
+            chunk = transport.download_blob_chunk(
+                sha,
+                offset=0,
+                length=self._blob_chunk_bytes,
+            )
+            if chunk is None:
+                return False, 0
+            if (
+                chunk.sha256 != sha
+                or chunk.offset != 0
+                or chunk.total_size != 0
+                or chunk.data != b""
+            ):
+                blobs.abort_partial(sha)
+                raise DataIntegrityError(
+                    f"Peer sent invalid empty-blob chunk for {sha}",
+                    code="BLOB_SIZE_MISMATCH",
+                )
+            blobs.finalize_partial(sha, expected_total_size=0)
+            return True, 0
+
+        while offset < expected_size:
+            chunk = transport.download_blob_chunk(
+                sha,
+                offset=offset,
+                length=self._blob_chunk_bytes,
+            )
+            if chunk is None:
+                return False, bytes_downloaded
+            if (
+                chunk.sha256 != sha
+                or chunk.offset != offset
+                or chunk.total_size != expected_size
+                or len(chunk.data) > self._max_chunk_bytes
+                or not chunk.data
+            ):
+                blobs.abort_partial(sha)
+                raise DataIntegrityError(
+                    f"Invalid blob chunk from peer for {sha} at offset={offset} "
+                    f"(got offset={chunk.offset}, total={chunk.total_size}, len={len(chunk.data)})",
+                    code="BLOB_CHUNK_INVALID",
+                )
+            try:
+                new_offset = blobs.write_chunk(
+                    sha,
+                    offset=offset,
+                    data=chunk.data,
+                    expected_total_size=expected_size,
+                )
+            except DataIntegrityError:
+                blobs.abort_partial(sha)
+                raise
+            bytes_downloaded += len(chunk.data)
+            offset = new_offset
+            if chunk.eof and offset != expected_size:
+                blobs.abort_partial(sha)
+                raise DataIntegrityError(
+                    f"Premature EOF for blob {sha}: received {offset} != {expected_size}",
+                    code="BLOB_SIZE_MISMATCH",
+                )
+
+        blobs.finalize_partial(sha, expected_total_size=expected_size)
+        return True, bytes_downloaded
+
+    def _upload_blob_resumable(
+        self,
+        blobs: SyncBlobPort,
+        transport: SyncTransportPort,
+        sha: Sha256Hex,
+        expected_size: int,
+    ) -> tuple[bool, int]:
+        actual_size = blobs.stat_size(sha)
+        if actual_size is None:
+            return False, 0
+        if actual_size != expected_size:
+            raise DataIntegrityError(
+                f"Local blob {sha} size {actual_size} != active metadata {expected_size}",
+                code="BLOB_SIZE_MISMATCH",
+            )
+
+        remote_offset = transport.blob_upload_offset(sha)
+        if isinstance(remote_offset, bool) or remote_offset < 0 or remote_offset > expected_size:
+            raise DataIntegrityError(
+                f"Peer returned invalid upload offset {remote_offset} for {sha} "
+                f"(expected 0..{expected_size})",
+                code="BLOB_OFFSET_OUT_OF_RANGE",
+            )
+
+        bytes_uploaded = 0
+        while remote_offset < expected_size:
+            data = blobs.read_chunk(
+                sha,
+                offset=remote_offset,
+                length=self._blob_chunk_bytes,
+            )
+            if data is None or not data:
+                raise DataIntegrityError(
+                    f"Local blob {sha} truncated during upload at offset {remote_offset}",
+                    code="BLOB_SIZE_MISMATCH",
+                )
+            acked_offset = transport.upload_blob_chunk(sha, offset=remote_offset, data=data)
+            expected_next = remote_offset + len(data)
+            if acked_offset != expected_next:
+                raise DataIntegrityError(
+                    f"Peer acknowledged offset {acked_offset} != expected {expected_next} for {sha}",
+                    code="BLOB_OFFSET_MISMATCH",
+                )
+            bytes_uploaded += len(data)
+            remote_offset = acked_offset
+
+        transport.finalize_blob_upload(sha)
+        return True, bytes_uploaded
+
+    def _sync_blobs_locked(self, transport: SyncTransportPort) -> BlobSyncSummary:
+        blobs = self._blobs
+        if blobs is None:
+            return BlobSyncSummary()
+
+        active_sizes = self._store.active_blob_sizes()
+        active_hashes = sorted(active_sizes.keys())
+        needed = blobs.missing_from(active_hashes)
+
+        blobs_downloaded = 0
+        bytes_downloaded = 0
+        for sha in needed:
+            expected_size = _resolve_expected_blob_size(
+                sha,
+                active_sizes[sha],
+                self._max_blob_bytes,
+            )
+            completed, count = self._download_blob_resumable(blobs, transport, sha, expected_size)
+            bytes_downloaded += count
+            if completed:
+                blobs_downloaded += 1
+
+        local_present = [h for h in active_hashes if blobs.has(h)]
+        offered = set(local_present)
+        raw_missing = transport.missing_blobs(local_present) if local_present else []
+        validated_missing: set[Sha256Hex] = set()
+        for raw_sha in raw_missing:
+            try:
+                checked_sha = validate_sha256(str(raw_sha))
+            except ValueError as exc:
+                raise ValidationError(str(exc), code="INVALID_SHA256") from exc
+            if checked_sha not in offered:
+                raise ValidationError(
+                    f"Peer requested unoffered/inactive blob: {checked_sha}",
+                    code="UNREQUESTED_BLOB",
+                )
+            validated_missing.add(checked_sha)
+
+        blobs_uploaded = 0
+        bytes_uploaded = 0
+        for sha in sorted(validated_missing):
+            expected_size = _resolve_expected_blob_size(
+                sha,
+                active_sizes[sha],
+                self._max_blob_bytes,
+            )
+            completed, count = self._upload_blob_resumable(blobs, transport, sha, expected_size)
+            bytes_uploaded += count
+            if completed:
+                blobs_uploaded += 1
+
+        return BlobSyncSummary(
             blobs_downloaded=blobs_downloaded,
             blobs_uploaded=blobs_uploaded,
-            changed_diary_dates=frozenset(changed_dates),
-            converged=converged,
+            bytes_downloaded=bytes_downloaded,
+            bytes_uploaded=bytes_uploaded,
         )

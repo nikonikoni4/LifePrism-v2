@@ -5,19 +5,36 @@ from typing import Protocol
 
 from lifeprism.contexts.sync.domain.models import (
     BatchApplyResult,
+    BlobChunk,
     PushAck,
     SyncChangesBatch,
     SyncCursor,
     SyncHello,
 )
-from lifeprism.shared import InstanceId, LocalDate, Sha256Hex
+from lifeprism.shared import (
+    InstanceId,
+    PostSyncHookPort,
+    PreSyncHookPort,
+    Sha256Hex,
+)
+
+__all__ = [
+    "PostSyncHookPort",
+    "PreSyncHookPort",
+    "SyncBlobPort",
+    "SyncStorePort",
+    "SyncTransportPort",
+]
 
 
 class SyncStorePort(Protocol):
-    """Outbound persistence port for incremental sync extraction, atomic merge, and cursors."""
+    """Outbound persistence port for table-agnostic incremental extraction, merge, and cursors."""
 
     @property
     def instance_id(self) -> InstanceId: ...
+
+    @property
+    def registered_tables(self) -> frozenset[str]: ...
 
     def current_sync_seq(self) -> int: ...
 
@@ -44,13 +61,39 @@ class SyncStorePort(Protocol):
 
 
 class SyncBlobPort(Protocol):
-    """Outbound content-addressed blob port (satisfied structurally by LocalBlobStore)."""
+    """Streaming, resumable content-addressed blob port (satisfied by LocalBlobStore)."""
 
     def has(self, sha256: Sha256Hex) -> bool: ...
 
-    def get(self, sha256: Sha256Hex, *, verify: bool = True) -> bytes | None: ...
+    def stat_size(self, sha256: Sha256Hex) -> int | None: ...
 
-    def put(self, data: bytes, *, expected_sha256: Sha256Hex | None = None) -> Sha256Hex: ...
+    def read_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> bytes | None: ...
+
+    def partial_size(self, sha256: Sha256Hex) -> int: ...
+
+    def write_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        data: bytes,
+        expected_total_size: int | None = None,
+    ) -> int: ...
+
+    def finalize_partial(
+        self,
+        sha256: Sha256Hex,
+        *,
+        expected_total_size: int,
+    ) -> Sha256Hex: ...
+
+    def abort_partial(self, sha256: Sha256Hex) -> None: ...
 
     def missing_from(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]: ...
 
@@ -70,18 +113,22 @@ class SyncTransportPort(Protocol):
 
     def missing_blobs(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]: ...
 
-    def download_blob(self, sha256: Sha256Hex) -> bytes | None: ...
+    def download_blob_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> BlobChunk | None: ...
 
-    def upload_blob(self, sha256: Sha256Hex, data: bytes) -> None: ...
+    def blob_upload_offset(self, sha256: Sha256Hex) -> int: ...
 
+    def upload_blob_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        data: bytes,
+    ) -> int: ...
 
-class PreSyncHookPort(Protocol):
-    """Optional narrow hook triggered before reading local deltas (e.g. fast-path .md scan)."""
-
-    def before_sync_read(self) -> None: ...
-
-
-class PostSyncHookPort(Protocol):
-    """Optional narrow hook triggered after incoming diary sync mutations commit (e.g. .md mirror)."""
-
-    def on_diary_dates_changed(self, dates: frozenset[LocalDate]) -> None: ...
+    def finalize_blob_upload(self, sha256: Sha256Hex) -> None: ...

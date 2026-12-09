@@ -8,7 +8,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from lifeprism.contexts.sync.infra import SYNCED_TABLES
+from lifeprism.bootstrap import AppContainer
+from lifeprism.infra.config import Settings
 from lifeprism.infra.db import Database
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "lifeprism"
@@ -67,6 +68,12 @@ FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
 ALLOWED_CONTEXT_LAYERS = frozenset({"domain", "application", "infra"})
 _FORBIDDEN_WALL_CLOCK_ATTRS = frozenset({"fromtimestamp", "utcfromtimestamp", "utcnow"})
 _FORBIDDEN_DATETIME_NOW_ATTRS = frozenset({"now", "today"})
+_FORBIDDEN_SYNC_BUSINESS_TOKENS = (
+    "diary",
+    "media_attachments",
+    "mood",
+    "habit",
+)
 LLM_ALLOWED_PREFIXES = (
     "lifeprism.infra.llm",
     "lifeprism.infra.asr",
@@ -226,6 +233,71 @@ def _check_forbidden_wall_clock_calls(tree: ast.AST, mod_name: str) -> list[str]
     return violations
 
 
+def _check_sync_is_business_agnostic(tree: ast.AST, mod_name: str) -> list[str]:
+    """Enforce OCP: contexts/sync/ must never hardcode concrete business context/table names."""
+    violations: list[str] = []
+
+    def _has_forbidden_token(text: str) -> str | None:
+        lower = text.lower()
+        for token in _FORBIDDEN_SYNC_BUSINESS_TOKENS:
+            if token in lower:
+                return token
+        return None
+
+    docstring_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+            and isinstance(node.body[0].value.value, str)
+        ):
+            docstring_nodes.add(id(node.body[0].value))
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            tok = _has_forbidden_token(node.name)
+            if tok is not None:
+                violations.append(
+                    f"{mod_name}:{node.lineno} sync symbol {node.name!r} hardcodes business "
+                    f"context token {tok!r} (violates sync OCP)"
+                )
+        elif isinstance(node, ast.arg):
+            tok = _has_forbidden_token(node.arg)
+            if tok is not None:
+                violations.append(
+                    f"{mod_name}:{node.lineno} sync arg {node.arg!r} hardcodes business "
+                    f"context token {tok!r} (violates sync OCP)"
+                )
+        elif isinstance(node, ast.Name):
+            tok = _has_forbidden_token(node.id)
+            if tok is not None:
+                violations.append(
+                    f"{mod_name}:{node.lineno} sync identifier {node.id!r} hardcodes business "
+                    f"context token {tok!r} (violates sync OCP)"
+                )
+        elif isinstance(node, ast.Attribute):
+            tok = _has_forbidden_token(node.attr)
+            if tok is not None:
+                violations.append(
+                    f"{mod_name}:{node.lineno} sync attribute .{node.attr} hardcodes business "
+                    f"context token {tok!r} (violates sync OCP)"
+                )
+        elif (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstring_nodes
+        ):
+            tok = _has_forbidden_token(node.value)
+            if tok is not None:
+                violations.append(
+                    f"{mod_name}:{node.lineno} sync string literal {node.value!r} hardcodes "
+                    f"business context token {tok!r} (violates sync OCP)"
+                )
+    return violations
+
+
 def _check_module_source(
     mod_name: str,
     source: str,
@@ -284,6 +356,9 @@ def _check_module_source(
                 f"{mod_name} sits in disallowed context sublayer {layer!r}; "
                 f"place modules inside domain/, application/, or infra/"
             )
+
+        if ctx_name == "sync":
+            violations.extend(_check_sync_is_business_agnostic(tree, mod_name))
 
         if layer in {"domain", "application", "__init__"}:
             for dyn in dynamic_calls:
@@ -486,6 +561,15 @@ def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
         "lifeprism.contexts.sync.application.engine",
         "from lifeprism.contexts.diary.application import DiaryService",
     )
+    # 13. Sync OCP guard catches hardcoded business table/hook names inside contexts/sync/
+    assert _check_module_source(
+        "lifeprism.contexts.sync.domain.ports",
+        "class Hook:\n    def on_diary_dates_changed(self, dates: set[str]) -> None: ...\n",
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.sync.infra.sqlite_sync_store",
+        "TABLE = 'media_attachments'\n",
+    )
 
 
 def _strip_sql_comments_and_strings(sql: str) -> str:
@@ -592,7 +676,7 @@ def _check_syncable_schema_contract(conn: sqlite3.Connection) -> list[str]:
     return errors
 
 
-def test_real_migrations_satisfy_schema_contract() -> None:
+def test_real_migrations_satisfy_schema_contract(tmp_path: Path) -> None:
     with Database(":memory:", device_prefix="schema-check") as db, db.read() as conn:
         errors = _check_syncable_schema_contract(conn)
         assert not errors, "Schema contract violations:\n" + "\n".join(errors)
@@ -603,9 +687,12 @@ def test_real_migrations_satisfy_schema_contract() -> None:
         discovered_syncable = {
             str(r["name"]) for r in rows if str(r["name"]) not in LOCAL_ONLY_TABLES
         }
-        assert discovered_syncable == SYNCED_TABLES, (
-            f"Every syncable SQLite table must be registered in SqliteSyncStore.SYNCED_TABLES! "
-            f"db={sorted(discovered_syncable)} vs SYNCED_TABLES={sorted(SYNCED_TABLES)}"
+
+    with AppContainer.build(Settings.for_testing(tmp_path, device_prefix="schema")) as app:
+        registered = app.sync_store.registered_tables
+        assert discovered_syncable == registered, (
+            f"Every syncable SQLite table must be registered as a SqliteSyncTableAdapter in "
+            f"bootstrap.py! db={sorted(discovered_syncable)} vs registered={sorted(registered)}"
         )
 
 

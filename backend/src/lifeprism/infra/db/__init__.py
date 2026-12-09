@@ -6,12 +6,18 @@ from lifeprism.infra.db.migrator import (
     apply_migrations,
     default_migrations_dir,
 )
+from lifeprism.infra.db.sync_protocol import (
+    SqliteBlobReferenceProvider,
+    SqliteSyncTableAdapter,
+)
 
 __all__ = [
     "AppliedMigration",
     "Database",
     "MigrationChecksumError",
     "MigrationFormatError",
+    "SqliteBlobReferenceProvider",
+    "SqliteSyncTableAdapter",
     "apply_migrations",
     "default_migrations_dir",
 ]

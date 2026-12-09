@@ -1,43 +1,27 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import replace
-from typing import cast
+from collections.abc import Sequence
 
 from lifeprism.contexts.sync.domain import (
-    VALID_SYNC_MEDIA_KINDS,
     BatchApplyResult,
-    DiaryConflictSyncRecord,
-    DiarySyncRecord,
-    MediaSyncRecord,
     SyncChangesBatch,
     SyncCursor,
-    SyncMediaKind,
-    merge_conflict_copy,
-    merge_diary,
-    merge_media,
 )
-from lifeprism.infra.db import Database
+from lifeprism.infra.db import (
+    Database,
+    SqliteBlobReferenceProvider,
+    SqliteSyncTableAdapter,
+)
 from lifeprism.shared import (
     InstanceId,
-    LocalDate,
     Sha256Hex,
+    SyncRow,
     UtcTimestamp,
-    dumps_vv,
+    ValidationError,
     format_utc_us,
-    loads_vv,
     require_identifier,
     require_sqlite_non_neg_int,
-    validate_sha256,
-)
-
-# Authoritative registry checked by architecture tests against all non-local SQLite tables.
-SYNCED_TABLES: frozenset[str] = frozenset(
-    {
-        "diary",
-        "diary_conflict_copies",
-        "media_attachments",
-    }
 )
 
 
@@ -47,14 +31,42 @@ def _read_seq_from_conn(conn: sqlite3.Connection) -> int:
 
 
 class SqliteSyncStore:
-    """Explicit-SQL SQLite implementation of SyncStorePort (zero cross-context imports)."""
+    """Table-agnostic SQLite SyncStorePort orchestrated via registered table adapter plugins.
 
-    def __init__(self, db: Database) -> None:
+    Open for extension (register new SqliteSyncTableAdapter plugins in bootstrap.py),
+    closed for modification (zero business-table SQL or context knowledge inside contexts/sync/).
+    """
+
+    def __init__(
+        self,
+        db: Database,
+        *,
+        adapters: Sequence[SqliteSyncTableAdapter],
+        blob_providers: Sequence[SqliteBlobReferenceProvider] = (),
+    ) -> None:
+        if not adapters:
+            raise ValueError("SqliteSyncStore requires at least one SqliteSyncTableAdapter")
+        by_table: dict[str, SqliteSyncTableAdapter] = {}
+        for adapter in adapters:
+            name = require_identifier(adapter.table_name, "adapter.table_name")
+            if name in by_table:
+                raise ValueError(f"Duplicate SqliteSyncTableAdapter registered for table {name!r}")
+            by_table[name] = adapter
+
         self._db = db
+        self._adapters_by_table = by_table
+        self._ordered_adapters = tuple(
+            sorted(adapters, key=lambda a: (a.apply_order, a.table_name))
+        )
+        self._blob_providers = tuple(blob_providers)
 
     @property
     def instance_id(self) -> InstanceId:
         return self._db.instance_id
+
+    @property
+    def registered_tables(self) -> frozenset[str]:
+        return frozenset(self._adapters_by_table.keys())
 
     def current_sync_seq(self) -> int:
         return self._db.current_sync_seq()
@@ -125,215 +137,6 @@ class SqliteSyncStore:
                 (peer_str, checked, now),
             )
 
-    # ---- Row Mappers ----
-
-    @staticmethod
-    def _row_to_diary(r: sqlite3.Row) -> DiarySyncRecord:
-        return DiarySyncRecord(
-            date=LocalDate(str(r["date"])),
-            content_md=str(r["content_md"]),
-            content_hash=str(r["content_hash"]),
-            word_count=int(r["word_count"]),
-            dot_actor=str(r["dot_actor"]),
-            dot_seq=int(r["dot_seq"]),
-            vv=loads_vv(str(r["version_json"])),
-            created_at=UtcTimestamp(str(r["created_at"])),
-            updated_at=UtcTimestamp(str(r["updated_at"])),
-            updated_by=InstanceId(str(r["updated_by"])),
-            deleted_at=(
-                UtcTimestamp(str(r["deleted_at"])) if r["deleted_at"] is not None else None
-            ),
-            received_from_peer=(
-                InstanceId(str(r["received_from_peer"]))
-                if r["received_from_peer"] is not None
-                else None
-            ),
-            sync_seq=int(r["sync_seq"]),
-        )
-
-    @staticmethod
-    def _row_to_conflict(r: sqlite3.Row) -> DiaryConflictSyncRecord:
-        return DiaryConflictSyncRecord(
-            id=str(r["id"]),
-            diary_date=LocalDate(str(r["diary_date"])),
-            content_md=str(r["content_md"]),
-            content_hash=str(r["content_hash"]),
-            source_device=InstanceId(str(r["source_device"])),
-            source_updated_at=UtcTimestamp(str(r["source_updated_at"])),
-            resolved_at=(
-                UtcTimestamp(str(r["resolved_at"])) if r["resolved_at"] is not None else None
-            ),
-            created_at=UtcTimestamp(str(r["created_at"])),
-            updated_at=UtcTimestamp(str(r["updated_at"])),
-            updated_by=InstanceId(str(r["updated_by"])),
-            deleted_at=(
-                UtcTimestamp(str(r["deleted_at"])) if r["deleted_at"] is not None else None
-            ),
-            received_from_peer=(
-                InstanceId(str(r["received_from_peer"]))
-                if r["received_from_peer"] is not None
-                else None
-            ),
-            sync_seq=int(r["sync_seq"]),
-        )
-
-    @staticmethod
-    def _row_to_media(r: sqlite3.Row) -> MediaSyncRecord:
-        raw_kind = str(r["media_kind"])
-        if raw_kind not in VALID_SYNC_MEDIA_KINDS:
-            raise ValueError(f"Invalid media_kind in SQLite row: {raw_kind!r}")
-        return MediaSyncRecord(
-            id=str(r["id"]),
-            owner_type=str(r["owner_type"]),
-            owner_id=str(r["owner_id"]),
-            sha256=validate_sha256(str(r["sha256"])),
-            media_kind=cast(SyncMediaKind, raw_kind),
-            ext=str(r["ext"]),
-            mime_type=str(r["mime_type"]),
-            size_bytes=int(r["size_bytes"]),
-            sort_order=int(r["sort_order"]),
-            transcript_text=(
-                str(r["transcript_text"]) if r["transcript_text"] is not None else None
-            ),
-            created_at=UtcTimestamp(str(r["created_at"])),
-            updated_at=UtcTimestamp(str(r["updated_at"])),
-            updated_by=InstanceId(str(r["updated_by"])),
-            deleted_at=(
-                UtcTimestamp(str(r["deleted_at"])) if r["deleted_at"] is not None else None
-            ),
-            received_from_peer=(
-                InstanceId(str(r["received_from_peer"]))
-                if r["received_from_peer"] is not None
-                else None
-            ),
-            sync_seq=int(r["sync_seq"]),
-        )
-
-    @staticmethod
-    def _upsert_diary(conn: sqlite3.Connection, row: DiarySyncRecord) -> None:
-        conn.execute(
-            """
-            INSERT INTO diary(
-                date, content_md, content_hash, word_count, dot_actor, dot_seq, version_json,
-                created_at, updated_at, updated_by, deleted_at, received_from_peer, sync_seq
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(date) DO UPDATE SET
-                content_md = excluded.content_md,
-                content_hash = excluded.content_hash,
-                word_count = excluded.word_count,
-                dot_actor = excluded.dot_actor,
-                dot_seq = excluded.dot_seq,
-                version_json = excluded.version_json,
-                created_at = excluded.created_at,
-                updated_at = excluded.updated_at,
-                updated_by = excluded.updated_by,
-                deleted_at = excluded.deleted_at,
-                received_from_peer = excluded.received_from_peer,
-                sync_seq = excluded.sync_seq
-            """,
-            (
-                str(row.date),
-                row.content_md,
-                row.content_hash,
-                row.word_count,
-                row.dot_actor,
-                row.dot_seq,
-                dumps_vv(row.vv),
-                str(row.created_at),
-                str(row.updated_at),
-                str(row.updated_by),
-                str(row.deleted_at) if row.deleted_at is not None else None,
-                str(row.received_from_peer) if row.received_from_peer is not None else None,
-                row.sync_seq,
-            ),
-        )
-
-    @staticmethod
-    def _upsert_conflict(conn: sqlite3.Connection, row: DiaryConflictSyncRecord) -> None:
-        conn.execute(
-            """
-            INSERT INTO diary_conflict_copies(
-                id, diary_date, content_md, content_hash, source_device, source_updated_at,
-                resolved_at, created_at, updated_at, updated_by, deleted_at,
-                received_from_peer, sync_seq
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                diary_date = excluded.diary_date,
-                content_md = excluded.content_md,
-                content_hash = excluded.content_hash,
-                source_device = excluded.source_device,
-                source_updated_at = excluded.source_updated_at,
-                resolved_at = excluded.resolved_at,
-                created_at = excluded.created_at,
-                updated_at = excluded.updated_at,
-                updated_by = excluded.updated_by,
-                deleted_at = excluded.deleted_at,
-                received_from_peer = excluded.received_from_peer,
-                sync_seq = excluded.sync_seq
-            """,
-            (
-                row.id,
-                str(row.diary_date),
-                row.content_md,
-                row.content_hash,
-                str(row.source_device),
-                str(row.source_updated_at),
-                str(row.resolved_at) if row.resolved_at is not None else None,
-                str(row.created_at),
-                str(row.updated_at),
-                str(row.updated_by),
-                str(row.deleted_at) if row.deleted_at is not None else None,
-                str(row.received_from_peer) if row.received_from_peer is not None else None,
-                row.sync_seq,
-            ),
-        )
-
-    @staticmethod
-    def _upsert_media(conn: sqlite3.Connection, row: MediaSyncRecord) -> None:
-        conn.execute(
-            """
-            INSERT INTO media_attachments(
-                id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
-                sort_order, transcript_text, created_at, updated_at, updated_by, deleted_at,
-                received_from_peer, sync_seq
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                owner_type = excluded.owner_type,
-                owner_id = excluded.owner_id,
-                sha256 = excluded.sha256,
-                media_kind = excluded.media_kind,
-                ext = excluded.ext,
-                mime_type = excluded.mime_type,
-                size_bytes = excluded.size_bytes,
-                sort_order = excluded.sort_order,
-                transcript_text = excluded.transcript_text,
-                created_at = excluded.created_at,
-                updated_at = excluded.updated_at,
-                updated_by = excluded.updated_by,
-                deleted_at = excluded.deleted_at,
-                received_from_peer = excluded.received_from_peer,
-                sync_seq = excluded.sync_seq
-            """,
-            (
-                row.id,
-                row.owner_type,
-                row.owner_id,
-                str(row.sha256),
-                row.media_kind,
-                row.ext,
-                row.mime_type,
-                row.size_bytes,
-                row.sort_order,
-                row.transcript_text,
-                str(row.created_at),
-                str(row.updated_at),
-                str(row.updated_by),
-                str(row.deleted_at) if row.deleted_at is not None else None,
-                str(row.received_from_peer) if row.received_from_peer is not None else None,
-                row.sync_seq,
-            ),
-        )
-
     # ---- Incremental Extraction & Atomic Symmetric Merge ----
 
     def get_changes_since(
@@ -341,57 +144,20 @@ class SqliteSyncStore:
         since_seq: int,
         target_peer_id: InstanceId,
     ) -> SyncChangesBatch:
-        """Extract all syncable rows > since_seq from a single BEGIN DEFERRED WAL snapshot.
-
-        Suppresses 2-node echo via `received_from_peer != target_peer_id` while preserving
-        3-node relay forwarding (rows received from peer B ARE forwarded to peer C).
-        """
+        """Extract all registered syncable tables > since_seq from one BEGIN DEFERRED snapshot."""
         checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
-        peer_str = require_identifier(str(target_peer_id), "target_peer_id")
+        checked_peer = InstanceId(require_identifier(str(target_peer_id), "target_peer_id"))
+        tables: dict[str, tuple[SyncRow, ...]] = {}
         with self._db.read() as conn:
             max_seq = _read_seq_from_conn(conn)
-            diaries = tuple(
-                self._row_to_diary(r)
-                for r in conn.execute(
-                    """
-                    SELECT * FROM diary
-                    WHERE sync_seq > ?
-                      AND (received_from_peer IS NULL OR received_from_peer != ?)
-                    ORDER BY sync_seq ASC
-                    """,
-                    (checked_since, peer_str),
-                ).fetchall()
-            )
-            conflicts = tuple(
-                self._row_to_conflict(r)
-                for r in conn.execute(
-                    """
-                    SELECT * FROM diary_conflict_copies
-                    WHERE sync_seq > ?
-                      AND (received_from_peer IS NULL OR received_from_peer != ?)
-                    ORDER BY sync_seq ASC
-                    """,
-                    (checked_since, peer_str),
-                ).fetchall()
-            )
-            media = tuple(
-                self._row_to_media(r)
-                for r in conn.execute(
-                    """
-                    SELECT * FROM media_attachments
-                    WHERE sync_seq > ?
-                      AND (received_from_peer IS NULL OR received_from_peer != ?)
-                    ORDER BY sync_seq ASC
-                    """,
-                    (checked_since, peer_str),
-                ).fetchall()
-            )
+            for adapter in self._ordered_adapters:
+                rows = adapter.extract_changes(conn, checked_since, checked_peer)
+                if rows:
+                    tables[adapter.table_name] = rows
         return SyncChangesBatch(
             from_instance_id=self._db.instance_id,
             max_seq=max_seq,
-            diaries=diaries,
-            conflicts=conflicts,
-            media=media,
+            tables=tables,
         )
 
     def apply_batch(
@@ -400,72 +166,36 @@ class SqliteSyncStore:
         *,
         advance_pull_cursor: bool = False,
     ) -> BatchApplyResult:
-        """Atomically merge an incoming batch inside one SQLite write transaction."""
+        """Atomically validate and merge all tables in an incoming batch inside one transaction."""
+        for table_name, rows in batch.tables.items():
+            adapter = self._adapters_by_table.get(table_name)
+            if adapter is None:
+                raise ValidationError(
+                    f"Unregistered sync table in incoming batch: {table_name!r}",
+                    code="UNKNOWN_SYNC_TABLE",
+                )
+            for row in rows:
+                adapter.validate_row(row)
+
         mutated = 0
         generated_local_merges = 0
-        changed_diary_dates: set[LocalDate] = set()
+        changed_by_table: dict[str, set[str]] = {}
         peer = batch.from_instance_id
 
         with self._db.transaction() as conn:
-            for remote_d in batch.diaries:
-                row_d = conn.execute(
-                    "SELECT * FROM diary WHERE date = ?",
-                    (str(remote_d.date),),
-                ).fetchone()
-                local_d = self._row_to_diary(row_d) if row_d is not None else None
-                outcome = merge_diary(local_d, remote_d, peer)
-                if outcome.changed:
-                    seq = self._db.next_sync_seq()
-                    self._upsert_diary(conn, replace(outcome.row, sync_seq=seq))
-                    mutated += 1
-                    changed_diary_dates.add(remote_d.date)
-                    if outcome.row.received_from_peer is None:
-                        generated_local_merges += 1
-                if outcome.conflict_copy is not None:
-                    existing_c = conn.execute(
-                        "SELECT 1 FROM diary_conflict_copies WHERE id = ?",
-                        (outcome.conflict_copy.id,),
-                    ).fetchone()
-                    if existing_c is None:
-                        cseq = self._db.next_sync_seq()
-                        self._upsert_conflict(
-                            conn,
-                            replace(
-                                outcome.conflict_copy,
-                                received_from_peer=None,
-                                sync_seq=cseq,
-                            ),
-                        )
-                        mutated += 1
-                        generated_local_merges += 1
-
-            for remote_c in batch.conflicts:
-                row_c = conn.execute(
-                    "SELECT * FROM diary_conflict_copies WHERE id = ?",
-                    (remote_c.id,),
-                ).fetchone()
-                local_c = self._row_to_conflict(row_c) if row_c is not None else None
-                merged_c, changed = merge_conflict_copy(local_c, remote_c, peer)
-                if changed:
-                    seq = self._db.next_sync_seq()
-                    self._upsert_conflict(conn, replace(merged_c, sync_seq=seq))
-                    mutated += 1
-                    if merged_c.received_from_peer is None:
-                        generated_local_merges += 1
-
-            for remote_m in batch.media:
-                row_m = conn.execute(
-                    "SELECT * FROM media_attachments WHERE id = ?",
-                    (remote_m.id,),
-                ).fetchone()
-                local_m = self._row_to_media(row_m) if row_m is not None else None
-                merged_m, changed = merge_media(local_m, remote_m, peer)
-                if changed:
-                    seq = self._db.next_sync_seq()
-                    self._upsert_media(conn, replace(merged_m, sync_seq=seq))
-                    mutated += 1
-                    if merged_m.received_from_peer is None:
-                        generated_local_merges += 1
+            for adapter in self._ordered_adapters:
+                rows = batch.tables.get(adapter.table_name, ())
+                for row in rows:
+                    outcome = adapter.apply_row(
+                        conn,
+                        row,
+                        peer_instance_id=peer,
+                        next_sync_seq=self._db.next_sync_seq,
+                    )
+                    mutated += outcome.mutated
+                    generated_local_merges += outcome.generated_local_merges
+                    for tbl, keys in outcome.changed_keys_by_table.items():
+                        changed_by_table.setdefault(tbl, set()).update(keys)
 
             if advance_pull_cursor:
                 self._advance_pulled_seq_in_tx(conn, peer, batch.max_seq)
@@ -475,7 +205,7 @@ class SqliteSyncStore:
         return BatchApplyResult(
             mutated=mutated,
             generated_local_merges=generated_local_merges,
-            changed_diary_dates=frozenset(changed_diary_dates),
+            changed_keys_by_table={tbl: frozenset(keys) for tbl, keys in changed_by_table.items()},
             local_sync_seq=local_seq,
         )
 
@@ -483,17 +213,11 @@ class SqliteSyncStore:
         return sorted(self.active_blob_sizes().keys())
 
     def active_blob_sizes(self) -> dict[Sha256Hex, frozenset[int]]:
+        if not self._blob_providers:
+            return {}
+        merged: dict[Sha256Hex, set[int]] = {}
         with self._db.read() as conn:
-            rows = conn.execute(
-                """
-                SELECT DISTINCT sha256, size_bytes
-                FROM media_attachments
-                WHERE deleted_at IS NULL
-                ORDER BY sha256 ASC, size_bytes ASC
-                """
-            ).fetchall()
-        grouped: dict[Sha256Hex, set[int]] = {}
-        for r in rows:
-            sha = validate_sha256(str(r["sha256"]))
-            grouped.setdefault(sha, set()).add(int(r["size_bytes"]))
-        return {sha: frozenset(sizes) for sha, sizes in grouped.items()}
+            for provider in self._blob_providers:
+                for sha, sizes in provider.active_blob_sizes(conn).items():
+                    merged.setdefault(sha, set()).update(sizes)
+        return {sha: frozenset(sizes) for sha, sizes in merged.items()}

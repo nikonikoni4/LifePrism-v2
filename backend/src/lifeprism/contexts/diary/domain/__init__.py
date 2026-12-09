@@ -19,9 +19,16 @@ from lifeprism.contexts.diary.domain.ports import (
     DiaryConflictRepository,
     DiaryFileStore,
     DiaryMirrorPort,
+    DiaryMirrorReconcilerPort,
     DiaryMirrorStateRepository,
     DiaryRepository,
     MirrorReconcileReport,
+)
+from lifeprism.contexts.diary.domain.sync_merge import (
+    DiaryMergeOutcome,
+    diary_conflict_extra_rank,
+    diary_rank,
+    merge_diary,
 )
 
 __all__ = [
@@ -31,7 +38,9 @@ __all__ = [
     "DiaryConflictRepository",
     "DiaryEntry",
     "DiaryFileStore",
+    "DiaryMergeOutcome",
     "DiaryMirrorPort",
+    "DiaryMirrorReconcilerPort",
     "DiaryMirrorState",
     "DiaryMirrorStateRepository",
     "DiaryRepository",
@@ -42,6 +51,9 @@ __all__ = [
     "count_words",
     "decide_mirror_action",
     "deterministic_conflict_id",
+    "diary_conflict_extra_rank",
+    "diary_rank",
+    "merge_diary",
     "normalize_diary_content",
     "safe_disk_mtime_utc",
 ]

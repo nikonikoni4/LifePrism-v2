@@ -2,14 +2,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
-from lifeprism.contexts.sync.domain.models import (
-    DiaryConflictSyncRecord,
-    DiarySyncRecord,
-    MediaSyncRecord,
-    sync_conflict_id,
+from lifeprism.contexts.diary.domain.entities import (
+    DiaryConflictCopy,
+    DiaryEntry,
+    deterministic_conflict_id,
 )
 from lifeprism.shared import (
     InstanceId,
+    LwwExtraRankKey,
+    SyncRow,
     UtcTimestamp,
     canonical_vv,
     dot_seen,
@@ -19,7 +20,7 @@ from lifeprism.shared import (
 )
 
 
-def diary_rank(row: DiarySyncRecord) -> tuple[str, str, str, str, int, str]:
+def diary_rank(row: DiaryEntry) -> tuple[str, str, str, str, int, str]:
     """Strict total-order tie-breaker aligned with sync_protocol.qnt and logical_tuple()."""
     return (
         str(row.updated_at),
@@ -31,7 +32,12 @@ def diary_rank(row: DiarySyncRecord) -> tuple[str, str, str, str, int, str]:
     )
 
 
-def _diary_wins(a: DiarySyncRecord, b: DiarySyncRecord) -> bool:
+def diary_conflict_extra_rank(row: SyncRow) -> LwwExtraRankKey:
+    """Priority key for diary_conflict_copies LWW merge: resolved beats unresolved on exact tie."""
+    return (row.payload.get("resolved_at") is not None,)
+
+
+def _diary_wins(a: DiaryEntry, b: DiaryEntry) -> bool:
     return diary_rank(a) > diary_rank(b)
 
 
@@ -39,78 +45,23 @@ def _earliest_created(a: UtcTimestamp, b: UtcTimestamp) -> UtcTimestamp:
     return a if str(a) <= str(b) else b
 
 
-def conflict_rank(
-    row: DiaryConflictSyncRecord,
-) -> tuple[str, bool, bool, str, str, str, str, str, str, str]:
-    """Strict total-order LWW tie-breaker: delete > resolved > active on exact timestamp tie.
-
-    Includes immutable content/source fields as final tie-breakers for total-order soundness.
-    """
-    return (
-        str(row.updated_at),
-        row.deleted_at is not None,
-        row.resolved_at is not None,
-        str(row.updated_by),
-        str(row.resolved_at) if row.resolved_at is not None else "",
-        str(row.deleted_at) if row.deleted_at is not None else "",
-        str(row.diary_date),
-        row.content_hash,
-        str(row.source_device),
-        str(row.source_updated_at),
-    )
-
-
-def _conflict_wins(a: DiaryConflictSyncRecord, b: DiaryConflictSyncRecord) -> bool:
-    return conflict_rank(a) > conflict_rank(b)
-
-
-def media_rank(
-    row: MediaSyncRecord,
-) -> tuple[str, bool, str, str, bool, str, int, str, str, str, str, str, int, str]:
-    """Strict total-order LWW tie-breaker (Quint seed=0x99486675a300b6ba: deleted beats active).
-
-    Explicitly separates transcript_text None vs '' via (is not None, value or '') so
-    a.logical_tuple() != b.logical_tuple() always implies media_rank(a) != media_rank(b).
-    """
-    return (
-        str(row.updated_at),
-        row.is_deleted,
-        str(row.updated_by),
-        str(row.sha256),
-        row.transcript_text is not None,
-        row.transcript_text or "",
-        row.sort_order,
-        row.owner_type,
-        row.owner_id,
-        row.media_kind,
-        row.ext,
-        row.mime_type,
-        row.size_bytes,
-        str(row.deleted_at) if row.deleted_at is not None else "",
-    )
-
-
-def _media_wins(a: MediaSyncRecord, b: MediaSyncRecord) -> bool:
-    return media_rank(a) > media_rank(b)
-
-
 @dataclass(frozen=True, slots=True)
 class DiaryMergeOutcome:
-    """Pure outcome of symmetric DVV merge between local and remote diary rows."""
+    """Pure outcome of symmetric DVV merge between local and remote diary entries."""
 
-    row: DiarySyncRecord
+    row: DiaryEntry
     changed: bool
-    conflict_copy: DiaryConflictSyncRecord | None = None
+    conflict_copy: DiaryConflictCopy | None = None
 
 
-def _make_conflict_copy(loser: DiarySyncRecord) -> DiaryConflictSyncRecord:
-    cid = sync_conflict_id(
+def _make_conflict_copy(loser: DiaryEntry) -> DiaryConflictCopy:
+    cid = deterministic_conflict_id(
         diary_date=loser.date,
         content_hash=loser.content_hash,
         source_device=str(loser.updated_by),
         source_updated_at=loser.updated_at,
     )
-    return DiaryConflictSyncRecord(
+    return DiaryConflictCopy(
         id=cid,
         diary_date=loser.date,
         content_md=loser.content_md,
@@ -128,11 +79,11 @@ def _make_conflict_copy(loser: DiarySyncRecord) -> DiaryConflictSyncRecord:
 
 
 def merge_diary(
-    local: DiarySyncRecord | None,
-    remote: DiarySyncRecord,
+    local: DiaryEntry | None,
+    remote: DiaryEntry,
     peer_instance_id: InstanceId,
 ) -> DiaryMergeOutcome:
-    """Symmetric Dotted Version Vector merge for diary rows (verified in sync_protocol.qnt).
+    """Symmetric Dotted Version Vector merge for diary entries (verified in sync_protocol.qnt).
 
     Guarantees commutativity, idempotency, zero lost concurrent edits, zero 3-node ghost
     conflicts (Quint seed=0xede676efe7221659), and deterministic 3-node diamond soft-delete
@@ -140,7 +91,7 @@ def merge_diary(
 
     Note: As a single-shot binary operator on 3 concurrent nodes involving a soft-delete,
     merge_diary is not strictly associative, but pairwise gossip converges strongly via the
-    same-VV active-beats-deleted rule below. SyncChangesBatch therefore enforces unique dates.
+    same-VV active-beats-deleted rule below. SyncChangesBatch therefore enforces unique PKs.
     """
     if local is None:
         return DiaryMergeOutcome(
@@ -314,43 +265,3 @@ def merge_diary(
         changed=True,
         conflict_copy=_make_conflict_copy(loser),
     )
-
-
-def merge_conflict_copy(
-    local: DiaryConflictSyncRecord | None,
-    remote: DiaryConflictSyncRecord,
-    peer_instance_id: InstanceId,
-) -> tuple[DiaryConflictSyncRecord, bool]:
-    """Symmetric product-semilattice LWW merge for deterministic diary conflict copies."""
-    if local is None:
-        return replace(remote, received_from_peer=peer_instance_id), True
-    created = _earliest_created(local.created_at, remote.created_at)
-    if local.logical_tuple() == remote.logical_tuple():
-        if created != local.created_at:
-            return replace(local, created_at=created, received_from_peer=peer_instance_id), True
-        return local, False
-    if not _conflict_wins(remote, local):
-        if created != local.created_at:
-            return replace(local, created_at=created, received_from_peer=None), True
-        return local, False
-    return replace(remote, created_at=created, received_from_peer=peer_instance_id), True
-
-
-def merge_media(
-    local: MediaSyncRecord | None,
-    remote: MediaSyncRecord,
-    peer_instance_id: InstanceId,
-) -> tuple[MediaSyncRecord, bool]:
-    """Symmetric product-semilattice LWW merge for media_attachments (delete wins on tie)."""
-    if local is None:
-        return replace(remote, received_from_peer=peer_instance_id), True
-    created = _earliest_created(local.created_at, remote.created_at)
-    if local.logical_tuple() == remote.logical_tuple():
-        if created != local.created_at:
-            return replace(local, created_at=created, received_from_peer=peer_instance_id), True
-        return local, False
-    if not _media_wins(remote, local):
-        if created != local.created_at:
-            return replace(local, created_at=created, received_from_peer=None), True
-        return local, False
-    return replace(remote, created_at=created, received_from_peer=peer_instance_id), True

@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,11 +23,14 @@ from lifeprism.contexts.media.domain import MediaAttachment, MediaRepository
 from lifeprism.contexts.media.infra import LocalBlobStore, SqliteMediaRepository
 from lifeprism.contexts.sync.application import SyncEngine
 from lifeprism.contexts.sync.domain import (
+    DEFAULT_BLOB_CHUNK_BYTES,
     MAX_SYNC_ROUNDS,
+    BlobChunk,
     PushAck,
     SyncChangesBatch,
     SyncHello,
 )
+from lifeprism.contexts.sync.infra import SqliteSyncStore
 from lifeprism.infra.config import Settings
 from lifeprism.infra.db import Database
 from lifeprism.shared import (
@@ -37,8 +40,14 @@ from lifeprism.shared import (
     InstanceId,
     LocalDate,
     Sha256Hex,
+    SyncRow,
+    TableApplyOutcome,
+    UtcTimestamp,
     ValidationError,
     format_utc_us,
+    merge_lww_row,
+    require_identifier,
+    require_sqlite_non_neg_int,
     sha256_bytes,
     vv_strict_lt,
 )
@@ -63,6 +72,10 @@ class _DroppedAckError(ConnectionError):
     """Simulated LAN packet drop after the host has ALREADY committed push_changes."""
 
 
+class _ChunkNetworkDropError(ConnectionError):
+    """Simulated Wi-Fi / iOS background suspension mid-blob transfer."""
+
+
 class InMemorySyncTransport:
     """Test-only SyncTransportPort driving another node's SyncEngine directly in memory.
 
@@ -81,6 +94,9 @@ class InMemorySyncTransport:
         override_push_host_id: InstanceId | None = None,
         inflate_ack_client_seq: int = 0,
         corrupt_download_for: set[Sha256Hex] | None = None,
+        corrupt_upload_for: set[Sha256Hex] | None = None,
+        fail_download_after_chunks: int | None = None,
+        fail_upload_after_chunks: int | None = None,
         missing_blobs_override: Sequence[Sha256Hex] | None = None,
         before_hello_hook: Callable[[], None] | None = None,
         after_pull_hook: Callable[[], None] | None = None,
@@ -94,13 +110,17 @@ class InMemorySyncTransport:
         self.override_push_host_id = override_push_host_id
         self.inflate_ack_client_seq = inflate_ack_client_seq
         self.corrupt_download_for = corrupt_download_for or set()
+        self.corrupt_upload_for = corrupt_upload_for or set()
+        self.fail_download_after_chunks = fail_download_after_chunks
+        self.fail_upload_after_chunks = fail_upload_after_chunks
         self.missing_blobs_override = missing_blobs_override
         self.before_hello_hook = before_hello_hook
         self.after_pull_hook = after_pull_hook
         self.pull_calls = 0
         self.push_calls = 0
-        self.uploaded_blobs: list[Sha256Hex] = []
-        self.downloaded_blobs: list[Sha256Hex] = []
+        self.downloaded_chunks: list[tuple[Sha256Hex, int]] = []
+        self.uploaded_chunks: list[tuple[Sha256Hex, int]] = []
+        self.finalized_uploads: list[Sha256Hex] = []
 
     def hello(self) -> SyncHello:
         if self.before_hello_hook is not None:
@@ -151,18 +171,51 @@ class InMemorySyncTransport:
             return list(self.missing_blobs_override)
         return self._host.missing_blobs(sha256_list)
 
-    def download_blob(self, sha256: Sha256Hex) -> bytes | None:
-        data = self._host.read_blob(sha256)
-        if data is None:
+    def download_blob_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> BlobChunk | None:
+        if (
+            self.fail_download_after_chunks is not None
+            and len(self.downloaded_chunks) >= self.fail_download_after_chunks
+        ):
+            raise _ChunkNetworkDropError(f"Simulated mid-download drop at offset={offset}")
+        chunk = self._host.read_blob_chunk(sha256, offset=offset, length=length)
+        if chunk is None:
             return None
-        self.downloaded_blobs.append(sha256)
-        if sha256 in self.corrupt_download_for:
-            return data[:-1] + bytes([data[-1] ^ 0xFF])
-        return data
+        self.downloaded_chunks.append((sha256, offset))
+        if sha256 in self.corrupt_download_for and chunk.data:
+            corrupted = chunk.data[:-1] + bytes([chunk.data[-1] ^ 0xFF])
+            return replace(chunk, data=corrupted)
+        return chunk
 
-    def upload_blob(self, sha256: Sha256Hex, data: bytes) -> None:
-        self.uploaded_blobs.append(sha256)
-        self._host.store_blob(sha256, data)
+    def blob_upload_offset(self, sha256: Sha256Hex) -> int:
+        return self._host.blob_upload_offset(sha256)
+
+    def upload_blob_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        data: bytes,
+    ) -> int:
+        if (
+            self.fail_upload_after_chunks is not None
+            and len(self.uploaded_chunks) >= self.fail_upload_after_chunks
+        ):
+            raise _ChunkNetworkDropError(f"Simulated mid-upload drop at offset={offset}")
+        self.uploaded_chunks.append((sha256, offset))
+        payload = data
+        if sha256 in self.corrupt_upload_for and payload:
+            payload = payload[:-1] + bytes([payload[-1] ^ 0xFF])
+        return self._host.store_blob_chunk(sha256, offset=offset, data=payload)
+
+    def finalize_blob_upload(self, sha256: Sha256Hex) -> None:
+        self._host.finalize_blob_upload(sha256)
+        self.finalized_uploads.append(sha256)
 
 
 def _set_mtime(path: Path, dt: datetime) -> None:
@@ -178,6 +231,7 @@ def _build_node(
     enable_mirror: bool,
     reconcile_before_sync: bool = True,
     max_blob_bytes: int = 512 * 1024 * 1024,
+    blob_chunk_bytes: int = DEFAULT_BLOB_CHUNK_BYTES,
 ) -> AppContainer:
     settings = Settings.for_testing(root, device_prefix=prefix)
     return AppContainer.build(
@@ -186,29 +240,25 @@ def _build_node(
         enable_diary_mirror=enable_mirror,
         reconcile_before_sync=reconcile_before_sync,
         max_blob_bytes=max_blob_bytes,
+        blob_chunk_bytes=blob_chunk_bytes,
         retry_sleep=lambda _: None,
     )
 
 
 def _snapshot_node_logical_state(
     app: AppContainer,
-) -> tuple[
-    dict[str, tuple[tuple[object, ...], str]],
-    dict[str, tuple[tuple[object, ...], str]],
-    dict[str, tuple[tuple[object, ...], str]],
-]:
+) -> dict[str, dict[str, tuple[str, str]]]:
     batch = app.sync_store.get_changes_since(0, InstanceId("observer#snapshot"))
-    diaries = {str(d.date): (d.logical_tuple(), str(d.created_at)) for d in batch.diaries}
-    conflicts = {c.id: (c.logical_tuple(), str(c.created_at)) for c in batch.conflicts}
-    media = {m.id: (m.logical_tuple(), str(m.created_at)) for m in batch.media}
-    return diaries, conflicts, media
+    return {
+        table_name: {row.pk: (row.canonical_json(), str(row.created_at)) for row in rows}
+        for table_name, rows in batch.tables.items()
+    }
 
 
 def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Reject invalid retry arguments (bool, <1, negative delay)
     with pytest.raises(ValueError, match="replace_retries"):
         LocalBlobStore(tmp_path / "bad1", replace_retries=cast(int, True))
     with pytest.raises(ValueError, match="replace_retries"):
@@ -221,7 +271,9 @@ def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
     digest = sha256_bytes(payload)
 
     assert not store.has(digest)
+    assert store.stat_size(digest) is None
     assert store.get(digest) is None
+    assert store.read_chunk(digest, offset=0, length=4) is None
     assert store.missing_from([digest, digest]) == [digest]
 
     for bad in ("../escape", "ABC" * 21 + "A", "short", "z" * 64):
@@ -233,7 +285,6 @@ def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
         store.put(payload, expected_sha256=wrong_digest)
     assert not store.has(digest)
 
-    # Transient Windows PermissionError retry succeeds; exhausted retries re-raise
     real_replace = os.replace
     attempts = {"n": 0}
 
@@ -246,7 +297,10 @@ def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
     monkeypatch.setattr(os, "replace", _flaky_replace)
     assert store.put(payload, expected_sha256=digest) == digest
     assert attempts["n"] == 3
+    assert store.stat_size(digest) == len(payload)
     assert store.get(digest, verify=True) == payload
+    assert store.read_chunk(digest, offset=0, length=9) == b"immutable"
+    assert store.read_chunk(digest, offset=9, length=100) == b"-photo-payload-v1"
 
     def _always_locked(_src: str | os.PathLike[str], _dst: str | os.PathLike[str]) -> None:
         raise PermissionError("Permanent lock")
@@ -256,7 +310,6 @@ def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
         store.put(b"never-replaced")
     monkeypatch.setattr(os, "replace", real_replace)
 
-    # P2-1: Deduplication streams via file_digest and MUST NOT call store.get() (zero 2x RAM)
     def _forbid_get(*_args: object, **_kwargs: object) -> bytes | None:
         raise AssertionError("put() must stream via hashlib.file_digest instead of get()")
 
@@ -272,27 +325,30 @@ def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
     assert store.put(payload, expected_sha256=digest) == digest
     assert store.get(digest, verify=True) == payload
 
-    # P2-2: Directory at blob path must NOT crash get() with Windows PermissionError
+    # Directory at blob path must NOT crash get()/read_chunk() with Windows PermissionError
     dir_payload = b"dir-collision"
     dir_sha = sha256_bytes(dir_payload)
     dir_path = store.path_for(dir_sha)
     dir_path.mkdir(parents=True, exist_ok=True)
     assert not store.has(dir_sha)
     assert store.get(dir_sha) is None
+    assert store.read_chunk(dir_sha, offset=0, length=4) is None
     with pytest.raises(DataIntegrityError, match="directory"):
         store.put(dir_payload, expected_sha256=dir_sha)
 
-    # P2-3: Internal/external symlink rejected deterministically (even without Admin privileges)
+    # Symlink rejected deterministically for both final and partial paths
     real_is_symlink = Path.is_symlink
 
     def _fake_symlink(self_path: Path) -> bool:
-        if self_path == blob_path:
+        if self_path == blob_path or self_path.suffix == ".part":
             return True
         return real_is_symlink(self_path)
 
     monkeypatch.setattr(Path, "is_symlink", _fake_symlink)
     with pytest.raises(DataIntegrityError, match="Symlink"):
         store.path_for(digest)
+    with pytest.raises(DataIntegrityError, match="Symlink"):
+        store.partial_path_for(digest)
     with pytest.raises(DataIntegrityError, match="Symlink"):
         store.put(payload, expected_sha256=digest)
 
@@ -382,8 +438,6 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     with _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as app:
         assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3]
 
-        # P2-4: tightened SQLite CHECK constraints reject bad kind, non-hex/uppercase sha,
-        # bad ext, padded/blank identifiers, and empty received_from_peer
         bad_rows = [
             ("x1", "diary", "2026-12-08", good_sha, "exe", "png", "image/png", 1, "win#1", None),
             (
@@ -451,7 +505,6 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
                     (*row_vals[:8], ts, ts, row_vals[8], row_vals[9]),
                 )
 
-        # P1-7: Surrogate transcript MUST NOT leak orphan blob file onto real disk
         orphan_payload = b"must-not-touch-disk"
         with pytest.raises(ValidationError, match="valid UTF-8"):
             app.media_service.attach_bytes(
@@ -465,21 +518,18 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
             )
         assert not app.blob_store.has(sha256_bytes(orphan_payload))
 
-        # P2-2: Directory at diary .md path returns missing DiskDiaryFile cleanly on Windows
         assert app.diary_files is not None
         dir_md = app.diary_files.path_for_date(LocalDate("2026-11-11"))
         dir_md.mkdir(parents=True, exist_ok=True)
         assert not app.diary_files.read(LocalDate("2026-11-11")).exists
 
-        # P2-10: close() during active db.read() raises RuntimeError and MUST NOT wedge _closed!
         with app.db.read(), pytest.raises(RuntimeError, match="Cannot close Database"):
             app.close()
-        app.close()  # Now actually closes DB!
+        app.close()
         with pytest.raises(RuntimeError, match="closed"):
             app.db.current_sync_seq()
-        app.close()  # Subsequent close is cleanly idempotent
+        app.close()
 
-    # Mid-wiring failure closes DB handle cleanly
     closed_flag = {"called": False}
     orig_close = Database.close
 
@@ -497,6 +547,412 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     assert closed_flag["called"] is True
 
 
+class _SyntheticMoodSyncAdapter:
+    """Test-only 4th syncable LWW table proving OCP: zero edits to contexts/sync/."""
+
+    @property
+    def table_name(self) -> str:
+        return "mood_entries"
+
+    @property
+    def apply_order(self) -> int:
+        return 50
+
+    @staticmethod
+    def _sqlite_to_row(r: sqlite3.Row) -> SyncRow:
+        return SyncRow(
+            table="mood_entries",
+            pk=str(r["id"]),
+            payload={"score": int(r["score"]), "note": str(r["note"])},
+            created_at=UtcTimestamp(str(r["created_at"])),
+            updated_at=UtcTimestamp(str(r["updated_at"])),
+            updated_by=InstanceId(str(r["updated_by"])),
+            deleted_at=UtcTimestamp(str(r["deleted_at"])) if r["deleted_at"] is not None else None,
+            received_from_peer=(
+                InstanceId(str(r["received_from_peer"]))
+                if r["received_from_peer"] is not None
+                else None
+            ),
+            sync_seq=int(r["sync_seq"]),
+        )
+
+    def extract_changes(
+        self,
+        conn: sqlite3.Connection,
+        since_seq: int,
+        target_peer_id: InstanceId,
+    ) -> tuple[SyncRow, ...]:
+        checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
+        peer_str = require_identifier(str(target_peer_id), "target_peer_id")
+        rows = conn.execute(
+            """
+            SELECT * FROM mood_entries
+            WHERE sync_seq > ?
+              AND (received_from_peer IS NULL OR received_from_peer != ?)
+            ORDER BY sync_seq ASC
+            """,
+            (checked_since, peer_str),
+        ).fetchall()
+        return tuple(self._sqlite_to_row(r) for r in rows)
+
+    def validate_row(self, row: SyncRow) -> None:
+        if row.table != "mood_entries" or frozenset(row.payload.keys()) != frozenset(
+            {"score", "note"}
+        ):
+            raise ValidationError("Invalid mood_entries SyncRow", code="INVALID_SYNC_ROW")
+        score = row.payload["score"]
+        if isinstance(score, bool) or not isinstance(score, int) or not (1 <= score <= 5):
+            raise ValidationError("mood score must be 1..5", code="INVALID_SYNC_ROW")
+        if not isinstance(row.payload["note"], str):
+            raise ValidationError("mood note must be str", code="INVALID_SYNC_ROW")
+
+    def apply_row(
+        self,
+        conn: sqlite3.Connection,
+        row: SyncRow,
+        *,
+        peer_instance_id: InstanceId,
+        next_sync_seq: Callable[[], int],
+    ) -> TableApplyOutcome:
+        self.validate_row(row)
+        existing = conn.execute(
+            "SELECT * FROM mood_entries WHERE id = ?",
+            (row.pk,),
+        ).fetchone()
+        local = self._sqlite_to_row(existing) if existing is not None else None
+        merged, changed = merge_lww_row(local, row, peer_instance_id)
+        if not changed:
+            return TableApplyOutcome(mutated=0, generated_local_merges=0)
+
+        seq = next_sync_seq()
+        conn.execute(
+            """
+            INSERT INTO mood_entries(
+                id, score, note, created_at, updated_at, updated_by,
+                deleted_at, received_from_peer, sync_seq
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                score = excluded.score,
+                note = excluded.note,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                updated_by = excluded.updated_by,
+                deleted_at = excluded.deleted_at,
+                received_from_peer = excluded.received_from_peer,
+                sync_seq = excluded.sync_seq
+            """,
+            (
+                merged.pk,
+                merged.payload["score"],
+                merged.payload["note"],
+                str(merged.created_at),
+                str(merged.updated_at),
+                str(merged.updated_by),
+                str(merged.deleted_at) if merged.deleted_at is not None else None,
+                str(merged.received_from_peer) if merged.received_from_peer is not None else None,
+                seq,
+            ),
+        )
+        return TableApplyOutcome(
+            mutated=1,
+            generated_local_merges=1 if merged.received_from_peer is None else 0,
+            changed_keys_by_table={"mood_entries": frozenset({merged.pk})},
+        )
+
+
+class _RecordingMoodHook:
+    def __init__(self) -> None:
+        self.seen_mood_ids: list[str] = []
+
+    def on_sync_applied(self, changed_keys_by_table: Mapping[str, frozenset[str]]) -> bool:
+        self.seen_mood_ids.extend(sorted(changed_keys_by_table.get("mood_entries", frozenset())))
+        return False
+
+
+def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: Path) -> None:
+    """Adding a brand-new syncable table requires ONLY a table adapter + wiring (zero sync edits)."""
+    clk = _MutableClock()
+    mood_ddl = """
+    CREATE TABLE mood_entries (
+        id TEXT PRIMARY KEY NOT NULL,
+        score INTEGER NOT NULL CHECK (score BETWEEN 1 AND 5),
+        note TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT NOT NULL,
+        deleted_at TEXT,
+        received_from_peer TEXT,
+        sync_seq INTEGER NOT NULL
+    )
+    """
+    with (
+        Database(tmp_path / "a.db", device_prefix="win", clock=clk) as db_a,
+        Database(tmp_path / "b.db", device_prefix="ios", clock=clk) as db_b,
+    ):
+        for db in (db_a, db_b):
+            with db.transaction() as conn:
+                conn.execute(mood_ddl)
+
+        adapter = _SyntheticMoodSyncAdapter()
+        hook_b = _RecordingMoodHook()
+        store_a = SqliteSyncStore(db_a, adapters=(adapter,))
+        store_b = SqliteSyncStore(db_b, adapters=(adapter,))
+        eng_a = SyncEngine(store=store_a, uow=db_a)
+        eng_b = SyncEngine(store=store_b, uow=db_b, post_sync_hooks=(hook_b,))
+
+        ts1 = str(format_utc_us(clk.now_utc()))
+        with db_a.transaction() as conn:
+            seq = db_a.next_sync_seq()
+            conn.execute(
+                """
+                INSERT INTO mood_entries(
+                    id, score, note, created_at, updated_at, updated_by, sync_seq
+                ) VALUES ('mood-1', 5, 'calm', ?, ?, ?, ?)
+                """,
+                (ts1, ts1, str(db_a.instance_id), seq),
+            )
+        # Same-timestamp soft-delete on B beats active on A under generic LWW!
+        with db_b.transaction() as conn:
+            seq = db_b.next_sync_seq()
+            conn.execute(
+                """
+                INSERT INTO mood_entries(
+                    id, score, note, created_at, updated_at, updated_by, deleted_at, sync_seq
+                ) VALUES ('mood-1', 2, 'deleted', ?, ?, ?, ?, ?)
+                """,
+                (ts1, ts1, str(db_b.instance_id), ts1, seq),
+            )
+            seq2 = db_b.next_sync_seq()
+            conn.execute(
+                """
+                INSERT INTO mood_entries(
+                    id, score, note, created_at, updated_at, updated_by, sync_seq
+                ) VALUES ('mood-2', 4, 'energized', ?, ?, ?, ?)
+                """,
+                (ts1, ts1, str(db_b.instance_id), seq2),
+            )
+
+        summary = eng_b.sync_with(InMemorySyncTransport(eng_a))
+        assert summary.converged
+        assert summary.changed_keys_by_table == {}  # B's delete won locally over A's active
+        assert hook_b.seen_mood_ids == []
+
+        # Both nodes converge on deleted mood-1 + active mood-2 with zero echo on next sync
+        batch_a = store_a.get_changes_since(0, InstanceId("obs#1"))
+        batch_b = store_b.get_changes_since(0, InstanceId("obs#1"))
+        snap_a = {r.pk: r.canonical_json() for r in batch_a.rows_for("mood_entries")}
+        snap_b = {r.pk: r.canonical_json() for r in batch_b.rows_for("mood_entries")}
+        assert snap_a == snap_b
+        assert len(snap_a) == 2
+
+        quiet = eng_b.sync_with(InMemorySyncTransport(eng_a))
+        assert quiet.pulled_rows == 0
+        assert quiet.pushed_rows == 0
+
+        # New row on A propagates to B and fires B's table-agnostic PostSyncHook
+        clk.advance(5)
+        ts2 = str(format_utc_us(clk.now_utc()))
+        with db_a.transaction() as conn:
+            seq3 = db_a.next_sync_seq()
+            conn.execute(
+                """
+                INSERT INTO mood_entries(
+                    id, score, note, created_at, updated_at, updated_by, sync_seq
+                ) VALUES ('mood-3', 5, 'great', ?, ?, ?, ?)
+                """,
+                (ts2, ts2, str(db_a.instance_id), seq3),
+            )
+        s2 = eng_b.sync_with(InMemorySyncTransport(eng_a))
+        assert s2.changed_keys_by_table == {"mood_entries": frozenset({"mood-3"})}
+        assert hook_b.seen_mood_ids == ["mood-3"]
+
+        # Unregistered table in incoming batch is rejected fail-closed!
+        unknown_row = SyncRow(
+            table="unknown_table",
+            pk="u1",
+            payload={"x": 1},
+            created_at=UtcTimestamp(ts2),
+            updated_at=UtcTimestamp(ts2),
+            updated_by=db_a.instance_id,
+            sync_seq=1,
+        )
+        with pytest.raises(ValidationError, match="Unregistered sync table"):
+            store_b.apply_batch(
+                SyncChangesBatch(
+                    from_instance_id=db_a.instance_id,
+                    max_seq=1,
+                    tables={"unknown_table": (unknown_row,)},
+                )
+            )
+
+
+def test_resumable_chunked_blob_download_upload_corruption_and_decoupled_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify multi-chunk resumable download/upload, zero monolithic get(), corruption cleanup,
+    empty 0-byte blobs, and decoupled metadata-then-blob sync."""
+    clk = _MutableClock()
+    with (
+        _build_node(
+            tmp_path / "win",
+            "win",
+            clk,
+            enable_mirror=False,
+            blob_chunk_bytes=8,
+        ) as win,
+        _build_node(
+            tmp_path / "ios",
+            "ios",
+            clk,
+            enable_mirror=False,
+            blob_chunk_bytes=8,
+        ) as ios,
+    ):
+        # 1. Prove chunked transfer NEVER calls monolithic LocalBlobStore.get() on either node!
+        orig_win_get = win.blob_store.get
+        orig_ios_get = ios.blob_store.get
+
+        def _forbid_monolithic_get(*_args: object, **_kwargs: object) -> bytes | None:
+            raise AssertionError("Chunked blob sync must NEVER call monolithic get()")
+
+        # 2. Download resume: 35-byte video payload (5 chunks: offsets 0, 8, 16, 24, 32)
+        dl_payload = b"0123456789abcdefghijklmnopqrstuvwxyz"[:35]
+        dl_att = win.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            data=dl_payload,
+            media_kind="video",
+            ext="mp4",
+            mime_type="video/mp4",
+        )
+        # First sync metadata ONLY (decoupled mode: sync_blobs=False)
+        meta_sum = ios.sync_engine.sync_with(
+            InMemorySyncTransport(win.sync_engine),
+            sync_blobs=False,
+        )
+        assert meta_sum.pulled_rows == 1
+        assert meta_sum.blobs_downloaded == 0
+        assert not ios.blob_store.has(dl_att.sha256)
+
+        monkeypatch.setattr(win.blob_store, "get", _forbid_monolithic_get)
+        monkeypatch.setattr(ios.blob_store, "get", _forbid_monolithic_get)
+
+        # Drop connection after 2 chunks (16 bytes staged in .partial)
+        flaky_dl = InMemorySyncTransport(win.sync_engine, fail_download_after_chunks=2)
+        with pytest.raises(_ChunkNetworkDropError):
+            ios.sync_engine.sync_blobs_with(flaky_dl)
+        assert flaky_dl.downloaded_chunks == [(dl_att.sha256, 0), (dl_att.sha256, 8)]
+        assert not ios.blob_store.has(dl_att.sha256)
+        assert ios.blob_store.partial_size(dl_att.sha256) == 16
+
+        # Resume download: MUST only request offsets 16, 24, 32 (never re-download 0 or 8!)
+        resume_dl = InMemorySyncTransport(win.sync_engine)
+        dl_res = ios.sync_engine.sync_blobs_with(resume_dl)
+        assert dl_res.blobs_downloaded == 1
+        assert dl_res.bytes_downloaded == 19
+        assert resume_dl.downloaded_chunks == [
+            (dl_att.sha256, 16),
+            (dl_att.sha256, 24),
+            (dl_att.sha256, 32),
+        ]
+        assert ios.blob_store.has(dl_att.sha256)
+        assert ios.blob_store.partial_size(dl_att.sha256) == 0
+
+        # 3. Upload resume: 35-byte payload from iOS -> Windows, drop after 2 chunks
+        up_payload = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ012345678"
+        up_att = ios.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            data=up_payload,
+            media_kind="video",
+            ext="mp4",
+            mime_type="video/mp4",
+        )
+        ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine), sync_blobs=False)
+
+        flaky_up = InMemorySyncTransport(win.sync_engine, fail_upload_after_chunks=2)
+        with pytest.raises(_ChunkNetworkDropError):
+            ios.sync_engine.sync_blobs_with(flaky_up)
+        assert flaky_up.uploaded_chunks == [(up_att.sha256, 0), (up_att.sha256, 8)]
+        assert win.blob_store.partial_size(up_att.sha256) == 16
+        assert win.sync_engine.blob_upload_offset(up_att.sha256) == 16
+
+        # Resume upload: MUST only send offsets 16, 24, 32 (never re-upload 0 or 8!)
+        resume_up = InMemorySyncTransport(win.sync_engine)
+        up_res = ios.sync_engine.sync_blobs_with(resume_up)
+        assert up_res.blobs_uploaded == 1
+        assert up_res.bytes_uploaded == 19
+        assert resume_up.uploaded_chunks == [
+            (up_att.sha256, 16),
+            (up_att.sha256, 24),
+            (up_att.sha256, 32),
+        ]
+        assert resume_up.finalized_uploads == [up_att.sha256]
+        assert win.blob_store.has(up_att.sha256)
+        assert win.blob_store.partial_size(up_att.sha256) == 0
+
+        # 4. Corrupted chunk during upload aborts & cleans host .part so next retry succeeds cleanly
+        bad_up_payload = b"corrupt-upload-recovery-test-bytes!"
+        bad_up_att = ios.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            data=bad_up_payload,
+            media_kind="file",
+            ext="bin",
+            mime_type="application/octet-stream",
+        )
+        ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine), sync_blobs=False)
+        with pytest.raises(DataIntegrityError, match="SHA-256"):
+            ios.sync_engine.sync_blobs_with(
+                InMemorySyncTransport(win.sync_engine, corrupt_upload_for={bad_up_att.sha256})
+            )
+        assert not win.blob_store.has(bad_up_att.sha256)
+        assert win.blob_store.partial_size(bad_up_att.sha256) == 0
+        assert (
+            ios.sync_engine.sync_blobs_with(InMemorySyncTransport(win.sync_engine)).blobs_uploaded
+            == 1
+        )
+
+        # 5. 0-byte empty blob transfers cleanly in both directions
+        empty_dl = win.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            data=b"",
+            media_kind="file",
+            ext="txt",
+            mime_type="text/plain",
+        )
+        empty_sum = ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
+        assert empty_sum.blobs_downloaded == 1
+        assert ios.blob_store.stat_size(empty_dl.sha256) == 0
+
+        # Restore get() and verify exact byte fidelity on both sides
+        monkeypatch.setattr(win.blob_store, "get", orig_win_get)
+        monkeypatch.setattr(ios.blob_store, "get", orig_ios_get)
+        assert ios.blob_store.get(dl_att.sha256, verify=True) == dl_payload
+        assert win.blob_store.get(up_att.sha256, verify=True) == up_payload
+        assert win.blob_store.get(bad_up_att.sha256, verify=True) == bad_up_payload
+        assert ios.blob_store.get(empty_dl.sha256, verify=True) == b""
+
+        # 6. Host chunk security: oversized chunk & non-sequential offset rejected
+        tiny_eng = SyncEngine(
+            store=win.sync_store,
+            uow=win.db,
+            blobs=win.blob_store,
+            blob_chunk_bytes=4,
+            max_chunk_bytes=4,
+        )
+        with pytest.raises(ValidationError, match="Chunk length"):
+            tiny_eng.read_blob_chunk(dl_att.sha256, offset=0, length=5)
+        with pytest.raises(ValidationError, match="exceeds blob size"):
+            tiny_eng.read_blob_chunk(dl_att.sha256, offset=999, length=4)
+        with pytest.raises(ValidationError, match="Chunk size"):
+            tiny_eng.store_blob_chunk(dl_att.sha256, offset=0, data=b"12345")
+        with pytest.raises(ValidationError, match="Expected chunk offset"):
+            win.sync_engine.store_blob_chunk(dl_att.sha256, offset=4, data=b"abcd")
+
+
 def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
     tmp_path: Path,
 ) -> None:
@@ -508,13 +964,26 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
             clk,
             enable_mirror=True,
             max_blob_bytes=1024,
+            blob_chunk_bytes=16,
         ) as win,
-        _build_node(tmp_path / "ios", "ios", clk, enable_mirror=False, max_blob_bytes=1024) as ios,
         _build_node(
-            tmp_path / "ipad", "ipad", clk, enable_mirror=False, max_blob_bytes=1024
+            tmp_path / "ios",
+            "ios",
+            clk,
+            enable_mirror=False,
+            max_blob_bytes=1024,
+            blob_chunk_bytes=16,
+        ) as ios,
+        _build_node(
+            tmp_path / "ipad",
+            "ipad",
+            clk,
+            enable_mirror=False,
+            max_blob_bytes=1024,
+            blob_chunk_bytes=16,
         ) as ipad,
     ):
-        # 1. Input & protocol safety guards (self-sync, padded peer ID, int64 overflow, max_rounds)
+        # 1. Input & protocol safety guards
         with pytest.raises(ValidationError, match="itself"):
             win.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         with pytest.raises(ValidationError, match="itself"):
@@ -545,19 +1014,22 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         with pytest.raises(ValidationError, match="Invalid SHA-256"):
             win.sync_engine.missing_blobs([Sha256Hex("bad")])
         with pytest.raises(ValidationError, match="Invalid SHA-256"):
-            win.sync_engine.read_blob(Sha256Hex("bad"))
+            win.sync_engine.read_blob_chunk(Sha256Hex("bad"), offset=0, length=8)
         with pytest.raises(ValidationError, match="Invalid SHA-256"):
-            win.sync_engine.store_blob(Sha256Hex("bad"), b"x")
+            win.sync_engine.store_blob_chunk(Sha256Hex("bad"), offset=0, data=b"x")
+        with pytest.raises(ValidationError, match="Invalid SHA-256"):
+            win.sync_engine.blob_upload_offset(Sha256Hex("bad"))
+        with pytest.raises(ValidationError, match="Invalid SHA-256"):
+            win.sync_engine.finalize_blob_upload(Sha256Hex("bad"))
 
-        # SyncEngine without blob store returns safe empty/None and rejects store_blob
         no_blob_engine = SyncEngine(store=ios.sync_store, uow=ios.db, blobs=None)
         dummy_sha = sha256_bytes(b"dummy")
         assert no_blob_engine.missing_blobs([dummy_sha]) == []
-        assert no_blob_engine.read_blob(dummy_sha) is None
+        assert no_blob_engine.read_blob_chunk(dummy_sha, offset=0, length=8) is None
         with pytest.raises(ValidationError, match="not configured"):
-            no_blob_engine.store_blob(dummy_sha, b"dummy")
+            no_blob_engine.store_blob_chunk(dummy_sha, offset=0, data=b"dummy")
 
-        # P2-9: Single-flight concurrency lock rejects simultaneous sync_with calls
+        # Single-flight concurrency lock rejects simultaneous sync_with calls
         entered_hello = threading.Event()
         release_hello = threading.Event()
 
@@ -565,10 +1037,7 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
             entered_hello.set()
             assert release_hello.wait(timeout=5.0)
 
-        tx_slow = InMemorySyncTransport(
-            win.sync_engine,
-            before_hello_hook=_pause_before_hello,
-        )
+        tx_slow = InMemorySyncTransport(win.sync_engine, before_hello_hook=_pause_before_hello)
         t_err: list[BaseException] = []
 
         def _slow_sync() -> None:
@@ -586,13 +1055,13 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         th.join(timeout=5.0)
         assert not t_err
 
-        # 2. P1-4: Host backup rollback (seq regression with SAME instance_id) rejected!
+        # 2. Host backup rollback (seq regression with SAME instance_id) rejected + zero empty push
         win.diary_service.save_diary("2026-12-07", "win baseline")
         pull_only_tx = InMemorySyncTransport(win.sync_engine)
         pull_sum = ios.sync_engine.sync_with(pull_only_tx)
         assert pull_sum.pulled_rows == 1
         assert pull_sum.converged
-        # P3-3: Pull-only sync sends ZERO empty push_changes RPCs!
+        assert pull_sum.changed_keys_by_table == {"diary": frozenset({"2026-12-07"})}
         assert pull_only_tx.push_calls == 0
 
         with pytest.raises(ConflictError, match="regressed"):
@@ -635,7 +1104,7 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         assert ios_d is not None
         assert ios_d.content_md == "v3 edited on win"
 
-        # 5. P2-12: Stale external .md edit on Windows IS visible to iOS pull-only sync!
+        # 5. Stale external .md edit on Windows IS visible to iOS pull-only sync
         clk.advance(10)
         p_ext = win.diary_files.path_for_date(LocalDate("2026-12-12"))
         p_ext.parent.mkdir(parents=True, exist_ok=True)
@@ -647,7 +1116,7 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         assert ios_ext is not None
         assert ios_ext.content_md == "edited in obsidian"
 
-        # 6. P1-2 (host mid-push mirror conflict): external .md edit happens BETWEEN pull & push!
+        # 6. Host mid-push mirror conflict surfaces via hook return + repull in same session
         clk.advance(10)
         ios.diary_service.save_diary("2026-12-12", "ios older edit")
         p_12 = win.diary_files.path_for_date(LocalDate("2026-12-12"))
@@ -666,7 +1135,7 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         assert _snapshot_node_logical_state(ios) == _snapshot_node_logical_state(win)
         assert len(ios.diary_service.list_conflicts(diary_date="2026-12-12")) == 1
 
-        # 7. P1-2 (Windows as initiator): pulled edit conflicts with external .md -> pushed same session!
+        # 7. Windows as initiator: pulled edit conflicts with external .md -> pushed same session
         clk.advance(10)
         ios.diary_service.save_diary("2026-12-12", "ios newer while win offline")
         clk.advance(20)
@@ -676,7 +1145,7 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         assert win_init_sum.converged
         assert _snapshot_node_logical_state(win) == _snapshot_node_logical_state(ios)
 
-        # 8. P3-4: max_rounds=1 exhaustion reports converged=False cleanly
+        # 8. max_rounds=1 exhaustion reports converged=False cleanly
         clk.advance(10)
         ios.diary_service.save_diary("2026-12-13", "ios race 1")
 
@@ -689,19 +1158,18 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
             max_rounds=1,
         )
         assert not unconv.converged
-        # Follow-up sync finishes convergence cleanly
         conv = ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert conv.converged
         assert _snapshot_node_logical_state(ios) == _snapshot_node_logical_state(win)
 
-        # 9. 2-node echo suppression + 3-node relay forwarding (win -> ios -> ipad)
+        # 9. 2-node echo suppression + 3-node relay forwarding
         quiet = ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert quiet.pulled_rows == 0
         assert quiet.pushed_rows == 0
         assert ipad.sync_engine.sync_with(InMemorySyncTransport(ios.sync_engine)).pulled_rows >= 1
         assert _snapshot_node_logical_state(ipad) == _snapshot_node_logical_state(win)
 
-        # 10. P1-3 & P2-13: Blob security (unrequested/soft-deleted exfiltration, dedup, size, upload)
+        # 10. Blob security (soft-deleted block, unreferenced block, dedup, tamper cleanup, forged size)
         secret_att = ios.media_service.attach_bytes(
             owner_type="diary",
             owner_id="2026-12-08",
@@ -713,11 +1181,9 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         clk.advance(2)
         ios.media_service.delete_attachment(secret_att.id)
         assert ios.blob_store.has(secret_att.sha256)
-        assert (
-            ios.sync_engine.read_blob(secret_att.sha256) is None
-        )  # Host refuses soft-deleted blob!
+        assert ios.sync_engine.read_blob_chunk(secret_att.sha256, offset=0, length=16) is None
 
-        live_bytes = b"live-client-upload"
+        live_bytes = b"live-client-upload-multi-chunk!"
         live_att = ios.media_service.attach_bytes(
             owner_type="diary",
             owner_id="2026-12-08",
@@ -726,30 +1192,31 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
             ext="png",
             mime_type="image/png",
         )
-        # Host rejects unreferenced store_blob before metadata arrives
         with pytest.raises(ValidationError, match="unreferenced"):
-            win.sync_engine.store_blob(live_att.sha256, live_bytes)
+            win.sync_engine.store_blob_chunk(live_att.sha256, offset=0, data=live_bytes[:8])
+        with pytest.raises(ValidationError, match="unreferenced"):
+            win.sync_engine.blob_upload_offset(live_att.sha256)
+        with pytest.raises(ValidationError, match="unreferenced"):
+            win.sync_engine.finalize_blob_upload(live_att.sha256)
 
-        # Malicious peer asking for soft-deleted blob via missing_blobs() is blocked!
         evil_tx = InMemorySyncTransport(win.sync_engine, missing_blobs_override=[secret_att.sha256])
         with pytest.raises(ValidationError, match="unoffered"):
             ios.sync_engine.sync_with(evil_tx)
-        assert evil_tx.uploaded_blobs == []
+        assert evil_tx.uploaded_chunks == []
 
-        # Peer returning duplicate hashes in missing_blobs() uploads ONCE (no DoS amplification)
         dup_tx = InMemorySyncTransport(
             win.sync_engine, missing_blobs_override=[live_att.sha256, live_att.sha256]
         )
         up_sum = ios.sync_engine.sync_with(dup_tx)
         assert up_sum.blobs_uploaded == 1
-        assert dup_tx.uploaded_blobs == [live_att.sha256]
+        assert dup_tx.finalized_uploads == [live_att.sha256]
         assert win.blob_store.get(live_att.sha256, verify=True) == live_bytes
 
-        # Tampered download (same length, flipped byte) aborts immediately with DataIntegrityError
+        # Tampered chunked download aborts, deletes .part, and recovers on honest retry
         win_att = win.media_service.attach_bytes(
             owner_type="diary",
             owner_id="2026-12-08",
-            data=b"win-photo-bytes",
+            data=b"win-photo-bytes-long-enough-for-two-chunks",
             media_kind="image",
             ext="png",
             mime_type="image/png",
@@ -759,11 +1226,12 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
                 InMemorySyncTransport(win.sync_engine, corrupt_download_for={win_att.sha256})
             )
         assert not ios.blob_store.has(win_att.sha256)
+        assert ios.blob_store.partial_size(win_att.sha256) == 0
         assert (
             ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine)).blobs_downloaded == 1
         )
 
-        # Forged size_bytes mismatch on store_blob raises DataIntegrityError
+        # Forged size_bytes mismatch on finalize_blob_upload raises DataIntegrityError
         forged_data = b"size-test"
         forged_sha = sha256_bytes(forged_data)
         with win.db.transaction() as conn:
@@ -779,12 +1247,13 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
                 """,
                 (str(forged_sha), ts, ts, str(win.instance_id), seq),
             )
-        with pytest.raises(DataIntegrityError, match="size_bytes"):
-            win.sync_engine.store_blob(forged_sha, forged_data)
-        # Clean up forged row before reinstall snapshot comparison
+        win.sync_engine.store_blob_chunk(forged_sha, offset=0, data=forged_data)
+        with pytest.raises(DataIntegrityError, match="size"):
+            win.sync_engine.finalize_blob_upload(forged_sha)
+        assert win.blob_store.partial_size(forged_sha) == 0
         win.media_service.delete_attachment("forged-sz")
 
-        # 11. P2-11: Post-sync mirror error persists across subsequent healthy syncs until repaired!
+        # 11. Post-sync mirror error persists across healthy syncs until repaired
         bad_date = LocalDate("2026-12-20")
         good_date = LocalDate("2026-12-21")
         bad_path = win.diary_files.path_for_date(bad_date)
@@ -796,14 +1265,12 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert bad_date in win.last_mirror_hook_errors
 
-        # Second sync on a DIFFERENT healthy date MUST NOT erase bad_date's unresolved error!
         clk.advance(10)
         ios.diary_service.save_diary(str(good_date), "synced to healthy date")
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert bad_date in win.last_mirror_hook_errors
         assert win.diary_files.read(good_date).content_md == "synced to healthy date"
 
-        # Repairing bad_date clears its error automatically on next sync
         bad_path.write_text("repaired utf8", encoding="utf-8")
         _set_mtime(bad_path, clk.now_utc())
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
@@ -811,29 +1278,22 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
 
         old_ios_id = ios.instance_id
 
-    # 12. Quint Catch #2: Single-device reinstall (new instance_id epoch) re-syncs cleanly
+    # 12. Single-device reinstall (new instance_id epoch) re-syncs cleanly
     with (
-        _build_node(tmp_path / "ios_reinstalled", "ios", clk, enable_mirror=False) as ios_new,
-        _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as win_reopened,
+        _build_node(
+            tmp_path / "ios_reinstalled", "ios", clk, enable_mirror=False, blob_chunk_bytes=16
+        ) as ios_new,
+        _build_node(tmp_path / "win", "win", clk, enable_mirror=True, blob_chunk_bytes=16) as win2,
     ):
         assert ios_new.instance_id != old_ios_id
-        resync = ios_new.sync_engine.sync_with(InMemorySyncTransport(win_reopened.sync_engine))
+        resync = ios_new.sync_engine.sync_with(InMemorySyncTransport(win2.sync_engine))
         assert resync.pulled_rows >= 4
         assert resync.blobs_downloaded == 2
-        assert _snapshot_node_logical_state(ios_new) == _snapshot_node_logical_state(win_reopened)
+        assert _snapshot_node_logical_state(ios_new) == _snapshot_node_logical_state(win2)
 
 
 class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
-    """3-node real SQLite WAL + Windows .md disk + SHA-256 BlobStore stateful verification.
-
-    Enforces Quint's core safety invariants directly against production code:
-      - inv_no_lost_diary_edits (via ghost sets all_written / superseded / wiped_unbacked)
-      - inv_no_lww_zombie (monotonic deleted media timestamps never regress)
-      - inv_deleted_dot_canonical (canonical tombstone dot & empty hash)
-      - inv_seq_and_cursor_safety (no cursor exceeds peer's current_sync_seq)
-      - strong eventual convergence + 0-row echo + 0 ping-pong + verified blobs
-        with INDEPENDENT skewable/rewindable clocks per node and mandatory teardown convergence.
-    """
+    """3-node real SQLite WAL + Windows .md disk + multi-chunk BlobStore stateful verification."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -856,7 +1316,6 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         self._media_ids = ["med-slot-1", "med-slot-2"]
         self._did_reset = False
 
-        # Ghost sets mirroring sync_protocol.qnt
         self._all_written: set[str] = set()
         self._superseded: set[str] = set()
         self._wiped_unbacked: set[str] = set()
@@ -875,7 +1334,8 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
             name,
             self._clocks[name],
             enable_mirror=enable_mirror,
-            reconcile_before_sync=False,  # Exercise un-reconciled external .md race paths too!
+            reconcile_before_sync=False,
+            blob_chunk_bytes=7,  # Force multi-chunk transfer on every media blob
         )
 
     def _content_present_on_node(self, name: str, text: str) -> bool:
@@ -973,7 +1433,7 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         if existing is None:
             if SqliteMediaRepository(app.db).get(mid) is not None:
                 return
-            data = f"blob-payload-{payload_idx}".encode()
+            data = f"blob-payload-chunked-{payload_idx}".encode()
             app.media_service.attach_bytes(
                 owner_type="diary",
                 owner_id=str(self._date),
@@ -1021,8 +1481,15 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         ),
         drop_ack=st.booleans(),
         mid_race=st.booleans(),
+        drop_blob_chunk=st.booleans(),
     )
-    def sync_pair(self, pair: tuple[str, str], drop_ack: bool, mid_race: bool) -> None:
+    def sync_pair(
+        self,
+        pair: tuple[str, str],
+        drop_ack: bool,
+        mid_race: bool,
+        drop_blob_chunk: bool,
+    ) -> None:
         src, dst = pair
 
         def _inject_host_edit() -> None:
@@ -1038,8 +1505,9 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
             self._nodes[dst].sync_engine,
             drop_next_push_ack=drop_ack,
             after_pull_hook=_inject_host_edit if mid_race else None,
+            fail_download_after_chunks=1 if drop_blob_chunk else None,
         )
-        with contextlib.suppress(_DroppedAckError):
+        with contextlib.suppress(_DroppedAckError, _ChunkNetworkDropError):
             self._nodes[src].sync_engine.sync_with(tx)
 
     @rule()
@@ -1064,7 +1532,6 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         win = self._nodes["win"]
         assert win.diary_mirror is not None
         assert win.diary_files is not None
-        # Use force=True on convergence sweep so even same-ns same-byte-size external edits converge
         win.diary_mirror.reconcile_date(str(self._date), force=True)
 
         for src, dst in [
@@ -1083,7 +1550,6 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         snap_ipad = _snapshot_node_logical_state(self._nodes["ipad"])
         assert snap_win == snap_ios == snap_ipad
 
-        # Zero-row echo after full convergence
         for src, dst in [("ios", "win"), ("ipad", "win")]:
             q = self._nodes[src].sync_engine.sync_with(
                 InMemorySyncTransport(self._nodes[dst].sync_engine)
@@ -1091,14 +1557,13 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
             assert q.pulled_rows == 0
             assert q.pushed_rows == 0
 
-        # Every active blob exists & passes SHA-256 on all 3 nodes
         active_hashes = win.sync_store.active_blob_hashes()
         for name, app in self._nodes.items():
             assert app.sync_store.active_blob_hashes() == active_hashes
             for sha in active_hashes:
                 assert app.blob_store.get(sha, verify=True) is not None, f"{name} missing {sha}"
+                assert app.blob_store.partial_size(sha) == 0
 
-        # Windows .md mirror strictly matches converged DB with zero ping-pong (fast & full scan)
         win_entry = win.diary_service.get_diary(str(self._date))
         disk = win.diary_files.read(self._date)
         if win_entry is None:
@@ -1111,10 +1576,9 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         assert win.diary_mirror.reconcile_date(str(self._date), force=True) == "noop"
         assert win.db.current_sync_seq() == seq_before
 
-        # inv_no_lww_zombie (global): once converged, no active media has updated_at <= del_ts
         win_batch = win.sync_store.get_changes_since(0, InstanceId("observer#conv"))
-        for m in win_batch.media:
-            global_del_ts = self._deleted_media_ts.get(m.id)
+        for m in win_batch.rows_for("media_attachments"):
+            global_del_ts = self._deleted_media_ts.get(m.pk)
             if global_del_ts is not None and not m.is_deleted:
                 assert str(m.updated_at) > global_del_ts
 
@@ -1124,54 +1588,57 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
 
     @invariant()
     def quint_safety_invariants_hold_on_every_step(self) -> None:
-        # 1. inv_no_lost_diary_edits: every non-superseded, non-wiped edit survives somewhere!
         for text in self._all_written - self._superseded - self._wiped_unbacked:
             assert self._content_exists_anywhere(text), f"Lost live diary edit: {text!r}"
 
-        # 2. inv_deleted_dot_canonical + inv_seq_and_cursor_safety + inv_no_lww_zombie
         id_to_seq = {app.instance_id: app.db.current_sync_seq() for app in self._nodes.values()}
         for name, app in self._nodes.items():
             batch = app.sync_store.get_changes_since(0, InstanceId("observer#inv"))
-            for d in batch.diaries:
+            for d in batch.rows_for("diary"):
                 if d.is_deleted:
-                    assert d.dot_actor == ""
-                    assert d.dot_seq == 0
-                    assert d.content_hash == ""
+                    assert d.payload["dot_actor"] == ""
+                    assert d.payload["dot_seq"] == 0
+                    assert d.payload["content_hash"] == ""
                 else:
-                    assert d.dot_actor != ""
-                    assert d.dot_seq >= 1
-                    assert "\r" not in d.content_md
-            # inv_no_false_conflict (at conflict-creation time): a brand-new conflict copy
-            # must NOT be strictly causally dominated by the node's own winning content VV!
+                    assert d.payload["dot_actor"] != ""
+                    dot_seq = d.payload["dot_seq"]
+                    assert isinstance(dot_seq, int)
+                    assert dot_seq >= 1
+                    content_md = d.payload["content_md"]
+                    assert isinstance(content_md, str)
+                    assert "\r" not in content_md
+
             cur_entry = app.diary_service.get_diary(str(self._date))
-            for c in batch.conflicts:
-                if c.id not in self._seen_conflict_ids:
-                    self._seen_conflict_ids.add(c.id)
+            for c in batch.rows_for("diary_conflict_copies"):
+                if c.pk not in self._seen_conflict_ids:
+                    self._seen_conflict_ids.add(c.pk)
+                    c_text = c.payload["content_md"]
                     if (
                         cur_entry is not None
-                        and c.content_md in self._edit_vv
+                        and isinstance(c_text, str)
+                        and c_text in self._edit_vv
                         and cur_entry.content_md in self._edit_vv
                     ):
                         assert not vv_strict_lt(
-                            self._edit_vv[c.content_md],
+                            self._edit_vv[c_text],
                             self._edit_vv[cur_entry.content_md],
                         )
                         assert not vv_strict_lt(
                             self._edit_vv[cur_entry.content_md],
-                            self._edit_vv[c.content_md],
+                            self._edit_vv[c_text],
                         )
+
             seen_del = self._node_deleted_media_ts[name]
-            for m in batch.media:
+            for m in batch.rows_for("media_attachments"):
                 if m.is_deleted:
-                    prev_node_del = seen_del.get(m.id)
+                    prev_node_del = seen_del.get(m.pk)
                     if prev_node_del is None or str(m.updated_at) > prev_node_del:
-                        seen_del[m.id] = str(m.updated_at)
+                        seen_del[m.pk] = str(m.updated_at)
                 else:
-                    # Per-node inv_no_lww_zombie: once this node observes deletion at del_ts,
-                    # an active row at <= del_ts must NEVER resurrect it!
-                    node_del_ts = seen_del.get(m.id)
+                    node_del_ts = seen_del.get(m.pk)
                     if node_del_ts is not None:
                         assert str(m.updated_at) > node_del_ts
+
             for peer_id, peer_seq in id_to_seq.items():
                 if peer_id == app.instance_id:
                     continue
@@ -1182,7 +1649,6 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
     @override
     def teardown(self) -> None:
         try:
-            # Always verify final convergence on every trace that didn't already fail a rule
             if sys.exc_info()[0] is None:
                 self._assert_full_convergence()
         finally:

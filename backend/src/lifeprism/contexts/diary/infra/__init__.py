@@ -4,8 +4,14 @@ from lifeprism.contexts.diary.infra.sqlite_diary_repo import (
     SqliteDiaryMirrorStateRepository,
     SqliteDiaryRepository,
 )
+from lifeprism.contexts.diary.infra.sync_adapter import (
+    DiaryConflictSyncAdapter,
+    DiarySyncAdapter,
+)
 
 __all__ = [
+    "DiaryConflictSyncAdapter",
+    "DiarySyncAdapter",
     "LocalDiaryFileStore",
     "SqliteDiaryConflictRepository",
     "SqliteDiaryMirrorStateRepository",

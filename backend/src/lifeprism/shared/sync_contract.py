@@ -1,0 +1,221 @@
+from __future__ import annotations
+
+import json
+import math
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Protocol
+
+from lifeprism.shared.ids import InstanceId, Sha256Hex, UtcTimestamp, sha256_text
+from lifeprism.shared.time import parse_utc_us
+from lifeprism.shared.validation import (
+    SQLITE_INT64_MAX,
+    require_identifier,
+    require_sqlite_non_neg_int,
+    require_valid_utf8,
+)
+
+SyncScalar = str | int | float | bool | None
+LwwExtraRankKey = tuple[bool | int | str, ...]
+LwwExtraRankFn = Callable[["SyncRow"], LwwExtraRankKey]
+
+_SQLITE_INT64_MIN = -SQLITE_INT64_MAX - 1
+_RESERVED_SYNC_COLUMNS = frozenset(
+    {
+        "created_at",
+        "updated_at",
+        "updated_by",
+        "deleted_at",
+        "received_from_peer",
+        "sync_seq",
+    }
+)
+
+
+def _validate_sync_scalar(key: str, value: object) -> SyncScalar:
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value < _SQLITE_INT64_MIN or value > SQLITE_INT64_MAX:
+            raise ValueError(
+                f"SyncRow payload[{key!r}] int exceeds signed 64-bit SQLite range: {value}"
+            )
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"SyncRow payload[{key!r}] float must be finite, got {value!r}")
+        return value
+    if isinstance(value, str):
+        require_valid_utf8(value, f"SyncRow payload[{key!r}]")
+        return value
+    raise ValueError(
+        f"SyncRow payload[{key!r}] must be str|int|float|bool|None, got {type(value).__name__}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRow:
+    """Table-agnostic immutable wire/storage snapshot for any syncable LifePrism row.
+
+    Every syncable table carries one TEXT primary key (`pk`), flat SQLite-compatible `payload`
+    columns, and the 6 mandatory LifePrism sync columns (`created_at`, `updated_at`,
+    `updated_by`, `deleted_at`, `received_from_peer`, `sync_seq`).
+    """
+
+    table: str
+    pk: str
+    payload: Mapping[str, SyncScalar]
+    created_at: UtcTimestamp
+    updated_at: UtcTimestamp
+    updated_by: InstanceId
+    deleted_at: UtcTimestamp | None = None
+    received_from_peer: InstanceId | None = None
+    sync_seq: int = 0
+
+    def __post_init__(self) -> None:
+        require_identifier(self.table, "SyncRow table")
+        require_identifier(self.pk, "SyncRow pk")
+        parse_utc_us(self.created_at)
+        parse_utc_us(self.updated_at)
+        require_identifier(str(self.updated_by), "SyncRow updated_by")
+        if self.deleted_at is not None:
+            parse_utc_us(self.deleted_at)
+        if self.received_from_peer is not None:
+            require_identifier(str(self.received_from_peer), "SyncRow received_from_peer")
+        require_sqlite_non_neg_int(self.sync_seq, "SyncRow sync_seq")
+
+        cleaned_payload: dict[str, SyncScalar] = {}
+        for raw_key in sorted(self.payload.keys()):
+            key = require_identifier(raw_key, "SyncRow payload key")
+            if key in _RESERVED_SYNC_COLUMNS:
+                raise ValueError(f"SyncRow payload must not duplicate reserved sync column {key!r}")
+            cleaned_payload[key] = _validate_sync_scalar(key, self.payload[raw_key])
+        object.__setattr__(self, "payload", MappingProxyType(cleaned_payload))
+
+    @property
+    def is_deleted(self) -> bool:
+        return self.deleted_at is not None
+
+    def canonical_json(self) -> str:
+        """Return deterministic UTF-8 canonical JSON of logical row state (excluding created_at).
+
+        Unambiguously separates None (`null`), empty string (`""`), bool, int, and str.
+        """
+        return json.dumps(
+            {
+                "table": self.table,
+                "pk": self.pk,
+                "payload": dict(self.payload),
+                "updated_at": str(self.updated_at),
+                "updated_by": str(self.updated_by),
+                "deleted_at": str(self.deleted_at) if self.deleted_at is not None else None,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+        )
+
+    def canonical_hash(self) -> Sha256Hex:
+        """SHA-256 digest of canonical_json() for portable fixed-size tie-breaking."""
+        return sha256_text(self.canonical_json())
+
+
+def lww_rank(
+    row: SyncRow,
+    *,
+    extra_rank: LwwExtraRankFn | None = None,
+) -> tuple[str, bool, LwwExtraRankKey, str, str, str]:
+    """Strict total-order LWW rank: updated_at -> delete beats active -> extra -> actor -> hash.
+
+    Portable to Swift (UTF-8 byte order) and provably bijective on canonical_json() so any two
+    logically distinct rows always compare strictly unequal without hand-listing every column.
+    """
+    extra: LwwExtraRankKey = extra_rank(row) if extra_rank is not None else ()
+    canon = row.canonical_json()
+    return (
+        str(row.updated_at),
+        row.is_deleted,
+        extra,
+        str(row.updated_by),
+        str(sha256_text(canon)),
+        canon,
+    )
+
+
+def merge_lww_row(
+    local: SyncRow | None,
+    remote: SyncRow,
+    peer_instance_id: InstanceId,
+    *,
+    extra_rank: LwwExtraRankFn | None = None,
+) -> tuple[SyncRow, bool]:
+    """Symmetric product join-semilattice LWW merge for any standard syncable table.
+
+    - Preserves earliest created_at symmetrically regardless of winner.
+    - Guarantees commutativity, associativity, idempotency, and delete-beats-active on ties.
+    """
+    if local is None:
+        return replace(remote, received_from_peer=peer_instance_id), True
+    if local.table != remote.table or local.pk != remote.pk:
+        raise ValueError(
+            f"Cannot merge mismatched SyncRows: "
+            f"({local.table!r}, {local.pk!r}) vs ({remote.table!r}, {remote.pk!r})"
+        )
+
+    created = (
+        local.created_at if str(local.created_at) <= str(remote.created_at) else remote.created_at
+    )
+    if local.canonical_json() == remote.canonical_json():
+        if created != local.created_at:
+            return replace(local, created_at=created, received_from_peer=peer_instance_id), True
+        return local, False
+
+    if lww_rank(remote, extra_rank=extra_rank) <= lww_rank(local, extra_rank=extra_rank):
+        if created != local.created_at:
+            return replace(local, created_at=created, received_from_peer=None), True
+        return local, False
+
+    return replace(remote, created_at=created, received_from_peer=peer_instance_id), True
+
+
+@dataclass(frozen=True, slots=True)
+class TableApplyOutcome:
+    """Atomic per-row merge result returned by a table sync adapter to SqliteSyncStore."""
+
+    mutated: int
+    generated_local_merges: int
+    changed_keys_by_table: Mapping[str, frozenset[str]] = MappingProxyType({})
+
+    def __post_init__(self) -> None:
+        require_sqlite_non_neg_int(self.mutated, "TableApplyOutcome mutated")
+        require_sqlite_non_neg_int(
+            self.generated_local_merges,
+            "TableApplyOutcome generated_local_merges",
+        )
+        normalized: dict[str, frozenset[str]] = {}
+        for table_name in sorted(self.changed_keys_by_table.keys()):
+            require_identifier(table_name, "changed_keys_by_table table")
+            keys = frozenset(self.changed_keys_by_table[table_name])
+            if keys:
+                normalized[table_name] = keys
+        object.__setattr__(self, "changed_keys_by_table", MappingProxyType(normalized))
+
+
+class PreSyncHookPort(Protocol):
+    """Table-agnostic hook triggered before reading local sync deltas."""
+
+    def before_sync_read(self) -> None: ...
+
+
+class PostSyncHookPort(Protocol):
+    """Table-agnostic hook triggered after incoming sync batches commit.
+
+    Implementations subscribe to whichever table names they care about in `changed_keys_by_table`
+    and return True if their side effect mutated local syncable DB rows (requiring peer repull).
+    """
+
+    def on_sync_applied(
+        self,
+        changed_keys_by_table: Mapping[str, frozenset[str]],
+    ) -> bool: ...

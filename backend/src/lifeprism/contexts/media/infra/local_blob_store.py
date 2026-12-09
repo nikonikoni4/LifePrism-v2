@@ -11,6 +11,8 @@ from pathlib import Path
 from lifeprism.shared import (
     DataIntegrityError,
     Sha256Hex,
+    ValidationError,
+    require_sqlite_non_neg_int,
     sha256_bytes,
     validate_sha256,
 )
@@ -19,9 +21,14 @@ from lifeprism.shared import (
 class LocalBlobStore:
     """Immutable content-addressed SHA-256 blob store: <root>/<sha[:2]>/<sha>.bin.
 
+    Supports both whole-blob helpers (`get`/`put`, for MediaService small payloads) and
+    constant-memory streaming/resumable chunked transfer via `.partial/<sha>.part`
+    (`stat_size`, `read_chunk`, `partial_size`, `write_chunk`, `finalize_partial`,
+    `abort_partial`).
+
     Satisfies both media's BlobStorePort and sync's SyncBlobPort via structural typing.
-    Rejects symlinks (both external and internal) so put() can never overwrite an unrelated blob,
-    and streams existing files via hashlib.file_digest during dedup to avoid 2x RAM spikes.
+    Rejects symlinks (both external and internal) so writes can never escape or clobber
+    unrelated blobs, and streams digests via hashlib.file_digest to avoid full-file RAM spikes.
     """
 
     def __init__(
@@ -56,22 +63,31 @@ class LocalBlobStore:
                     raise
                 self._retry_sleep(self._retry_base_delay_s * (2**attempt))
 
+    def _verify_canonical_child(self, parent: Path, child: Path) -> Path:
+        if parent.is_symlink() or child.is_symlink():
+            raise DataIntegrityError(
+                f"Symlink is forbidden inside content-addressed blob store: {child}",
+                code="BLOB_SYMLINK_FORBIDDEN",
+            )
+        resolved = child.resolve()
+        if not resolved.is_relative_to(self._root) or resolved != child:
+            raise DataIntegrityError(
+                f"Blob path failed canonical root verification: {child} -> {resolved}",
+                code="BLOB_PATH_INVALID",
+            )
+        return child
+
     def path_for(self, sha256: Sha256Hex | str) -> Path:
         checked = validate_sha256(str(sha256))
         shard = self._root / checked[:2]
         raw = shard / f"{checked}.bin"
-        if shard.is_symlink() or raw.is_symlink():
-            raise DataIntegrityError(
-                f"Symlink is forbidden inside content-addressed blob store: {raw}",
-                code="BLOB_SYMLINK_FORBIDDEN",
-            )
-        resolved = raw.resolve()
-        if not resolved.is_relative_to(self._root) or resolved != raw:
-            raise DataIntegrityError(
-                f"Blob path failed canonical root verification: {raw} -> {resolved}",
-                code="BLOB_PATH_INVALID",
-            )
-        return raw
+        return self._verify_canonical_child(shard, raw)
+
+    def partial_path_for(self, sha256: Sha256Hex | str) -> Path:
+        checked = validate_sha256(str(sha256))
+        partial_dir = self._root / ".partial"
+        raw = partial_dir / f"{checked}.part"
+        return self._verify_canonical_child(partial_dir, raw)
 
     def _existing_matches_digest(self, path: Path, expected: Sha256Hex) -> bool:
         """Stream-hash an existing blob file without loading its entire payload into RAM."""
@@ -93,12 +109,219 @@ class LocalBlobStore:
         return digest == str(expected)
 
     def has(self, sha256: Sha256Hex) -> bool:
+        return self.stat_size(sha256) is not None
+
+    def stat_size(self, sha256: Sha256Hex) -> int | None:
         path = self.path_for(sha256)
         try:
             st = path.lstat()
         except FileNotFoundError:
-            return False
-        return stat_mod.S_ISREG(st.st_mode)
+            return None
+        if not stat_mod.S_ISREG(st.st_mode):
+            return None
+        return int(st.st_size)
+
+    def read_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> bytes | None:
+        """Read a byte slice `[offset, offset + length)` from an immutable blob in O(length) RAM."""
+        checked = validate_sha256(str(sha256))
+        try:
+            checked_offset = require_sqlite_non_neg_int(offset, "offset")
+            checked_length = require_sqlite_non_neg_int(length, "length")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+        if checked_length < 1:
+            raise ValidationError(
+                f"Chunk length must be >= 1, got {length!r}",
+                code="INVALID_CHUNK_RANGE",
+            )
+
+        path = self.path_for(checked)
+        try:
+            with path.open("rb") as fp:
+                st = os.fstat(fp.fileno())
+                if not stat_mod.S_ISREG(st.st_mode):
+                    return None
+                if checked_offset > st.st_size:
+                    raise ValidationError(
+                        f"Chunk offset {checked_offset} exceeds blob size {st.st_size}",
+                        code="BLOB_OFFSET_OUT_OF_RANGE",
+                    )
+                fp.seek(checked_offset)
+                return fp.read(checked_length)
+        except (FileNotFoundError, IsADirectoryError):
+            return None
+        except PermissionError:
+            if path.is_dir():
+                return None
+            raise
+
+    def partial_size(self, sha256: Sha256Hex) -> int:
+        """Return committed staged byte offset in `.partial/<sha>.part` (0 if absent)."""
+        part = self.partial_path_for(sha256)
+        try:
+            st = part.lstat()
+        except FileNotFoundError:
+            return 0
+        if not stat_mod.S_ISREG(st.st_mode):
+            raise DataIntegrityError(
+                f"Expected regular partial blob file: {part}",
+                code="BLOB_PARTIAL_INVALID",
+            )
+        return int(st.st_size)
+
+    def write_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        data: bytes,
+        expected_total_size: int | None = None,
+    ) -> int:
+        """Append a contiguous chunk at `offset` into `.partial/<sha>.part`, returning new size."""
+        checked = validate_sha256(str(sha256))
+        try:
+            checked_offset = require_sqlite_non_neg_int(offset, "offset")
+            checked_total = (
+                require_sqlite_non_neg_int(expected_total_size, "expected_total_size")
+                if expected_total_size is not None
+                else None
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+
+        part = self.partial_path_for(checked)
+        if checked_total is not None and checked_offset + len(data) > checked_total:
+            raise DataIntegrityError(
+                f"Chunk end {checked_offset + len(data)} exceeds expected size {checked_total} "
+                f"for {checked}",
+                code="BLOB_SIZE_MISMATCH",
+            )
+
+        current = self.partial_size(checked)
+        if checked_offset != current:
+            raise ValidationError(
+                f"Expected chunk offset {current} for {checked}, got {checked_offset}",
+                code="BLOB_OFFSET_MISMATCH",
+            )
+
+        part.parent.mkdir(parents=True, exist_ok=True)
+        part = self.partial_path_for(checked)
+        if part.is_dir():
+            raise DataIntegrityError(
+                f"Expected regular partial blob file but found directory: {part}",
+                code="BLOB_PARTIAL_INVALID",
+            )
+
+        with part.open("ab") as fp:
+            st = os.fstat(fp.fileno())
+            if not stat_mod.S_ISREG(st.st_mode):
+                raise DataIntegrityError(
+                    f"Expected regular partial blob file: {part}",
+                    code="BLOB_PARTIAL_INVALID",
+                )
+            if st.st_size != checked_offset:
+                raise ValidationError(
+                    f"Expected chunk offset {st.st_size} for {checked}, got {checked_offset}",
+                    code="BLOB_OFFSET_MISMATCH",
+                )
+            if data:
+                fp.write(data)
+                fp.flush()
+            return int(st.st_size + len(data))
+
+    def abort_partial(self, sha256: Sha256Hex) -> None:
+        """Remove any staged `.partial/<sha>.part` file safely."""
+        part = self.partial_path_for(sha256)
+        if part.is_dir():
+            raise DataIntegrityError(
+                f"Expected regular partial blob file but found directory: {part}",
+                code="BLOB_PARTIAL_INVALID",
+            )
+        part.unlink(missing_ok=True)
+
+    def finalize_partial(
+        self,
+        sha256: Sha256Hex,
+        *,
+        expected_total_size: int,
+    ) -> Sha256Hex:
+        """Stream-verify `.partial/<sha>.part` size + SHA-256, then atomically commit to `.bin`.
+
+        Cleans up corrupt/mismatched `.part` files automatically so subsequent retries start fresh.
+        """
+        checked = validate_sha256(str(sha256))
+        try:
+            checked_total = require_sqlite_non_neg_int(expected_total_size, "expected_total_size")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+
+        target = self.path_for(checked)
+        if target.is_dir():
+            raise DataIntegrityError(
+                f"Expected regular blob file but found directory: {target}",
+                code="BLOB_IS_DIRECTORY",
+            )
+
+        part = self.partial_path_for(checked)
+        if checked_total == 0 and not part.exists():
+            if sha256_bytes(b"") != checked:
+                raise DataIntegrityError(
+                    f"Blob SHA-256 mismatch for empty payload: expected {checked}",
+                    code="BLOB_HASH_MISMATCH",
+                )
+            return self.put(b"", expected_sha256=checked)
+
+        actual_size: int
+        actual_digest: str
+        try:
+            with part.open("rb") as fp:
+                st = os.fstat(fp.fileno())
+                if not stat_mod.S_ISREG(st.st_mode):
+                    raise DataIntegrityError(
+                        f"Expected regular partial blob file: {part}",
+                        code="BLOB_PARTIAL_INVALID",
+                    )
+                actual_size = int(st.st_size)
+                actual_digest = hashlib.file_digest(fp, "sha256").hexdigest()
+        except FileNotFoundError:
+            raise DataIntegrityError(
+                f"Missing partial blob file for {checked}",
+                code="BLOB_PARTIAL_MISSING",
+            ) from None
+        except PermissionError:
+            if part.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular partial blob file but found directory: {part}",
+                    code="BLOB_PARTIAL_INVALID",
+                ) from None
+            raise
+
+        if actual_size != checked_total:
+            part.unlink(missing_ok=True)
+            raise DataIntegrityError(
+                f"Partial blob {checked} size {actual_size} != expected {checked_total}",
+                code="BLOB_SIZE_MISMATCH",
+            )
+        if actual_digest != str(checked):
+            part.unlink(missing_ok=True)
+            raise DataIntegrityError(
+                f"Partial blob SHA-256 mismatch: expected {checked}, got {actual_digest}",
+                code="BLOB_HASH_MISMATCH",
+            )
+
+        if self._existing_matches_digest(target, checked):
+            part.unlink(missing_ok=True)
+            return checked
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self._run_with_permission_retry(lambda: os.replace(part, target))
+        return checked
 
     def get(self, sha256: Sha256Hex, *, verify: bool = True) -> bytes | None:
         checked = validate_sha256(str(sha256))

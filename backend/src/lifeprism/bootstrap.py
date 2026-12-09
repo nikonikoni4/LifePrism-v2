@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 import threading
 import time
 from collections.abc import Callable
@@ -8,63 +7,34 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Self
 
-from lifeprism.contexts.diary.application import DiaryMirrorService, DiaryService
+from lifeprism.contexts.diary.application import (
+    DiaryMirrorService,
+    DiaryMirrorSyncBridge,
+    DiaryService,
+)
 from lifeprism.contexts.diary.infra import (
+    DiaryConflictSyncAdapter,
+    DiarySyncAdapter,
     LocalDiaryFileStore,
     SqliteDiaryConflictRepository,
     SqliteDiaryMirrorStateRepository,
     SqliteDiaryRepository,
 )
 from lifeprism.contexts.media.application import MediaService
-from lifeprism.contexts.media.infra import LocalBlobStore, SqliteMediaRepository
+from lifeprism.contexts.media.infra import (
+    LocalBlobStore,
+    MediaSyncAdapter,
+    SqliteMediaRepository,
+)
 from lifeprism.contexts.sync.application import SyncEngine
-from lifeprism.contexts.sync.domain import DEFAULT_MAX_BLOB_BYTES
+from lifeprism.contexts.sync.domain import (
+    DEFAULT_BLOB_CHUNK_BYTES,
+    DEFAULT_MAX_BLOB_BYTES,
+)
 from lifeprism.contexts.sync.infra import SqliteSyncStore
 from lifeprism.infra.config import Settings
 from lifeprism.infra.db import Database
 from lifeprism.shared import ClockPort, InstanceId, LocalDate
-
-_LOGGER = logging.getLogger(__name__)
-
-
-class _DiaryMirrorSyncHook:
-    """Thread-safe pre/post-sync bridge to Windows .md mirroring with per-date fault retention.
-
-    Implements both PreSyncHookPort (fast-path reconcile_all before reading local sync deltas)
-    and PostSyncHookPort (reconcile changed dates right after incoming diary mutations commit).
-    Unresolved per-date errors remain visible until that specific date reconciles cleanly.
-    """
-
-    def __init__(self, mirror: DiaryMirrorService) -> None:
-        self._mirror = mirror
-        self._lock = threading.Lock()
-        self._errors: dict[LocalDate, str] = {}
-
-    def snapshot_errors(self) -> dict[LocalDate, str]:
-        with self._lock:
-            return dict(self._errors)
-
-    def before_sync_read(self) -> None:
-        report = self._mirror.reconcile_all(force=False)
-        with self._lock:
-            for ok_date in report.actions:
-                self._errors.pop(ok_date, None)
-            for err_date, msg in report.errors.items():
-                self._errors[err_date] = msg
-                _LOGGER.warning("Pre-sync mirror reconcile failed for %s: %s", err_date, msg)
-
-    def on_diary_dates_changed(self, dates: frozenset[LocalDate]) -> None:
-        for diary_date in sorted(dates):
-            try:
-                self._mirror.reconcile_date(str(diary_date))
-            except (OSError, UnicodeDecodeError, ValueError) as exc:
-                msg = f"{type(exc).__name__}: {exc}"
-                with self._lock:
-                    self._errors[diary_date] = msg
-                _LOGGER.warning("Post-sync mirror reconcile failed for %s: %s", diary_date, msg)
-            else:
-                with self._lock:
-                    self._errors.pop(diary_date, None)
 
 
 @dataclass(slots=True)
@@ -80,7 +50,7 @@ class AppContainer:
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
-    _mirror_hook: _DiaryMirrorSyncHook | None = None
+    _mirror_bridge: DiaryMirrorSyncBridge | None = None
     _close_lock: threading.Lock = field(default_factory=threading.Lock)
     _closed: bool = False
 
@@ -90,9 +60,9 @@ class AppContainer:
 
     @property
     def last_mirror_hook_errors(self) -> dict[LocalDate, str]:
-        if self._mirror_hook is None:
+        if self._mirror_bridge is None:
             return {}
-        return self._mirror_hook.snapshot_errors()
+        return self._mirror_bridge.snapshot_errors()
 
     @classmethod
     def build(
@@ -103,9 +73,10 @@ class AppContainer:
         enable_diary_mirror: bool = True,
         reconcile_before_sync: bool = True,
         max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES,
+        blob_chunk_bytes: int = DEFAULT_BLOB_CHUNK_BYTES,
         retry_sleep: Callable[[float], None] = time.sleep,
     ) -> AppContainer:
-        """Assemble all repositories, services, and ports cleanly from Settings."""
+        """Assemble all repositories, services, sync plugins, and ports cleanly from Settings."""
         settings.paths.ensure_dirs()
         db = Database(
             settings.paths.db_path,
@@ -119,7 +90,7 @@ class AppContainer:
 
             diary_files: LocalDiaryFileStore | None = None
             diary_mirror: DiaryMirrorService | None = None
-            mirror_hook: _DiaryMirrorSyncHook | None = None
+            mirror_bridge: DiaryMirrorSyncBridge | None = None
             if enable_diary_mirror:
                 mirror_state_repo = SqliteDiaryMirrorStateRepository(db)
                 diary_files = LocalDiaryFileStore(
@@ -135,7 +106,7 @@ class AppContainer:
                     clock=db.clock,
                     instance_id=db.instance_id,
                 )
-                mirror_hook = _DiaryMirrorSyncHook(diary_mirror)
+                mirror_bridge = DiaryMirrorSyncBridge(diary_mirror)
 
             diary_service = DiaryService(
                 diary_repo=diary_repo,
@@ -159,14 +130,29 @@ class AppContainer:
                 instance_id=db.instance_id,
             )
 
-            sync_store = SqliteSyncStore(db)
+            # OCP table plugin wiring: each bounded context owns its explicit-SQL sync adapter.
+            media_sync_adapter = MediaSyncAdapter()
+            sync_store = SqliteSyncStore(
+                db,
+                adapters=(
+                    DiarySyncAdapter(),
+                    DiaryConflictSyncAdapter(),
+                    media_sync_adapter,
+                ),
+                blob_providers=(media_sync_adapter,),
+            )
             sync_engine = SyncEngine(
                 store=sync_store,
                 uow=db,
                 blobs=blob_store,
-                pre_sync_hook=mirror_hook if reconcile_before_sync else None,
-                post_sync_hook=mirror_hook,
+                pre_sync_hooks=(
+                    (mirror_bridge,)
+                    if (mirror_bridge is not None and reconcile_before_sync)
+                    else ()
+                ),
+                post_sync_hooks=(mirror_bridge,) if mirror_bridge is not None else (),
                 max_blob_bytes=max_blob_bytes,
+                blob_chunk_bytes=blob_chunk_bytes,
             )
             return cls(
                 settings=settings,
@@ -178,7 +164,7 @@ class AppContainer:
                 blob_store=blob_store,
                 sync_store=sync_store,
                 sync_engine=sync_engine,
-                _mirror_hook=mirror_hook,
+                _mirror_bridge=mirror_bridge,
             )
         except BaseException:
             db.close()

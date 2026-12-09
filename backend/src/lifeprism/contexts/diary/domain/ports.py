@@ -32,6 +32,12 @@ class DiaryMirrorPort(Protocol):
     def reconcile_date(self, diary_date: str, *, force: bool = False) -> MirrorAction: ...
 
 
+class DiaryMirrorReconcilerPort(DiaryMirrorPort, Protocol):
+    """Extended mirror port for pre/post sync bridges needing both batch and per-date reconcile."""
+
+    def reconcile_all(self, *, force: bool = False) -> MirrorReconcileReport: ...
+
+
 class DiaryRepository(Protocol):
     """Outbound persistence port for diary entries (defined by domain per DIP)."""
 
