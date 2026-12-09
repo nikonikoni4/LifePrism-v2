@@ -35,6 +35,8 @@ FORBIDDEN_PURE_LAYER_PACKAGES = frozenset(
         "io",
         "tempfile",
         "time",
+        "http",
+        "urllib",
     }
 )
 _FORBIDDEN_WALL_CLOCK_ATTRS = frozenset({"fromtimestamp", "utcfromtimestamp", "utcnow"})

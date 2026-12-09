@@ -35,3 +35,10 @@ class InvalidTransitionError(DomainError):
 
     def __init__(self, message: str, *, code: str = "INVALID_TRANSITION") -> None:
         super().__init__(message, code=code)
+
+
+class DataIntegrityError(DomainError):
+    """Raised when content fails cryptographic digest or storage integrity verification."""
+
+    def __init__(self, message: str, *, code: str = "DATA_INTEGRITY_ERROR") -> None:
+        super().__init__(message, code=code)

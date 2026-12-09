@@ -458,7 +458,14 @@ def test_diary_entity_immutability_invariants_and_transitions() -> None:
     assert resolved2 == resolved1
 
 
-@given(lines=st.lists(st.text(alphabet=st.characters(blacklist_characters="\r\n"), max_size=20)))
+@given(
+    lines=st.lists(
+        st.text(
+            alphabet=st.characters(blacklist_characters="\r\n", blacklist_categories=("Cs",)),
+            max_size=20,
+        )
+    )
+)
 def test_crlf_and_lf_produce_identical_normalized_content_hash_and_word_count(
     lines: list[str],
 ) -> None:
@@ -518,6 +525,10 @@ def test_diary_service_dip_stub_idempotent_save_and_resurrection_delete() -> Non
     stub_mirror.action = "external_edit_beats_delete"
     clk.advance(10)
     assert svc.delete_diary("2026-12-08") is False
+
+    # Unpaired UTF-16 surrogate rejected cleanly as ValidationError (not raw UnicodeEncodeError)
+    with pytest.raises(ValidationError, match="valid UTF-8"):
+        svc.save_diary("2026-12-08", "bad-\ud800-char")
 
 
 def test_diary_service_pure_in_memory_crud_and_mirror_orchestration() -> None:

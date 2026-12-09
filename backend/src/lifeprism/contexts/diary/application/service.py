@@ -61,6 +61,13 @@ class DiaryService:
             raise ValidationError(str(exc), code="INVALID_DATE") from exc
 
         normalized = normalize_diary_content(content_md)
+        try:
+            normalized.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValidationError(
+                "Diary content must be valid UTF-8 (unpaired surrogates are forbidden)",
+                code="INVALID_UTF8_CONTENT",
+            ) from exc
 
         with self._uow.transaction():
             existing = self._diaries.get(valid_date)

@@ -2,6 +2,7 @@
 
 from lifeprism.shared.errors import (
     ConflictError,
+    DataIntegrityError,
     DomainError,
     InvalidTransitionError,
     NotFoundError,
@@ -44,6 +45,7 @@ from lifeprism.shared.versioning import (
 __all__ = [
     "ClockPort",
     "ConflictError",
+    "DataIntegrityError",
     "DomainError",
     "InstanceId",
     "InvalidTransitionError",
