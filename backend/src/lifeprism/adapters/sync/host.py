@@ -1,0 +1,496 @@
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from collections import deque
+from datetime import datetime, timedelta
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from lifeprism.adapters.sync.wire import (
+    BlobChunkAckResponse,
+    BlobFinalizeResponse,
+    BlobUploadOffsetResponse,
+    MissingBlobsRequest,
+    MissingBlobsResponse,
+    PairClaimRequest,
+    PairClaimResponse,
+    PushAckWire,
+    SyncChangesBatchWire,
+    SyncHelloWire,
+    ack_to_wire,
+    batch_to_wire,
+    hello_to_wire,
+    wire_to_batch,
+)
+from lifeprism.bootstrap import AppContainer
+from lifeprism.contexts.sync.domain import PairedPeer
+from lifeprism.shared import (
+    ClockPort,
+    ConflictError,
+    DataIntegrityError,
+    DomainError,
+    InstanceId,
+    InvalidTransitionError,
+    NotFoundError,
+    Sha256Hex,
+    ValidationError,
+)
+
+_LOGGER = logging.getLogger(__name__)
+_CONTENT_LEN_RE = re.compile(r"^[0-9]{1,20}$")
+
+_PAIR_CLAIM_MAX_BYTES = 4 * 1024  # 4 KiB
+_MISSING_BLOBS_MAX_BYTES = 1 * 1024 * 1024  # 1 MiB
+_CHANGES_PUSH_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB
+_DEFAULT_JSON_MAX_BYTES = 1 * 1024 * 1024  # 1 MiB
+
+
+class _SyncHttpError(Exception):
+    def __init__(
+        self,
+        status_code: int,
+        detail: str,
+        *,
+        code: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.code = code
+        self.headers = headers
+
+
+class _PairFailureRateLimiter:
+    """Sliding-window failed pairing attempt limiter to block LAN brute-force / CPU DoS."""
+
+    def __init__(
+        self,
+        *,
+        clock: ClockPort,
+        max_failures: int = 20,
+        window_seconds: int = 60,
+    ) -> None:
+        self._clock = clock
+        self._max_failures = max_failures
+        self._window = timedelta(seconds=window_seconds)
+        self._lock = threading.Lock()
+        self._failures: deque[datetime] = deque()
+
+    def _evict_locked(self, now: datetime) -> None:
+        cutoff = now - self._window
+        while self._failures and self._failures[0] <= cutoff:
+            self._failures.popleft()
+
+    def check_allowed(self) -> None:
+        now = self._clock.now_utc()
+        with self._lock:
+            self._evict_locked(now)
+            if len(self._failures) >= self._max_failures:
+                raise _SyncHttpError(
+                    429,
+                    "Too many failed pairing attempts; please wait before retrying",
+                    code="PAIRING_RATE_LIMITED",
+                )
+
+    def record_failure(self) -> None:
+        now = self._clock.now_utc()
+        with self._lock:
+            self._evict_locked(now)
+            self._failures.append(now)
+
+
+def _extract_content_length(scope: Scope) -> str | None:
+    raw_headers: list[tuple[bytes, bytes]] = scope.get("headers", [])
+    for key, val in raw_headers:
+        if key.lower() == b"content-length":
+            try:
+                return val.decode("latin-1").strip()
+            except UnicodeDecodeError:
+                return ""
+    return None
+
+
+class _SyncBodyLimitMiddleware:
+    """Pure ASGI body size ceiling enforced BEFORE FastAPI buffers untrusted LAN payloads."""
+
+    def __init__(self, app: ASGIApp, *, max_chunk_bytes: int) -> None:
+        self._app = app
+        self._max_chunk_bytes = max_chunk_bytes
+
+    def _limit_for(self, method: str, path: str) -> int | None:
+        if method not in {"POST", "PUT", "PATCH"}:
+            return None
+        if path == "/sync/v1/pair/claim":
+            return _PAIR_CLAIM_MAX_BYTES
+        if path == "/sync/v1/blobs/missing":
+            return _MISSING_BLOBS_MAX_BYTES
+        if path == "/sync/v1/changes":
+            return _CHANGES_PUSH_MAX_BYTES
+        if path.startswith("/sync/v1/blobs/") and path.endswith("/chunks") and method == "PUT":
+            return self._max_chunk_bytes
+        return _DEFAULT_JSON_MAX_BYTES
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        method = str(scope.get("method", "GET")).upper()
+        path = str(scope.get("path", ""))
+        limit = self._limit_for(method, path)
+        if limit is None:
+            await self._app(scope, receive, send)
+            return
+
+        raw_cl = _extract_content_length(scope)
+        if raw_cl is not None:
+            if _CONTENT_LEN_RE.match(raw_cl) is None:
+                resp = JSONResponse(
+                    status_code=400,
+                    content={
+                        "code": "INVALID_CONTENT_LENGTH",
+                        "detail": "Malformed Content-Length header",
+                    },
+                )
+                await resp(scope, receive, send)
+                return
+            if int(raw_cl) > limit:
+                resp = JSONResponse(
+                    status_code=413,
+                    content={
+                        "code": "PAYLOAD_TOO_LARGE",
+                        "detail": f"Request body exceeds ceiling of {limit} bytes",
+                    },
+                )
+                await resp(scope, receive, send)
+                return
+
+        seen = 0
+
+        async def _bounded_receive() -> Message:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                body: bytes = message.get("body", b"")
+                seen += len(body)
+                if seen > limit:
+                    raise ValidationError(
+                        f"Request body exceeds ceiling of {limit} bytes",
+                        code="PAYLOAD_TOO_LARGE",
+                    )
+            return message
+
+        await self._app(scope, _bounded_receive, send)
+
+
+def _sync_error_status(exc: DomainError) -> int:
+    if isinstance(exc, ValidationError):
+        if exc.code == "INVALID_PAIRING_CODE":
+            return 401
+        if exc.code in {"PAYLOAD_TOO_LARGE", "BLOB_TOO_LARGE", "BLOB_CHUNK_TOO_LARGE"}:
+            return 413
+        return 400
+    if isinstance(exc, NotFoundError):
+        return 404
+    if isinstance(exc, (ConflictError, InvalidTransitionError)):
+        return 409
+    if isinstance(exc, DataIntegrityError):
+        return 500
+    return 400
+
+
+def _get_container(request: Request) -> AppContainer:
+    container: AppContainer = request.app.state.container
+    return container
+
+
+ContainerDep = Annotated[AppContainer, Depends(_get_container)]
+
+
+def _require_paired_peer(
+    container: ContainerDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> PairedPeer:
+    auth_headers = {"WWW-Authenticate": "Bearer"}
+    if not authorization or not authorization.lower().startswith("bearer "):
+        raise _SyncHttpError(
+            401,
+            "Missing Bearer sync token",
+            code="SYNC_UNAUTHORIZED",
+            headers=auth_headers,
+        )
+    raw_token = authorization[7:].strip()
+    if not raw_token:
+        raise _SyncHttpError(
+            401,
+            "Empty Bearer sync token",
+            code="SYNC_UNAUTHORIZED",
+            headers=auth_headers,
+        )
+    peer = container.pairing_service.authenticate_token(raw_token)
+    if peer is None:
+        raise _SyncHttpError(
+            401,
+            "Invalid or revoked sync token",
+            code="SYNC_UNAUTHORIZED",
+            headers=auth_headers,
+        )
+    return peer
+
+
+AuthPeerDep = Annotated[PairedPeer, Depends(_require_paired_peer)]
+
+
+def create_sync_app(
+    container: AppContainer,
+    *,
+    max_failed_pair_attempts: int = 20,
+    pair_rate_window_seconds: int = 60,
+) -> FastAPI:
+    """Create the thin LAN Sync Host FastAPI app (peer to adapters/http, zero merge rules).
+
+    - Disables OpenAPI/Swagger endpoints (`/docs`, `/redoc`, `/openapi.json`) on LAN.
+    - Enforces strict per-route ASGI body limits and sliding-window pairing rate limiting.
+    - Enforces strong per-token `peer_instance_id` binding on all change pull/push routes.
+    - Scrubs 500 error details so host filesystem paths are never leaked to LAN clients.
+    """
+    app = FastAPI(
+        title="LifePrism LAN Sync Host",
+        version="2.0.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
+    app.state.container = container
+    pair_limiter = _PairFailureRateLimiter(
+        clock=container.db.clock,
+        max_failures=max_failed_pair_attempts,
+        window_seconds=pair_rate_window_seconds,
+    )
+    app.add_middleware(
+        _SyncBodyLimitMiddleware,
+        max_chunk_bytes=container.sync_engine.max_chunk_bytes,
+    )
+
+    @app.exception_handler(_SyncHttpError)
+    async def _handle_sync_http_error(
+        _request: Request,
+        exc: _SyncHttpError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"code": exc.code, "detail": str(exc)},
+            headers=exc.headers,
+        )
+
+    @app.exception_handler(DomainError)
+    async def _handle_domain_error(_request: Request, exc: DomainError) -> JSONResponse:
+        status = _sync_error_status(exc)
+        headers = {"WWW-Authenticate": "Bearer"} if status == 401 else None
+        if status >= 500:
+            _LOGGER.error("Sync host integrity error [%s]: %s", exc.code, exc)
+            detail = "Internal storage integrity error"
+        else:
+            detail = str(exc)
+        return JSONResponse(
+            status_code=status,
+            content={"code": exc.code, "detail": detail},
+            headers=headers,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_request_validation(
+        _request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "code": "REQUEST_VALIDATION_ERROR",
+                "detail": exc.errors(),
+            },
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _handle_http_exception(
+        _request: Request,
+        exc: StarletteHTTPException,
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "code": f"HTTP_{exc.status_code}",
+                "detail": str(exc.detail),
+            },
+            headers=dict(exc.headers) if exc.headers else None,
+        )
+
+    @app.post("/sync/v1/pair/claim", response_model=PairClaimResponse, status_code=201)
+    def claim_pairing(
+        body: PairClaimRequest,
+        app_container: ContainerDep,
+    ) -> PairClaimResponse:
+        pair_limiter.check_allowed()
+        try:
+            claimed = app_container.pairing_service.claim_challenge(
+                pair_code=body.pair_code,
+                display_name=body.display_name,
+                peer_instance_id=InstanceId(body.client_instance_id),
+            )
+        except ValidationError as exc:
+            if exc.code == "INVALID_PAIRING_CODE":
+                pair_limiter.record_failure()
+            raise
+        return PairClaimResponse.from_domain(claimed)
+
+    @app.get("/sync/v1/hello", response_model=SyncHelloWire)
+    def sync_hello(
+        _peer: AuthPeerDep,
+        app_container: ContainerDep,
+    ) -> SyncHelloWire:
+        return hello_to_wire(app_container.sync_engine.hello())
+
+    @app.get("/sync/v1/changes", response_model=SyncChangesBatchWire)
+    def pull_changes(
+        peer: AuthPeerDep,
+        app_container: ContainerDep,
+        client_instance_id: Annotated[str, Query()],
+        since_seq: Annotated[int, Query()],
+    ) -> SyncChangesBatchWire:
+        if client_instance_id != str(peer.peer_instance_id):
+            raise _SyncHttpError(
+                403,
+                "client_instance_id does not match the paired device bound to this token",
+                code="PEER_INSTANCE_MISMATCH",
+            )
+        batch = app_container.sync_engine.handle_pull(
+            InstanceId(client_instance_id),
+            since_seq,
+        )
+        return batch_to_wire(batch, has_more=False)
+
+    @app.post("/sync/v1/changes", response_model=PushAckWire)
+    def push_changes(
+        peer: AuthPeerDep,
+        body: SyncChangesBatchWire,
+        app_container: ContainerDep,
+    ) -> PushAckWire:
+        if body.from_instance_id != str(peer.peer_instance_id):
+            raise _SyncHttpError(
+                403,
+                "from_instance_id does not match the paired device bound to this token",
+                code="PEER_INSTANCE_MISMATCH",
+            )
+        batch = wire_to_batch(body)
+        ack = app_container.sync_engine.handle_push(batch)
+        return ack_to_wire(ack)
+
+    @app.post("/sync/v1/blobs/missing", response_model=MissingBlobsResponse)
+    def missing_blobs(
+        _peer: AuthPeerDep,
+        body: MissingBlobsRequest,
+        app_container: ContainerDep,
+    ) -> MissingBlobsResponse:
+        missing = app_container.sync_engine.missing_blobs([Sha256Hex(s) for s in body.sha256_list])
+        return MissingBlobsResponse(missing=[str(s) for s in missing])
+
+    @app.get("/sync/v1/blobs/{sha256}/chunks")
+    def download_blob_chunk(
+        sha256: str,
+        _peer: AuthPeerDep,
+        app_container: ContainerDep,
+        offset: Annotated[int, Query()],
+        length: Annotated[int, Query()],
+    ) -> Response:
+        chunk = app_container.sync_engine.read_blob_chunk(
+            Sha256Hex(sha256),
+            offset=offset,
+            length=length,
+        )
+        if chunk is None:
+            raise NotFoundError(f"Sync blob not found or inactive: {sha256}", code="BLOB_NOT_FOUND")
+        return Response(
+            content=chunk.data,
+            media_type="application/octet-stream",
+            headers={
+                "X-Blob-Sha256": str(chunk.sha256),
+                "X-Blob-Offset": str(chunk.offset),
+                "X-Blob-Total-Size": str(chunk.total_size),
+                "X-Blob-EOF": "true" if chunk.eof else "false",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @app.get("/sync/v1/blobs/{sha256}/upload-offset", response_model=BlobUploadOffsetResponse)
+    def blob_upload_offset(
+        sha256: str,
+        _peer: AuthPeerDep,
+        app_container: ContainerDep,
+    ) -> BlobUploadOffsetResponse:
+        offset = app_container.sync_engine.blob_upload_offset(Sha256Hex(sha256))
+        return BlobUploadOffsetResponse(sha256=sha256, offset=offset)
+
+    @app.put("/sync/v1/blobs/{sha256}/chunks", response_model=BlobChunkAckResponse)
+    async def upload_blob_chunk(
+        sha256: str,
+        request: Request,
+        _peer: AuthPeerDep,
+        app_container: ContainerDep,
+        offset: Annotated[int, Query()],
+        content_length: Annotated[str | None, Header(alias="content-length")] = None,
+    ) -> BlobChunkAckResponse:
+        parsed_cl: int | None = None
+        if content_length is not None:
+            raw_cl = content_length.strip()
+            if _CONTENT_LEN_RE.match(raw_cl) is None:
+                raise ValidationError(
+                    "Invalid Content-Length header",
+                    code="INVALID_CONTENT_LENGTH",
+                )
+            parsed_cl = int(raw_cl)
+
+        # Pre-validate sha256, active blob reference, offset, and Content-Length BEFORE reading.
+        await run_in_threadpool(
+            app_container.sync_engine.prepare_blob_chunk_upload,
+            Sha256Hex(sha256),
+            offset=offset,
+            content_length=parsed_cl,
+        )
+
+        max_chunk = app_container.sync_engine.max_chunk_bytes
+        buf = bytearray()
+        async for part in request.stream():
+            if not part:
+                continue
+            buf.extend(part)
+            if len(buf) > max_chunk:
+                raise ValidationError(
+                    f"Uploaded chunk exceeds limit {max_chunk} bytes",
+                    code="BLOB_CHUNK_TOO_LARGE",
+                )
+        next_offset = await run_in_threadpool(
+            app_container.sync_engine.store_blob_chunk,
+            Sha256Hex(sha256),
+            offset=offset,
+            data=buf,
+        )
+        return BlobChunkAckResponse(sha256=sha256, next_offset=next_offset)
+
+    @app.post("/sync/v1/blobs/{sha256}/finalize", response_model=BlobFinalizeResponse)
+    def finalize_blob_upload(
+        sha256: str,
+        _peer: AuthPeerDep,
+        app_container: ContainerDep,
+    ) -> BlobFinalizeResponse:
+        committed = app_container.sync_engine.finalize_blob_upload(Sha256Hex(sha256))
+        return BlobFinalizeResponse(sha256=str(committed), committed=True)
+
+    return app

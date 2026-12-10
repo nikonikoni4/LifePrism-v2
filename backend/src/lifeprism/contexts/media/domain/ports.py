@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Protocol
 
 from lifeprism.contexts.media.domain.entities import MediaAttachment
@@ -25,6 +25,33 @@ class MediaRepository(Protocol):
     def save(self, attachment: MediaAttachment) -> MediaAttachment: ...
 
 
+class BlobReadStream(Protocol):
+    """Single-handle read-only blob stream (eliminates per-chunk open/stat TOCTOU)."""
+
+    @property
+    def size(self) -> int: ...
+
+    def iter_range(
+        self,
+        start: int,
+        end_inclusive: int,
+        *,
+        chunk_size: int = 256 * 1024,
+    ) -> Iterator[bytes]: ...
+
+    def close(self) -> None: ...
+
+
+class BlobIngestWriter(Protocol):
+    """Incremental constant-memory blob writer with atomic content-addressed commit."""
+
+    def write(self, chunk: bytes) -> None: ...
+
+    def commit(self) -> tuple[Sha256Hex, int]: ...
+
+    def abort(self) -> None: ...
+
+
 class BlobStorePort(Protocol):
     """Outbound immutable content-addressed SHA-256 binary blob storage port."""
 
@@ -42,7 +69,16 @@ class BlobStorePort(Protocol):
         length: int,
     ) -> bytes | None: ...
 
+    def open_read_stream(self, sha256: Sha256Hex) -> BlobReadStream | None: ...
+
     def put(self, data: bytes, *, expected_sha256: Sha256Hex | None = None) -> Sha256Hex: ...
+
+    def begin_ingest(
+        self,
+        *,
+        max_bytes: int | None = None,
+        expected_sha256: Sha256Hex | None = None,
+    ) -> BlobIngestWriter: ...
 
     def put_stream(
         self,

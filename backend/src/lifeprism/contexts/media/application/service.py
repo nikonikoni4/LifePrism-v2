@@ -1,13 +1,16 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 from lifeprism.contexts.media.domain import (
+    BlobIngestWriter,
+    BlobReadStream,
     BlobStorePort,
     MediaAttachment,
     MediaKind,
     MediaRepository,
     normalize_ext,
+    normalize_mime_type,
 )
 from lifeprism.shared import (
     ClockPort,
@@ -29,6 +32,29 @@ DEFAULT_MAX_MEDIA_BLOB_BYTES = 512 * 1024 * 1024
 _PROBE_SHA256 = Sha256Hex("0" * 64)
 
 
+class MediaUploadSession:
+    """Application-level incremental streaming media upload session (metadata pre-validated)."""
+
+    def __init__(
+        self,
+        *,
+        writer: BlobIngestWriter,
+        on_commit: Callable[[Sha256Hex, int], MediaAttachment],
+    ) -> None:
+        self._writer = writer
+        self._on_commit = on_commit
+
+    def write(self, chunk: bytes) -> None:
+        self._writer.write(chunk)
+
+    def commit(self) -> MediaAttachment:
+        digest, total_size = self._writer.commit()
+        return self._on_commit(digest, total_size)
+
+    def abort(self) -> None:
+        self._writer.abort()
+
+
 class MediaService:
     """Stateless application service managing immutable content-addressed media attachments."""
 
@@ -40,12 +66,50 @@ class MediaService:
         uow: UnitOfWork,
         clock: ClockPort,
         instance_id: InstanceId,
+        max_blob_bytes: int = DEFAULT_MAX_MEDIA_BLOB_BYTES,
     ) -> None:
+        if isinstance(max_blob_bytes, bool) or max_blob_bytes < 1:
+            raise ValueError(f"max_blob_bytes must be int >= 1, got {max_blob_bytes!r}")
         self._media = media_repo
         self._blobs = blob_store
         self._uow = uow
         self._clock = clock
         self._instance_id = instance_id
+        self._max_blob_bytes = max_blob_bytes
+
+    @property
+    def max_blob_bytes(self) -> int:
+        return self._max_blob_bytes
+
+    def _commit_uploaded_attachment(
+        self,
+        *,
+        probe: MediaAttachment,
+        sha256: Sha256Hex,
+        size_bytes: int,
+        explicit_id: bool,
+    ) -> MediaAttachment:
+        candidate = MediaAttachment.create(
+            owner_type=probe.owner_type,
+            owner_id=probe.owner_id,
+            sha256=sha256,
+            media_kind=probe.media_kind,
+            ext=probe.ext,
+            mime_type=probe.mime_type,
+            size_bytes=size_bytes,
+            now_utc=self._clock.now_utc(),
+            actor=self._instance_id,
+            sort_order=probe.sort_order,
+            transcript_text=probe.transcript_text,
+            attachment_id=probe.id,
+        )
+        with self._uow.transaction():
+            if explicit_id and self._media.get(candidate.id) is not None:
+                raise ConflictError(
+                    f"Media attachment already exists: {candidate.id}",
+                    code="DUPLICATE_MEDIA_ID",
+                )
+            return self._media.save(candidate)
 
     def attach_bytes(
         self,
@@ -61,16 +125,22 @@ class MediaService:
         attachment_id: str | None = None,
     ) -> MediaAttachment:
         """Validate metadata strictly first, write verified blob atomically, then save DB row."""
+        if len(data) > self._max_blob_bytes:
+            raise ValidationError(
+                f"Blob size {len(data)} exceeds limit {self._max_blob_bytes} bytes",
+                code="BLOB_TOO_LARGE",
+            )
         digest = sha256_bytes(data)
         try:
             clean_ext = normalize_ext(ext)
+            clean_mime = normalize_mime_type(mime_type)
             candidate = MediaAttachment.create(
                 owner_type=owner_type,
                 owner_id=owner_id,
                 sha256=digest,
                 media_kind=media_kind,
                 ext=clean_ext,
-                mime_type=mime_type,
+                mime_type=clean_mime,
                 size_bytes=len(data),
                 now_utc=self._clock.now_utc(),
                 actor=self._instance_id,
@@ -97,31 +167,35 @@ class MediaService:
                 )
             return self._media.save(candidate)
 
-    def attach_stream(
+    def begin_stream_upload(
         self,
         *,
         owner_type: str,
         owner_id: str,
-        chunks: Iterable[bytes],
         media_kind: MediaKind,
         ext: str,
         mime_type: str,
-        max_bytes: int = DEFAULT_MAX_MEDIA_BLOB_BYTES,
+        max_bytes: int | None = None,
         sort_order: int = 0,
         transcript_text: str | None = None,
         attachment_id: str | None = None,
-    ) -> MediaAttachment:
-        """Validate metadata strictly BEFORE streaming chunks to disk, then commit DB row."""
+    ) -> MediaUploadSession:
+        """Validate ALL metadata and duplicate IDs BEFORE opening an incremental blob writer."""
         try:
-            checked_max = require_sqlite_non_neg_int(max_bytes, "max_bytes")
+            effective_max = (
+                min(require_sqlite_non_neg_int(max_bytes, "max_bytes"), self._max_blob_bytes)
+                if max_bytes is not None
+                else self._max_blob_bytes
+            )
             clean_ext = normalize_ext(ext)
+            clean_mime = normalize_mime_type(mime_type)
             probe = MediaAttachment.create(
                 owner_type=owner_type,
                 owner_id=owner_id,
                 sha256=_PROBE_SHA256,
                 media_kind=media_kind,
                 ext=clean_ext,
-                mime_type=mime_type,
+                mime_type=clean_mime,
                 size_bytes=0,
                 now_utc=self._clock.now_utc(),
                 actor=self._instance_id,
@@ -138,28 +212,51 @@ class MediaService:
                 code="DUPLICATE_MEDIA_ID",
             )
 
-        digest, total_size = self._blobs.put_stream(chunks, max_bytes=checked_max)
-        candidate = MediaAttachment.create(
+        writer = self._blobs.begin_ingest(max_bytes=effective_max)
+        explicit_id = attachment_id is not None
+        return MediaUploadSession(
+            writer=writer,
+            on_commit=lambda digest, total_size: self._commit_uploaded_attachment(
+                probe=probe,
+                sha256=digest,
+                size_bytes=total_size,
+                explicit_id=explicit_id,
+            ),
+        )
+
+    def attach_stream(
+        self,
+        *,
+        owner_type: str,
+        owner_id: str,
+        chunks: Iterable[bytes],
+        media_kind: MediaKind,
+        ext: str,
+        mime_type: str,
+        max_bytes: int | None = None,
+        sort_order: int = 0,
+        transcript_text: str | None = None,
+        attachment_id: str | None = None,
+    ) -> MediaAttachment:
+        """Validate metadata strictly BEFORE streaming chunks to disk, then commit DB row."""
+        session = self.begin_stream_upload(
             owner_type=owner_type,
             owner_id=owner_id,
-            sha256=digest,
             media_kind=media_kind,
-            ext=clean_ext,
+            ext=ext,
             mime_type=mime_type,
-            size_bytes=total_size,
-            now_utc=self._clock.now_utc(),
-            actor=self._instance_id,
+            max_bytes=max_bytes,
             sort_order=sort_order,
             transcript_text=transcript_text,
-            attachment_id=probe.id,
+            attachment_id=attachment_id,
         )
-        with self._uow.transaction():
-            if attachment_id is not None and self._media.get(candidate.id) is not None:
-                raise ConflictError(
-                    f"Media attachment already exists: {candidate.id}",
-                    code="DUPLICATE_MEDIA_ID",
-                )
-            return self._media.save(candidate)
+        try:
+            for chunk in chunks:
+                session.write(chunk)
+            return session.commit()
+        except BaseException:
+            session.abort()
+            raise
 
     def get_attachment(self, attachment_id: str) -> MediaAttachment | None:
         """Fetch an active media attachment by ID (pure read)."""
@@ -208,6 +305,14 @@ class MediaService:
                 code="INVALID_CHUNK_RANGE",
             )
         return self._blobs.read_chunk(checked, offset=checked_offset, length=checked_length)
+
+    def open_blob_stream(self, sha256: Sha256Hex) -> BlobReadStream | None:
+        """Open a single-handle verified blob read stream for Range/full HTTP playback."""
+        try:
+            checked = validate_sha256(str(sha256))
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_SHA256") from exc
+        return self._blobs.open_read_stream(checked)
 
     def list_for_owner(
         self,

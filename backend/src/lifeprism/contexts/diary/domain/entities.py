@@ -217,7 +217,6 @@ class DiaryEntry:
             str(self.date),
             self.content_md,
             self.content_hash,
-            self.word_count,
             self.dot_actor,
             self.dot_seq,
             dumps_vv(canonical_vv(self.vv)),

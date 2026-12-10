@@ -1,3 +1,3 @@
-from lifeprism.contexts.media.application.service import MediaService
+from lifeprism.contexts.media.application.service import MediaService, MediaUploadSession
 
-__all__ = ["MediaService"]
+__all__ = ["MediaService", "MediaUploadSession"]

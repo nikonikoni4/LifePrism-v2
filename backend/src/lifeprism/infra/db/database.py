@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import secrets
 import sqlite3
 import threading
+import time
 import uuid
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -105,9 +107,23 @@ class Database:
             return list_applied_migrations(conn)
 
     def _configure_pragmas(self) -> None:
-        self._conn.execute("PRAGMA journal_mode = WAL;")
-        self._conn.execute("PRAGMA synchronous = NORMAL;")
+        # Set busy_timeout FIRST, then retry journal_mode=WAL because SQLite returns
+        # SQLITE_BUSY immediately (without invoking busy_timeout) when two fresh connections
+        # deadlock upgrading SHARED -> EXCLUSIVE while switching rollback journal to WAL.
         self._conn.execute("PRAGMA busy_timeout = 5000;")
+        for attempt in range(8):
+            try:
+                self._conn.execute("PRAGMA journal_mode = WAL;")
+                break
+            except sqlite3.OperationalError as exc:
+                err_code = getattr(exc, "sqlite_errorcode", None)
+                is_busy = err_code in {sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED} or (
+                    "locked" in str(exc).lower() or "busy" in str(exc).lower()
+                )
+                if not is_busy or attempt == 7:
+                    raise
+                time.sleep(0.01 * (attempt + 1) + (secrets.randbelow(10) / 1000.0))
+        self._conn.execute("PRAGMA synchronous = NORMAL;")
         self._conn.execute("PRAGMA foreign_keys = ON;")
 
     def _ensure_instance_meta(self, device_prefix: str) -> InstanceId:

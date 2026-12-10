@@ -26,13 +26,13 @@ from lifeprism.contexts.media.infra import (
     MediaSyncAdapter,
     SqliteMediaRepository,
 )
-from lifeprism.contexts.sync.application import SyncEngine
+from lifeprism.contexts.sync.application import PairingService, SyncEngine
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
     DEFAULT_MAX_BLOB_BYTES,
     DEFAULT_MAX_CLOCK_SKEW_SECONDS,
 )
-from lifeprism.contexts.sync.infra import SqliteSyncStore
+from lifeprism.contexts.sync.infra import SqlitePairedPeerRepository, SqliteSyncStore
 from lifeprism.infra.config import Settings
 from lifeprism.infra.db import Database
 from lifeprism.shared import ClockPort, InstanceId, LocalDate
@@ -51,6 +51,7 @@ class AppContainer:
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
+    pairing_service: PairingService
     _mirror_bridge: DiaryMirrorSyncBridge | None = None
     _close_lock: threading.Lock = field(default_factory=threading.Lock)
     _closed: bool = False
@@ -130,6 +131,7 @@ class AppContainer:
                 uow=db,
                 clock=db.clock,
                 instance_id=db.instance_id,
+                max_blob_bytes=max_blob_bytes,
             )
 
             # OCP table plugin wiring: each bounded context owns its explicit-SQL sync adapter.
@@ -158,6 +160,13 @@ class AppContainer:
                 blob_chunk_bytes=blob_chunk_bytes,
                 max_clock_skew_seconds=max_clock_skew_seconds,
             )
+            pairing_repo = SqlitePairedPeerRepository(db)
+            pairing_service = PairingService(
+                repo=pairing_repo,
+                uow=db,
+                clock=db.clock,
+                host_instance_id=db.instance_id,
+            )
             return cls(
                 settings=settings,
                 db=db,
@@ -168,6 +177,7 @@ class AppContainer:
                 blob_store=blob_store,
                 sync_store=sync_store,
                 sync_engine=sync_engine,
+                pairing_service=pairing_service,
                 _mirror_bridge=mirror_bridge,
             )
         except BaseException:

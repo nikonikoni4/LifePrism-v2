@@ -1,0 +1,182 @@
+from __future__ import annotations
+
+import hmac
+from collections.abc import Sequence
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from lifeprism.adapters.http.errors import register_domain_error_handlers
+from lifeprism.adapters.http.routes_diary import router as diary_router
+from lifeprism.adapters.http.routes_media import router as media_router
+from lifeprism.adapters.http.routes_sync_admin import router as sync_admin_router
+from lifeprism.adapters.http.schemas import HealthResponse
+from lifeprism.bootstrap import AppContainer
+
+DEFAULT_LOCAL_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
+DEFAULT_LOCAL_CORS_ORIGINS: tuple[str, ...] = ()
+
+
+def _parse_host_without_port(raw_host: str) -> str | None:
+    cleaned = raw_host.strip().lower()
+    if not cleaned or any(ch in cleaned for ch in ("/", "\\", "@", " ")):
+        return None
+    if cleaned.startswith("["):
+        end_bracket = cleaned.find("]")
+        if end_bracket == -1:
+            return None
+        host = cleaned[1:end_bracket]
+        rest = cleaned[end_bracket + 1 :]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return None
+        return host
+    if cleaned.count(":") > 1:
+        return None
+    if ":" in cleaned:
+        host, port = cleaned.rsplit(":", 1)
+        if not port.isdigit():
+            return None
+        return host
+    return cleaned
+
+
+def _extract_scope_header(scope: Scope, target_name: bytes) -> str | None:
+    raw_headers: list[tuple[bytes, bytes]] = scope.get("headers", [])
+    for key, val in raw_headers:
+        if key.lower() == target_name:
+            try:
+                return val.decode("latin-1")
+            except UnicodeDecodeError:
+                return None
+    return None
+
+
+class _LocalSecurityMiddleware:
+    """Pure ASGI Host allowlist (anti-DNS-rebinding) and constant-time local token guard.
+
+    Avoids Starlette BaseHTTPMiddleware overhead on large StreamingResponse video playback.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        allowed_hosts: frozenset[str],
+        token_bytes: bytes | None,
+    ) -> None:
+        self._app = app
+        self._allowed_hosts = allowed_hosts
+        self._token_bytes = token_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+
+        raw_host = _extract_scope_header(scope, b"host")
+        parsed_host = _parse_host_without_port(raw_host) if raw_host is not None else None
+        if parsed_host is None or parsed_host not in self._allowed_hosts:
+            resp = JSONResponse(
+                status_code=403,
+                content={
+                    "code": "INVALID_HOST",
+                    "detail": "Untrusted Host header rejected by local API guard",
+                },
+            )
+            await resp(scope, receive, send)
+            return
+
+        method: str = str(scope.get("method", "GET")).upper()
+        if self._token_bytes is not None and method != "OPTIONS":
+            provided = _extract_scope_header(scope, b"x-lifeprism-token")
+            if provided is not None:
+                provided = provided.strip()
+            else:
+                auth = _extract_scope_header(scope, b"authorization")
+                if auth is not None and auth.lower().startswith("bearer "):
+                    provided = auth[7:].strip()
+
+            if provided is None or not hmac.compare_digest(
+                provided.encode("utf-8"),
+                self._token_bytes,
+            ):
+                resp = JSONResponse(
+                    status_code=401,
+                    content={
+                        "code": "UNAUTHORIZED_LOCAL_API",
+                        "detail": "Missing or invalid local API token",
+                    },
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+                await resp(scope, receive, send)
+                return
+
+        await self._app(scope, receive, send)
+
+
+def create_http_app(
+    container: AppContainer,
+    *,
+    local_api_token: str | None = None,
+    allow_insecure_no_auth: bool = False,
+    allowed_origins: Sequence[str] = DEFAULT_LOCAL_CORS_ORIGINS,
+    allowed_hosts: Sequence[str] = DEFAULT_LOCAL_ALLOWED_HOSTS,
+) -> FastAPI:
+    """Create the Electron-facing local REST API FastAPI application (Fail-Closed by default).
+
+    - Requires `local_api_token` unless `allow_insecure_no_auth=True` is explicitly passed.
+    - Enforces `Host` header allowlist against DNS Rebinding.
+    - Pure ASGI middleware avoids buffering overhead on large Range video streams.
+    - Electron renders media tags by injecting `X-LifePrism-Token` in its main process.
+    """
+    if local_api_token is None:
+        if not allow_insecure_no_auth:
+            raise ValueError(
+                "local_api_token is required (pass allow_insecure_no_auth=True only in tests)"
+            )
+        token_bytes: bytes | None = None
+    else:
+        if not local_api_token or local_api_token != local_api_token.strip():
+            raise ValueError("local_api_token must be a non-empty trimmed string")
+        token_bytes = local_api_token.encode("utf-8")
+
+    normalized_hosts = frozenset(h.strip().lower() for h in allowed_hosts if h.strip())
+    if not normalized_hosts:
+        raise ValueError("allowed_hosts must contain at least one host")
+
+    app = FastAPI(title="LifePrism Local API", version="2.0.0")
+    app.state.container = container
+    register_domain_error_handlers(app)
+
+    app.add_middleware(
+        _LocalSecurityMiddleware,
+        allowed_hosts=normalized_hosts,
+        token_bytes=token_bytes,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(allowed_origins),
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Range", "X-LifePrism-Token"],
+        expose_headers=["Accept-Ranges", "Content-Length", "Content-Range", "ETag"],
+    )
+
+    @app.get("/api/v1/health", response_model=HealthResponse, tags=["system"])
+    def health(request: Request) -> HealthResponse:
+        app_container: AppContainer = request.app.state.container
+        return HealthResponse(
+            status="ok",
+            instance_id=str(app_container.instance_id),
+            current_sync_seq=app_container.sync_engine.hello().current_sync_seq,
+            registered_tables=sorted(app_container.sync_store.registered_tables),
+            mirror_enabled=app_container.diary_mirror is not None,
+            mirror_errors={str(d): msg for d, msg in app_container.last_mirror_hook_errors.items()},
+        )
+
+    app.include_router(diary_router)
+    app.include_router(media_router)
+    app.include_router(sync_admin_router)
+    return app

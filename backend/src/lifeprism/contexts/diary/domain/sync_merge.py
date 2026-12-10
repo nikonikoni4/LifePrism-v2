@@ -112,12 +112,13 @@ def merge_diary(
             return DiaryMergeOutcome(row=local, changed=False)
         # Quint catch #3 (seed=0xe27d8e48ac115413): 3-node diamond same-VV convergence.
         if local.is_deleted and not remote.is_deleted:
+            origin = None if created != remote.created_at else peer_instance_id
             return DiaryMergeOutcome(
                 row=replace(
                     remote,
                     created_at=created,
                     vv=canonical_vv(remote.vv),
-                    received_from_peer=peer_instance_id,
+                    received_from_peer=origin,
                 ),
                 changed=True,
             )
@@ -134,12 +135,13 @@ def merge_diary(
             and local.content_hash != remote.content_hash
         )
         if _diary_wins(remote, local):
+            origin = None if created != remote.created_at else peer_instance_id
             return DiaryMergeOutcome(
                 row=replace(
                     remote,
                     created_at=created,
                     vv=canonical_vv(remote.vv),
-                    received_from_peer=peer_instance_id,
+                    received_from_peer=origin,
                 ),
                 changed=True,
                 conflict_copy=_make_conflict_copy(local) if both_active_diff else None,
@@ -157,12 +159,13 @@ def merge_diary(
         )
 
     if vv_strict_lt(local.vv, remote.vv):
+        origin = None if created != remote.created_at else peer_instance_id
         return DiaryMergeOutcome(
             row=replace(
                 remote,
                 created_at=created,
                 vv=canonical_vv(remote.vv),
-                received_from_peer=peer_instance_id,
+                received_from_peer=origin,
             ),
             changed=True,
         )

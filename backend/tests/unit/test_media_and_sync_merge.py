@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Generator, Iterable, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
@@ -22,7 +22,12 @@ from lifeprism.contexts.diary.domain import (
 )
 from lifeprism.contexts.diary.infra import DiaryConflictSyncAdapter, DiarySyncAdapter
 from lifeprism.contexts.media.application import MediaService
-from lifeprism.contexts.media.domain import MediaAttachment, MediaKind, normalize_ext
+from lifeprism.contexts.media.domain import (
+    MediaAttachment,
+    MediaKind,
+    normalize_ext,
+    normalize_mime_type,
+)
 from lifeprism.contexts.media.infra import MediaSyncAdapter
 from lifeprism.contexts.sync.domain import BlobChunk, SyncChangesBatch, SyncHello
 from lifeprism.shared import (
@@ -101,6 +106,67 @@ class FakeMediaRepo:
         return saved
 
 
+class _FakeReadStream:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self.closed = False
+
+    @property
+    def size(self) -> int:
+        return len(self._data)
+
+    def iter_range(
+        self,
+        start: int,
+        end_inclusive: int,
+        *,
+        chunk_size: int = 256 * 1024,
+    ) -> Iterator[bytes]:
+        pos = start
+        end_excl = end_inclusive + 1
+        while pos < end_excl:
+            yield self._data[pos : min(pos + chunk_size, end_excl)]
+            pos += chunk_size
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeIngestWriter:
+    def __init__(
+        self,
+        store: _FakeBlobStore,
+        *,
+        max_bytes: int | None,
+        expected_sha256: Sha256Hex | None,
+    ) -> None:
+        self._store = store
+        self._max_bytes = max_bytes
+        self._expected = expected_sha256
+        self._buf = bytearray()
+        self._done = False
+
+    def write(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        self._buf.extend(chunk)
+        if self._max_bytes is not None and len(self._buf) > self._max_bytes:
+            self.abort()
+            raise ValidationError(
+                f"Streamed blob size exceeds limit {self._max_bytes} bytes",
+                code="BLOB_TOO_LARGE",
+            )
+
+    def commit(self) -> tuple[Sha256Hex, int]:
+        self._done = True
+        raw = bytes(self._buf)
+        return self._store.put(raw, expected_sha256=self._expected), len(raw)
+
+    def abort(self) -> None:
+        self._done = True
+        self._buf.clear()
+
+
 class _FakeBlobStore:
     def __init__(self) -> None:
         self.blobs: dict[Sha256Hex, bytes] = {}
@@ -137,12 +203,24 @@ class _FakeBlobStore:
             )
         return data[offset : offset + length]
 
+    def open_read_stream(self, sha256: Sha256Hex) -> _FakeReadStream | None:
+        data = self.blobs.get(validate_sha256(str(sha256)))
+        return _FakeReadStream(data) if data is not None else None
+
     def put(self, data: bytes, *, expected_sha256: Sha256Hex | None = None) -> Sha256Hex:
         actual = sha256_bytes(data)
         if expected_sha256 is not None and actual != validate_sha256(str(expected_sha256)):
             raise DataIntegrityError("Fake blob hash mismatch")
         self.blobs.setdefault(actual, data)
         return actual
+
+    def begin_ingest(
+        self,
+        *,
+        max_bytes: int | None = None,
+        expected_sha256: Sha256Hex | None = None,
+    ) -> _FakeIngestWriter:
+        return _FakeIngestWriter(self, max_bytes=max_bytes, expected_sha256=expected_sha256)
 
     def put_stream(
         self,
@@ -151,19 +229,14 @@ class _FakeBlobStore:
         max_bytes: int | None = None,
         expected_sha256: Sha256Hex | None = None,
     ) -> tuple[Sha256Hex, int]:
-        buf = bytearray()
-        for chunk in chunks:
-            if not chunk:
-                continue
-            buf.extend(chunk)
-            if max_bytes is not None and len(buf) > max_bytes:
-                raise ValidationError(
-                    f"Streamed blob size exceeds limit {max_bytes} bytes",
-                    code="BLOB_TOO_LARGE",
-                )
-        raw = bytes(buf)
-        sha = self.put(raw, expected_sha256=expected_sha256)
-        return sha, len(raw)
+        writer = self.begin_ingest(max_bytes=max_bytes, expected_sha256=expected_sha256)
+        try:
+            for chunk in chunks:
+                writer.write(chunk)
+            return writer.commit()
+        except BaseException:
+            writer.abort()
+            raise
 
     def missing_from(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]:
         unique = sorted({validate_sha256(str(s)) for s in sha256_list})
@@ -269,6 +342,10 @@ def test_media_entity_immutability_validation_and_service_guards() -> None:
     )
 
     assert normalize_ext(" .JPG ") == "jpg"
+    assert normalize_mime_type(" Image/JPEG ") == "image/jpeg"
+    for bad_mime in ("图片/jpeg", "image/jpeg\x00", "text/html; charset=utf-8", "notamime", ""):
+        with pytest.raises(ValueError, match=r"mime_type|valid UTF-8"):
+            normalize_mime_type(bad_mime)
     for bad_ext in ("", "..", "tar.gz", "jpg/../../x", "a" * 17, "png\ud800"):
         with pytest.raises(ValueError, match=r"alphanumeric|valid UTF-8"):
             normalize_ext(bad_ext)
@@ -638,6 +715,36 @@ def test_quint_and_review_counterexample_regressions_in_pure_merge() -> None:
     r_en, _ = merge_lww_row(m_empty, m_none, peer_win)
     assert r_ne.canonical_json() == r_en.canonical_json()
     assert r_ne.created_at == r_en.created_at
+
+    # 0b. Hypothesis catch: when remote wins LWW/DVV but local contributed an earlier created_at,
+    # received_from_peer MUST be None so the merged created_at propagates back to peer in 1 round.
+    lww_local_early = _mk_media_sync_row(ts_sec=5, created_sec=1, transcript="old")
+    lww_remote_late = _mk_media_sync_row(ts_sec=20, created_sec=10, transcript="new")
+    lww_merged, lww_changed = merge_lww_row(lww_local_early, lww_remote_late, peer_ios)
+    assert lww_changed
+    assert lww_merged.created_at == lww_local_early.created_at
+    assert lww_merged.received_from_peer is None
+
+    lww_same_created = _mk_media_sync_row(ts_sec=20, created_sec=1, transcript="new")
+    lww_pure_remote, _ = merge_lww_row(lww_local_early, lww_same_created, peer_ios)
+    assert lww_pure_remote.received_from_peer == peer_ios
+
+    d_local_early = _mk_diary_entry(
+        text="v1", vv={"win#1": 1}, dot_actor="win#1", dot_seq=1, ts_sec=5, created_sec=1
+    )
+    d_remote_late = _mk_diary_entry(
+        text="v2",
+        vv={"win#1": 1, "ios#1": 1},
+        dot_actor="ios#1",
+        dot_seq=1,
+        ts_sec=20,
+        created_sec=10,
+        updated_by="ios#1",
+    )
+    d_merged = merge_diary(d_local_early, d_remote_late, peer_ios)
+    assert d_merged.changed
+    assert d_merged.row.created_at == d_local_early.created_at
+    assert d_merged.row.received_from_peer is None
 
     # 1. Quint seed=0x99486675a300b6ba: same-tick concurrent LWW delete beats active
     active = _mk_media_sync_row(ts_sec=100, updated_by="zzz#device", deleted=False, transcript="e")

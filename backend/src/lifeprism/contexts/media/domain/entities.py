@@ -23,6 +23,7 @@ from lifeprism.shared import (
 MediaKind = Literal["image", "video", "audio", "file"]
 VALID_MEDIA_KINDS: frozenset[str] = frozenset(get_args(MediaKind))
 _EXT_RE = re.compile(r"^[a-z0-9]{1,16}$")
+_MIME_RE = re.compile(r"^[a-z0-9][a-z0-9!#$&^_.+-]{0,62}/[a-z0-9][a-z0-9!#$&^_.+-]{0,62}$")
 
 
 def normalize_ext(raw_ext: str) -> str:
@@ -31,6 +32,18 @@ def normalize_ext(raw_ext: str) -> str:
     cleaned = raw_ext.strip().lstrip(".").lower()
     if _EXT_RE.match(cleaned) is None:
         raise ValueError(f"Media extension must be 1-16 ASCII alphanumeric chars, got {raw_ext!r}")
+    return cleaned
+
+
+def normalize_mime_type(raw_mime: str) -> str:
+    """Normalize and validate an RFC 6838 ASCII `type/subtype` MIME string (no params/CTL)."""
+    require_valid_utf8(raw_mime, "mime_type")
+    cleaned = raw_mime.strip().lower()
+    if _MIME_RE.match(cleaned) is None:
+        raise ValueError(
+            f"Media mime_type must be a valid ASCII type/subtype without parameters, "
+            f"got {raw_mime!r}"
+        )
     return cleaned
 
 
@@ -71,7 +84,11 @@ class MediaAttachment:
             raise ValueError(f"Unsupported media_kind: {self.media_kind!r}")
         if _EXT_RE.match(self.ext) is None:
             raise ValueError(f"MediaAttachment ext must be normalized lowercase, got {self.ext!r}")
-        require_identifier(self.mime_type, "MediaAttachment mime_type")
+        if _MIME_RE.match(self.mime_type) is None:
+            raise ValueError(
+                f"MediaAttachment mime_type must be normalized ASCII type/subtype, "
+                f"got {self.mime_type!r}"
+            )
         require_sqlite_non_neg_int(self.size_bytes, "size_bytes")
         require_sqlite_non_neg_int(self.sort_order, "sort_order")
         require_sqlite_non_neg_int(self.sync_seq, "sync_seq")
@@ -123,7 +140,7 @@ class MediaAttachment:
             sha256=validate_sha256(str(sha256)),
             media_kind=media_kind,
             ext=normalize_ext(ext),
-            mime_type=require_identifier(mime_type.strip(), "mime_type"),
+            mime_type=normalize_mime_type(mime_type),
             size_bytes=size_bytes,
             sort_order=sort_order,
             transcript_text=_normalize_optional_transcript(transcript_text),

@@ -7,6 +7,7 @@ from dataclasses import replace
 from lifeprism.contexts.diary.domain import (
     DiaryConflictCopy,
     DiaryEntry,
+    count_words,
     diary_conflict_extra_rank,
     merge_diary,
 )
@@ -102,11 +103,23 @@ def _sync_row_to_entry(row: SyncRow) -> DiaryEntry:
             code="INVALID_SYNC_ROW",
         )
     try:
+        content_md = _require_str_field(row, "content_md")
+        raw_word_count = require_sqlite_non_neg_int(
+            _require_int_field(row, "word_count"),
+            "diary.word_count",
+        )
+        # word_count is a platform-derived UI metric (Python scalar count vs Swift grapheme
+        # cluster count differs on compound Emoji). Validate non-negative int on the wire, keep
+        # tombstones strictly at 0, and derive local canonical count for active entries so
+        # cross-platform Emoji diaries never stall sync.
+        derived_word_count = (
+            raw_word_count if row.deleted_at is not None else count_words(content_md)
+        )
         return DiaryEntry(
             date=LocalDate(row.pk),
-            content_md=_require_str_field(row, "content_md"),
+            content_md=content_md,
             content_hash=_require_str_field(row, "content_hash"),
-            word_count=_require_int_field(row, "word_count"),
+            word_count=derived_word_count,
             dot_actor=_require_str_field(row, "dot_actor"),
             dot_seq=_require_int_field(row, "dot_seq"),
             vv=loads_vv(_require_str_field(row, "version_json")),

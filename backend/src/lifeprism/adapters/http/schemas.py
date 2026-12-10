@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
+
+from lifeprism.contexts.diary.domain import DiaryConflictCopy, DiaryEntry, MirrorAction
+from lifeprism.contexts.media.domain import MediaAttachment, MediaKind
+from lifeprism.contexts.sync.domain import PairedPeer, PairingChallenge
+
+
+class HealthResponse(BaseModel):
+    status: str
+    instance_id: str
+    current_sync_seq: int
+    registered_tables: list[str]
+    mirror_enabled: bool
+    mirror_errors: dict[str, str]
+
+
+class DiarySaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content_md: StrictStr
+
+
+class DiaryResponse(BaseModel):
+    date: str
+    content_md: str
+    content_hash: str
+    word_count: int
+    created_at: str
+    updated_at: str
+    updated_by: str
+    sync_seq: int
+
+    @classmethod
+    def from_entity(cls, entry: DiaryEntry) -> DiaryResponse:
+        return cls(
+            date=str(entry.date),
+            content_md=entry.content_md,
+            content_hash=entry.content_hash,
+            word_count=entry.word_count,
+            created_at=str(entry.created_at),
+            updated_at=str(entry.updated_at),
+            updated_by=str(entry.updated_by),
+            sync_seq=entry.sync_seq,
+        )
+
+
+class DiaryDeleteResponse(BaseModel):
+    date: str
+    deleted: bool
+
+
+class DiaryConflictResponse(BaseModel):
+    id: str
+    diary_date: str
+    content_md: str
+    content_hash: str
+    source_device: str
+    source_updated_at: str
+    resolved_at: str | None
+    is_resolved: bool
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_entity(cls, conflict: DiaryConflictCopy) -> DiaryConflictResponse:
+        return cls(
+            id=conflict.id,
+            diary_date=str(conflict.diary_date),
+            content_md=conflict.content_md,
+            content_hash=conflict.content_hash,
+            source_device=str(conflict.source_device),
+            source_updated_at=str(conflict.source_updated_at),
+            resolved_at=str(conflict.resolved_at) if conflict.resolved_at is not None else None,
+            is_resolved=conflict.is_resolved,
+            created_at=str(conflict.created_at),
+            updated_at=str(conflict.updated_at),
+        )
+
+
+class MirrorReconcileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date: StrictStr | None = None
+    force: StrictBool = False
+
+
+class MirrorReconcileResponse(BaseModel):
+    actions: dict[str, MirrorAction]
+    errors: dict[str, str]
+
+
+class MediaAttachmentResponse(BaseModel):
+    id: str
+    owner_type: str
+    owner_id: str
+    sha256: str
+    media_kind: MediaKind
+    ext: str
+    mime_type: str
+    size_bytes: int
+    sort_order: int
+    transcript_text: str | None
+    created_at: str
+    updated_at: str
+    updated_by: str
+    deleted_at: str | None
+    sync_seq: int
+
+    @classmethod
+    def from_entity(cls, item: MediaAttachment) -> MediaAttachmentResponse:
+        return cls(
+            id=item.id,
+            owner_type=item.owner_type,
+            owner_id=item.owner_id,
+            sha256=str(item.sha256),
+            media_kind=item.media_kind,
+            ext=item.ext,
+            mime_type=item.mime_type,
+            size_bytes=item.size_bytes,
+            sort_order=item.sort_order,
+            transcript_text=item.transcript_text,
+            created_at=str(item.created_at),
+            updated_at=str(item.updated_at),
+            updated_by=str(item.updated_by),
+            deleted_at=str(item.deleted_at) if item.deleted_at is not None else None,
+            sync_seq=item.sync_seq,
+        )
+
+
+class MediaDeleteResponse(BaseModel):
+    id: str
+    deleted: bool
+
+
+class UpdateTranscriptRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    transcript_text: StrictStr | None
+
+
+class UpdateSortOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sort_order: StrictInt
+
+
+class PairingChallengeCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ttl_seconds: StrictInt = 300
+    cert_fingerprint: StrictStr | None = None
+
+
+class PairingChallengeResponse(BaseModel):
+    pair_code: str
+    host_instance_id: str
+    protocol_version: int
+    expires_at: str
+    cert_fingerprint: str | None
+
+    @classmethod
+    def from_domain(cls, challenge: PairingChallenge) -> PairingChallengeResponse:
+        return cls(
+            pair_code=challenge.pair_code,
+            host_instance_id=str(challenge.host_instance_id),
+            protocol_version=challenge.protocol_version,
+            expires_at=str(challenge.expires_at),
+            cert_fingerprint=(
+                str(challenge.cert_fingerprint) if challenge.cert_fingerprint is not None else None
+            ),
+        )
+
+
+class PairedPeerResponse(BaseModel):
+    peer_id: str
+    peer_instance_id: str
+    display_name: str
+    created_at: str
+    last_seen_at: str | None
+    revoked_at: str | None
+    is_revoked: bool
+
+    @classmethod
+    def from_domain(cls, peer: PairedPeer) -> PairedPeerResponse:
+        return cls(
+            peer_id=peer.peer_id,
+            peer_instance_id=str(peer.peer_instance_id),
+            display_name=peer.display_name,
+            created_at=str(peer.created_at),
+            last_seen_at=str(peer.last_seen_at) if peer.last_seen_at is not None else None,
+            revoked_at=str(peer.revoked_at) if peer.revoked_at is not None else None,
+            is_revoked=peer.is_revoked,
+        )

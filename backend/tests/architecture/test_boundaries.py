@@ -18,6 +18,7 @@ FORBIDDEN_DOMAIN_PACKAGES = frozenset(
     {
         "fastapi",
         "starlette",
+        "pydantic",
         "sqlite3",
         "aiosqlite",
         "sqlalchemy",
@@ -51,6 +52,7 @@ FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
     {
         "fastapi",
         "starlette",
+        "pydantic",
         "httpx",
         "http",
         "urllib",
@@ -65,6 +67,7 @@ FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
         "sqlalchemy",
     }
 )
+FORBIDDEN_ADAPTER_DB_PACKAGES = frozenset({"sqlite3", "aiosqlite", "sqlalchemy"})
 ALLOWED_CONTEXT_LAYERS = frozenset({"domain", "application", "infra"})
 _FORBIDDEN_WALL_CLOCK_ATTRS = frozenset({"fromtimestamp", "utcfromtimestamp", "utcnow"})
 _FORBIDDEN_DATETIME_NOW_ATTRS = frozenset({"now", "today"})
@@ -88,6 +91,7 @@ LOCAL_ONLY_TABLES = frozenset(
         "schema_migrations",
         "local_meta",
         "sync_peer_cursors",
+        "sync_paired_peers",
         "diary_file_mirror_state",
         "screen_captures",
     }
@@ -298,6 +302,57 @@ def _check_sync_is_business_agnostic(tree: ast.AST, mod_name: str) -> list[str]:
     return violations
 
 
+def _check_adapter_security_ast(tree: ast.AST, mod_name: str) -> list[str]:
+    """Enforce adapter security invariants: no BaseHTTPMiddleware and explicit trust_env=False."""
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if (
+            (isinstance(node, ast.Name) and node.id == "BaseHTTPMiddleware")
+            or (isinstance(node, ast.Attribute) and node.attr == "BaseHTTPMiddleware")
+            or (isinstance(node, ast.alias) and node.name == "BaseHTTPMiddleware")
+        ):
+            line = getattr(node, "lineno", 0)
+            violations.append(
+                f"{mod_name}:{line} must not use BaseHTTPMiddleware "
+                f"(use pure ASGI middleware to avoid streaming overhead)"
+            )
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "middleware"
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "http"
+            ):
+                violations.append(
+                    f"{mod_name}:{node.lineno} must not use @app.middleware('http') "
+                    f"(use pure ASGI middleware instead)"
+                )
+            if (
+                _matches_prefix(mod_name, "lifeprism.adapters.sync")
+                and isinstance(func, ast.Attribute)
+                and isinstance(func.value, ast.Name)
+                and func.value.id == "httpx"
+                and func.attr == "Client"
+            ):
+                trust_env_kw = next(
+                    (kw for kw in node.keywords if kw.arg == "trust_env"),
+                    None,
+                )
+                is_false = (
+                    trust_env_kw is not None
+                    and isinstance(trust_env_kw.value, ast.Constant)
+                    and trust_env_kw.value.value is False
+                )
+                if not is_false:
+                    violations.append(
+                        f"{mod_name}:{node.lineno} httpx.Client() in adapters.sync MUST pass "
+                        f"trust_env=False so Windows system proxies cannot hijack LAN sync"
+                    )
+    return violations
+
+
 def _check_module_source(
     mod_name: str,
     source: str,
@@ -462,6 +517,35 @@ def _check_module_source(
         ):
             violations.append(f"{mod_name} is not allowed to import {imp!r}")
 
+    # 6. Top-layer adapters/ must stay thin: zero direct SQLite/ORM, zero context infra,
+    # strict peer independence between adapters.http and adapters.sync, and security AST guards.
+    if _matches_prefix(mod_name, "lifeprism.adapters"):
+        violations.extend(_check_adapter_security_ast(tree, mod_name))
+        for imp in imports:
+            if _top_package(imp) in FORBIDDEN_ADAPTER_DB_PACKAGES:
+                violations.append(
+                    f"{mod_name} (adapter) must not import DB driver {imp!r} directly"
+                )
+            if _matches_prefix(imp, "lifeprism.contexts"):
+                imp_parts = imp.split(".")
+                if len(imp_parts) >= 4 and imp_parts[3] == "infra":
+                    violations.append(
+                        f"{mod_name} (adapter) must not import context infra {imp!r}; "
+                        f"call application services via AppContainer instead"
+                    )
+            if _matches_prefix(mod_name, "lifeprism.adapters.http") and _matches_prefix(
+                imp, "lifeprism.adapters.sync"
+            ):
+                violations.append(
+                    f"{mod_name} (adapters.http) must not import peer adapter {imp!r}"
+                )
+            if _matches_prefix(mod_name, "lifeprism.adapters.sync") and _matches_prefix(
+                imp, "lifeprism.adapters.http"
+            ):
+                violations.append(
+                    f"{mod_name} (adapters.sync) must not import peer adapter {imp!r}"
+                )
+
     return violations
 
 
@@ -569,6 +653,41 @@ def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
     assert _check_module_source(
         "lifeprism.contexts.sync.infra.sqlite_sync_store",
         "TABLE = 'media_attachments'\n",
+    )
+    # 14. Top-layer adapters/ rules: no sqlite3, no context infra, no http <-> sync coupling
+    assert _check_module_source("lifeprism.adapters.http.routes_diary", "import sqlite3")
+    assert _check_module_source(
+        "lifeprism.adapters.sync.host",
+        "from lifeprism.contexts.sync.infra import SqliteSyncStore",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.http.app",
+        "from lifeprism.adapters.sync import create_sync_app",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.sync.host",
+        "from lifeprism.adapters.http import create_http_app",
+    )
+    # 15. Pydantic banned in domain/application/context-infra; BaseHTTPMiddleware & trust_env guards
+    assert _check_module_source("lifeprism.contexts.diary.domain.x", "import pydantic")
+    assert _check_module_source(
+        "lifeprism.contexts.media.infra.x", "from pydantic import BaseModel"
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.http.app",
+        "@app.middleware('http')\nasync def mw(r, c): return await c(r)\n",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.http.app",
+        "from starlette.middleware.base import BaseHTTPMiddleware\n",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.sync.http_transport",
+        "import httpx\nc = httpx.Client(base_url='http://127.0.0.1:8000')\n",
+    )
+    assert not _check_module_source(
+        "lifeprism.adapters.sync.http_transport",
+        "import httpx\nc = httpx.Client(base_url='http://127.0.0.1:8000', trust_env=False)\n",
     )
 
 
@@ -767,3 +886,20 @@ def test_cold_importing_all_modules_in_subprocess_has_no_disk_side_effects(
     )
     assert f'"imported": {len(module_names)}' in result.stdout
     assert list(tmp_path.iterdir()) == []
+
+
+def test_adapter_security_baseline_defaults_enforced(tmp_path: Path) -> None:
+    """Lock non-negotiable runtime security defaults for both top-layer FastAPI adapters."""
+    import pytest
+
+    from lifeprism.adapters.http import create_http_app
+    from lifeprism.adapters.sync import create_sync_app
+
+    with AppContainer.build(Settings.for_testing(tmp_path, device_prefix="sec")) as app:
+        with pytest.raises(ValueError, match="local_api_token is required"):
+            create_http_app(app)
+
+        sync_app = create_sync_app(app)
+        assert sync_app.docs_url is None
+        assert sync_app.redoc_url is None
+        assert sync_app.openapi_url is None

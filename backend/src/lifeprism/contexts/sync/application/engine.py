@@ -148,6 +148,10 @@ class SyncEngine:
     def blob_chunk_bytes(self) -> int:
         return self._blob_chunk_bytes
 
+    @property
+    def max_chunk_bytes(self) -> int:
+        return self._max_chunk_bytes
+
     def _run_pre_sync_hooks(self) -> None:
         for hook in self._pre_sync_hooks:
             hook.before_sync_read()
@@ -308,12 +312,48 @@ class SyncEngine:
             return 0
         return staged
 
+    def prepare_blob_chunk_upload(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        content_length: int | None = None,
+    ) -> int:
+        """Validate blob reference, offset, and optional Content-Length BEFORE reading stream."""
+        _blobs, checked, expected_size = self._require_active_blob_size(sha256)
+        checked_offset = _validate_seq(offset, "offset")
+        if checked_offset > expected_size:
+            raise ValidationError(
+                f"Chunk offset {checked_offset} exceeds expected blob size {expected_size} "
+                f"for {checked}",
+                code="BLOB_OFFSET_OUT_OF_RANGE",
+            )
+        if content_length is not None:
+            checked_len = _validate_seq(content_length, "content_length")
+            if checked_len == 0:
+                raise ValidationError(
+                    f"Chunk data must be non-empty for {checked}",
+                    code="BLOB_CHUNK_EMPTY",
+                )
+            if checked_len > self._max_chunk_bytes:
+                raise ValidationError(
+                    f"Chunk size {checked_len} exceeds limit {self._max_chunk_bytes}",
+                    code="BLOB_CHUNK_TOO_LARGE",
+                )
+            if checked_offset + checked_len > expected_size:
+                raise DataIntegrityError(
+                    f"Chunk end {checked_offset + checked_len} exceeds expected size "
+                    f"{expected_size} for {checked}",
+                    code="BLOB_SIZE_MISMATCH",
+                )
+        return expected_size
+
     def store_blob_chunk(
         self,
         sha256: Sha256Hex,
         *,
         offset: int,
-        data: bytes,
+        data: bytes | bytearray,
     ) -> int:
         """Stage one contiguous upload chunk for an actively referenced blob."""
         blobs, checked, expected_size = self._require_active_blob_size(sha256)
@@ -331,7 +371,7 @@ class SyncEngine:
         return blobs.write_chunk(
             checked,
             offset=checked_offset,
-            data=data,
+            data=bytes(data) if isinstance(data, bytearray) else data,
             expected_total_size=expected_size,
         )
 

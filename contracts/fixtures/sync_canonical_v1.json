@@ -1,0 +1,426 @@
+{
+  "schema_version": 2,
+  "protocol_version": 1,
+  "wire_contract_notes": [
+    "canonical_json follows RFC 8785 (JCS) for flat scalar SyncRows: UTF-8 encoded, object keys ordered by UTF-8 byte order (identical to Unicode scalar order), compact separators (',' and ':'), lowercase \\u00xx control escapes, and NEVER escape '/'.",
+    "Numbers follow ECMAScript / RFC 8785 Section 3.2.2.3: -0.0, 0.0, and integer 0 all serialize as '0'; 1.0 serializes as '1'; 1e-5 as '0.00001'; 1e-7 as '1e-7'; 1e20 as '100000000000000000000'; 1e21 as '1e+21'.",
+    "Swift MUST compare canonical_json equality, keys, and lww_rank/diary_rank strings using UTF-8 byte views (.utf8.elementsEqual / .utf8.lexicographicallyPrecedes) — NEVER default Swift String == or < (which fold NFC/NFD).",
+    "DiaryEntry.word_count is a platform-derived UI statistic (Swift grapheme cluster count differs from Python scalar count on compound Emoji). Receivers validate non-negative int (0 for tombstones) and derive local count_words(content_md) on active rows."
+  ],
+  "canonical_row_cases": [
+    {
+      "name": "media_mime_slash_and_null_transcript",
+      "row": {
+        "table": "media_attachments",
+        "pk": "att-1",
+        "payload": {
+          "ext": "jpg",
+          "media_kind": "image",
+          "mime_type": "image/jpeg",
+          "owner_id": "2026-12-08",
+          "owner_type": "diary",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size_bytes": 1234,
+          "sort_order": 0,
+          "transcript_text": null
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"ext\":\"jpg\",\"media_kind\":\"image\",\"mime_type\":\"image/jpeg\",\"owner_id\":\"2026-12-08\",\"owner_type\":\"diary\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size_bytes\":1234,\"sort_order\":0,\"transcript_text\":null},\"pk\":\"att-1\",\"table\":\"media_attachments\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"win#0001\"}",
+      "expected_canonical_hash": "ecec31acd8cebc7c5cbe961316a9486ac96c7cf16dc674115b51c8dad7ef95ea"
+    },
+    {
+      "name": "media_empty_string_transcript_distinct_from_null",
+      "row": {
+        "table": "media_attachments",
+        "pk": "att-1",
+        "payload": {
+          "ext": "jpg",
+          "media_kind": "image",
+          "mime_type": "image/jpeg",
+          "owner_id": "2026-12-08",
+          "owner_type": "diary",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size_bytes": 1234,
+          "sort_order": 0,
+          "transcript_text": ""
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"ext\":\"jpg\",\"media_kind\":\"image\",\"mime_type\":\"image/jpeg\",\"owner_id\":\"2026-12-08\",\"owner_type\":\"diary\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size_bytes\":1234,\"sort_order\":0,\"transcript_text\":\"\"},\"pk\":\"att-1\",\"table\":\"media_attachments\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"win#0001\"}",
+      "expected_canonical_hash": "8750aadd4e5dd58baa7056767dd54bbf3ba7ee143239a3a3a6086d6563a3644b"
+    },
+    {
+      "name": "cjk_emoji_newline_and_slash_unescaped",
+      "row": {
+        "table": "mood_entries",
+        "pk": "mood-1",
+        "payload": {
+          "note": "今天很平静\n🌅 path/to/file",
+          "score": 5
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "ios#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"note\":\"今天很平静\\n🌅 path/to/file\",\"score\":5},\"pk\":\"mood-1\",\"table\":\"mood_entries\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"ios#0001\"}",
+      "expected_canonical_hash": "8b4655f0fa8c99702b524f53798652854a3a85150b7644674104b8ac261e3d0f"
+    },
+    {
+      "name": "rfc8785_floats_and_negative_zero",
+      "row": {
+        "table": "metric_entries",
+        "pk": "met-jcs",
+        "payload": {
+          "a_neg_zero": -0.0,
+          "b_int_one_float": 1.0,
+          "c_tenth": 0.1,
+          "d_e_minus_5": 0.00001,
+          "e_e_minus_6": 0.000001,
+          "f_e_minus_7": 1e-7,
+          "g_e_plus_20": 1e20,
+          "h_e_plus_21": 1e21,
+          "i_pi": 3.141592653589793,
+          "j_bool": true
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"a_neg_zero\":0,\"b_int_one_float\":1,\"c_tenth\":0.1,\"d_e_minus_5\":0.00001,\"e_e_minus_6\":0.000001,\"f_e_minus_7\":1e-7,\"g_e_plus_20\":100000000000000000000,\"h_e_plus_21\":1e+21,\"i_pi\":3.141592653589793,\"j_bool\":true},\"pk\":\"met-jcs\",\"table\":\"metric_entries\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"win#0001\"}",
+      "expected_canonical_hash": "a818ea25898bf581ada40d38488365fea3f37d3709957b1757c68a86a1e0f9e6"
+    },
+    {
+      "name": "int64_boundaries_above_2_pow_53",
+      "row": {
+        "table": "metric_entries",
+        "pk": "met-i64",
+        "payload": {
+          "above_53": 9007199254740993,
+          "i64_max": 9223372036854775807,
+          "i64_min": -9223372036854775808,
+          "zero_int": 0
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"above_53\":9007199254740993,\"i64_max\":9223372036854775807,\"i64_min\":-9223372036854775808,\"zero_int\":0},\"pk\":\"met-i64\",\"table\":\"metric_entries\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"win#0001\"}",
+      "expected_canonical_hash": "950bade551279a776c1fe517ffaa9f8c906ec815b57b0144ecda773ce88fb38d"
+    },
+    {
+      "name": "control_char_escapes",
+      "row": {
+        "table": "mood_entries",
+        "pk": "mood-ctl",
+        "payload": {
+          "raw": "\t\b\f\u0000\u001f\"\\/"
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"raw\":\"\\t\\b\\f\\u0000\\u001f\\\"\\\\/\"},\"pk\":\"mood-ctl\",\"table\":\"mood_entries\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"win#0001\"}",
+      "expected_canonical_hash": "62c3ed3cb0f28e518d5b168694012ccaba7bd1d443ceef76dfb8e3284eef37c6"
+    },
+    {
+      "name": "unicode_nfc_precomposed",
+      "row": {
+        "table": "mood_entries",
+        "pk": "mood-uni",
+        "payload": {
+          "text": "\u00e9"
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"text\":\"é\"},\"pk\":\"mood-uni\",\"table\":\"mood_entries\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"win#0001\"}",
+      "expected_canonical_hash": "f87489831e87afef3d3135578ca4da53f5d5c3d478f5d7a8334a6bb43d6e897d"
+    },
+    {
+      "name": "unicode_nfd_decomposed_distinct_from_nfc",
+      "row": {
+        "table": "mood_entries",
+        "pk": "mood-uni",
+        "payload": {
+          "text": "e\u0301"
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"text\":\"e\u0301\"},\"pk\":\"mood-uni\",\"table\":\"mood_entries\",\"updated_at\":\"2026-12-08T10:00:00.000000Z\",\"updated_by\":\"win#0001\"}",
+      "expected_canonical_hash": "23fd9da7f996018384de51440820a64391f423d9e350c31a941ff908ac1d0e91"
+    }
+  ],
+  "lww_merge_cases": [
+    {
+      "name": "same_timestamp_delete_beats_active_quint_seed_0x99486675a300b6ba",
+      "a": {
+        "table": "media_attachments",
+        "pk": "att-tie",
+        "payload": {
+          "sort_order": 0,
+          "transcript_text": "hello"
+        },
+        "created_at": "2026-12-08T09:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "zzz#0001",
+        "deleted_at": null
+      },
+      "b": {
+        "table": "media_attachments",
+        "pk": "att-tie",
+        "payload": {
+          "sort_order": 0,
+          "transcript_text": "hello"
+        },
+        "created_at": "2026-12-08T09:30:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "aaa#0001",
+        "deleted_at": "2026-12-08T10:00:00.000000Z"
+      },
+      "expected_winner": "b",
+      "expected_created_at": "2026-12-08T09:00:00.000000Z"
+    },
+    {
+      "name": "same_timestamp_null_vs_empty_transcript_tie_break_by_canonical_hash",
+      "a": {
+        "table": "media_attachments",
+        "pk": "att-1",
+        "payload": {
+          "ext": "jpg",
+          "media_kind": "image",
+          "mime_type": "image/jpeg",
+          "owner_id": "2026-12-08",
+          "owner_type": "diary",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size_bytes": 1234,
+          "sort_order": 0,
+          "transcript_text": null
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "b": {
+        "table": "media_attachments",
+        "pk": "att-1",
+        "payload": {
+          "ext": "jpg",
+          "media_kind": "image",
+          "mime_type": "image/jpeg",
+          "owner_id": "2026-12-08",
+          "owner_type": "diary",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size_bytes": 1234,
+          "sort_order": 0,
+          "transcript_text": ""
+        },
+        "created_at": "2026-12-08T09:59:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "expected_winner": "a",
+      "expected_created_at": "2026-12-08T09:59:00.000000Z"
+    }
+  ],
+  "conflict_extra_rank_cases": [
+    {
+      "name": "conflict_resolved_beats_unresolved_on_same_timestamp",
+      "a": {
+        "table": "diary_conflict_copies",
+        "pk": "cf-28b0b8d194b911a0d8be4cb8",
+        "payload": {
+          "content_hash": "cc8a30ea6faccd1bd3503e5a9001bbac91871be28a2140be347b2cc9d27d8031",
+          "content_md": "loser",
+          "diary_date": "2026-12-08",
+          "resolved_at": null,
+          "source_device": "ios#0001",
+          "source_updated_at": "2026-12-08T10:00:00.000000Z"
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "zzz#0001",
+        "deleted_at": null
+      },
+      "b": {
+        "table": "diary_conflict_copies",
+        "pk": "cf-28b0b8d194b911a0d8be4cb8",
+        "payload": {
+          "content_hash": "cc8a30ea6faccd1bd3503e5a9001bbac91871be28a2140be347b2cc9d27d8031",
+          "content_md": "loser",
+          "diary_date": "2026-12-08",
+          "resolved_at": "2026-12-08T10:00:00.000000Z",
+          "source_device": "ios#0001",
+          "source_updated_at": "2026-12-08T10:00:00.000000Z"
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "aaa#0001",
+        "deleted_at": null
+      },
+      "expected_winner": "b"
+    },
+    {
+      "name": "conflict_deleted_beats_resolved_on_same_timestamp",
+      "a": {
+        "table": "diary_conflict_copies",
+        "pk": "cf-28b0b8d194b911a0d8be4cb8",
+        "payload": {
+          "content_hash": "cc8a30ea6faccd1bd3503e5a9001bbac91871be28a2140be347b2cc9d27d8031",
+          "content_md": "loser",
+          "diary_date": "2026-12-08",
+          "resolved_at": "2026-12-08T10:00:00.000000Z",
+          "source_device": "ios#0001",
+          "source_updated_at": "2026-12-08T10:00:00.000000Z"
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "zzz#0001",
+        "deleted_at": null
+      },
+      "b": {
+        "table": "diary_conflict_copies",
+        "pk": "cf-28b0b8d194b911a0d8be4cb8",
+        "payload": {
+          "content_hash": "cc8a30ea6faccd1bd3503e5a9001bbac91871be28a2140be347b2cc9d27d8031",
+          "content_md": "loser",
+          "diary_date": "2026-12-08",
+          "resolved_at": null,
+          "source_device": "ios#0001",
+          "source_updated_at": "2026-12-08T10:00:00.000000Z"
+        },
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "aaa#0001",
+        "deleted_at": "2026-12-08T10:00:00.000000Z"
+      },
+      "expected_winner": "b"
+    }
+  ],
+  "diary_dvv_merge_cases": [
+    {
+      "name": "concurrent_edit_produces_deterministic_conflict_id",
+      "a": {
+        "date": "2026-12-08",
+        "content_md": "win version",
+        "content_hash": "320e10136850a5cf3acd424f72480f19f70a716eef5092464649b01f28c27a7c",
+        "word_count": 10,
+        "dot_actor": "win#0001",
+        "dot_seq": 1,
+        "vv": {"win#0001": 1},
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:01:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "b": {
+        "date": "2026-12-08",
+        "content_md": "ios version",
+        "content_hash": "8df93110999131493d4e150139aa8aa171a6b5f2024c1b42767be3ce49ead510",
+        "word_count": 10,
+        "dot_actor": "ios#0001",
+        "dot_seq": 1,
+        "vv": {"ios#0001": 1},
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "ios#0001",
+        "deleted_at": null
+      },
+      "expected_winner_content": "win version",
+      "expected_merged_vv": {"ios#0001": 1, "win#0001": 1},
+      "expected_conflict_id": "cf-59c485399dac3ba462dd5304",
+      "expected_conflict_content": "ios version"
+    },
+    {
+      "name": "three_node_ghost_conflict_prevented_by_dvv_dot_quint_seed_0xede676efe7221659",
+      "a": {
+        "date": "2026-12-08",
+        "content_md": "win version",
+        "content_hash": "320e10136850a5cf3acd424f72480f19f70a716eef5092464649b01f28c27a7c",
+        "word_count": 10,
+        "dot_actor": "win#0001",
+        "dot_seq": 2,
+        "vv": {"ios#0001": 1, "win#0001": 2},
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:01:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": null
+      },
+      "b": {
+        "date": "2026-12-08",
+        "content_md": "ios version",
+        "content_hash": "8df93110999131493d4e150139aa8aa171a6b5f2024c1b42767be3ce49ead510",
+        "word_count": 10,
+        "dot_actor": "ios#0001",
+        "dot_seq": 1,
+        "vv": {"ios#0001": 1, "ipad#0001": 1},
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:00:00.000000Z",
+        "updated_by": "ios#0001",
+        "deleted_at": null
+      },
+      "expected_winner_content": "win version",
+      "expected_merged_vv": {"ios#0001": 1, "ipad#0001": 1, "win#0001": 2},
+      "expected_conflict_id": null,
+      "expected_conflict_content": null
+    },
+    {
+      "name": "three_node_diamond_same_vv_active_beats_tombstone_quint_seed_0xe27d8e48ac115413",
+      "a": {
+        "date": "2026-12-08",
+        "content_md": "",
+        "content_hash": "",
+        "word_count": 0,
+        "dot_actor": "",
+        "dot_seq": 0,
+        "vv": {"ios#0001": 1, "win#0001": 1},
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:02:00.000000Z",
+        "updated_by": "win#0001",
+        "deleted_at": "2026-12-08T10:02:00.000000Z"
+      },
+      "b": {
+        "date": "2026-12-08",
+        "content_md": "ios version",
+        "content_hash": "8df93110999131493d4e150139aa8aa171a6b5f2024c1b42767be3ce49ead510",
+        "word_count": 10,
+        "dot_actor": "ios#0001",
+        "dot_seq": 1,
+        "vv": {"ios#0001": 1, "win#0001": 1},
+        "created_at": "2026-12-08T10:00:00.000000Z",
+        "updated_at": "2026-12-08T10:01:00.000000Z",
+        "updated_by": "ios#0001",
+        "deleted_at": null
+      },
+      "expected_winner_content": "ios version",
+      "expected_merged_vv": {"ios#0001": 1, "win#0001": 1},
+      "expected_conflict_id": null,
+      "expected_conflict_content": null
+    }
+  ],
+  "diary_emoji_word_count_wire_case": {
+    "name": "ios_grapheme_word_count_accepted_and_re_derived_locally",
+    "date": "2026-12-08",
+    "content_md": "Family 👨‍👩‍👧‍👦 ❤️ 👍🏻 🇨🇳 café e\u0301 \u00a0\u3000a\u001cb",
+    "content_hash": "43c3b81cd79d5c60e7307336c05f23010d60dc645b3d3a3d6b436c28c35e46f8",
+    "swift_grapheme_word_count": 16,
+    "python_scalar_word_count": 27
+  }
+}

@@ -6,9 +6,10 @@ import stat as stat_mod
 import threading
 import time
 import uuid
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from io import BufferedReader, BufferedWriter
 from pathlib import Path
 
 from lifeprism.shared import (
@@ -25,6 +26,115 @@ from lifeprism.shared import (
 class _PartialLockEntry:
     lock: threading.Lock
     waiters: int = 0
+
+
+class _LocalBlobReadStream:
+    """Single-descriptor read stream for Range/full media playback without repeated open()."""
+
+    def __init__(self, fp: BufferedReader, size: int) -> None:
+        self._fp = fp
+        self._size = size
+        self._closed = False
+
+    @property
+    def size(self) -> int:
+        return self._size
+
+    def iter_range(
+        self,
+        start: int,
+        end_inclusive: int,
+        *,
+        chunk_size: int = 256 * 1024,
+    ) -> Iterator[bytes]:
+        if self._closed:
+            raise RuntimeError("BlobReadStream is already closed")
+        if start < 0 or end_inclusive < start or end_inclusive >= self._size:
+            raise ValidationError(
+                f"Invalid byte range [{start}, {end_inclusive}] for blob size {self._size}",
+                code="BLOB_OFFSET_OUT_OF_RANGE",
+            )
+        self._fp.seek(start)
+        remaining = end_inclusive - start + 1
+        while remaining > 0:
+            data = self._fp.read(min(chunk_size, remaining))
+            if not data:
+                break
+            yield data
+            remaining -= len(data)
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._fp.close()
+
+
+class _LocalBlobIngestWriter:
+    """Constant-memory streaming ingest writer committing atomically into LocalBlobStore."""
+
+    def __init__(
+        self,
+        tmp_path: Path,
+        fp: BufferedWriter,
+        *,
+        on_commit: Callable[[Path, Sha256Hex], Sha256Hex],
+        max_bytes: int | None,
+        expected_sha256: Sha256Hex | None,
+    ) -> None:
+        self._tmp = tmp_path
+        self._fp = fp
+        self._on_commit = on_commit
+        self._max_bytes = max_bytes
+        self._expected = expected_sha256
+        self._hasher = hashlib.sha256()
+        self._total_size = 0
+        self._done = False
+
+    def write(self, chunk: bytes) -> None:
+        if self._done:
+            raise RuntimeError("BlobIngestWriter is already finalized or aborted")
+        if not chunk:
+            return
+        self._total_size += len(chunk)
+        if self._max_bytes is not None and self._total_size > self._max_bytes:
+            self.abort()
+            raise ValidationError(
+                f"Streamed blob size exceeds limit {self._max_bytes} bytes",
+                code="BLOB_TOO_LARGE",
+            )
+        self._hasher.update(chunk)
+        self._fp.write(chunk)
+
+    def commit(self) -> tuple[Sha256Hex, int]:
+        if self._done:
+            raise RuntimeError("BlobIngestWriter is already finalized or aborted")
+        self._done = True
+        try:
+            self._fp.flush()
+            self._fp.close()
+            actual = Sha256Hex(self._hasher.hexdigest())
+            if self._expected is not None and actual != self._expected:
+                raise DataIntegrityError(
+                    f"Blob SHA-256 mismatch: expected {self._expected}, got {actual}",
+                    code="BLOB_HASH_MISMATCH",
+                )
+            return self._on_commit(self._tmp, actual), self._total_size
+        finally:
+            if not self._fp.closed:
+                self._fp.close()
+            if self._tmp.exists():
+                self._tmp.unlink(missing_ok=True)
+
+    def abort(self) -> None:
+        if self._done:
+            return
+        self._done = True
+        try:
+            if not self._fp.closed:
+                self._fp.close()
+        finally:
+            if self._tmp.exists():
+                self._tmp.unlink(missing_ok=True)
 
 
 class LocalBlobStore:
@@ -190,6 +300,41 @@ class LocalBlobStore:
             if path.is_dir():
                 return None
             raise
+
+    def open_read_stream(self, sha256: Sha256Hex) -> _LocalBlobReadStream | None:
+        """Open a single verified OS file descriptor for Range/streaming playback."""
+        checked = validate_sha256(str(sha256))
+        path = self.path_for(checked)
+        try:
+            fp = path.open("rb")
+        except (FileNotFoundError, IsADirectoryError):
+            return None
+        except PermissionError:
+            if path.is_dir():
+                return None
+            raise
+        try:
+            st = os.fstat(fp.fileno())
+            if not stat_mod.S_ISREG(st.st_mode):
+                fp.close()
+                return None
+            return _LocalBlobReadStream(fp, int(st.st_size))
+        except BaseException:
+            fp.close()
+            raise
+
+    def _commit_ingest_temp(self, tmp: Path, actual: Sha256Hex) -> Sha256Hex:
+        target = self.path_for(actual)
+        if target.is_dir():
+            raise DataIntegrityError(
+                f"Expected regular blob file but found directory: {target}",
+                code="BLOB_IS_DIRECTORY",
+            )
+        if self._existing_matches_digest(target, actual):
+            return actual
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self._run_with_permission_retry(lambda: os.replace(tmp, target))
+        return actual
 
     def _partial_size_unlocked(self, part: Path) -> int:
         try:
@@ -423,17 +568,13 @@ class LocalBlobStore:
                 tmp.unlink(missing_ok=True)
         return actual
 
-    def put_stream(
+    def begin_ingest(
         self,
-        chunks: Iterable[bytes],
         *,
         max_bytes: int | None = None,
         expected_sha256: Sha256Hex | None = None,
-    ) -> tuple[Sha256Hex, int]:
-        """Stream chunks into a content-addressed blob in O(chunk_size) RAM.
-
-        Enforces `max_bytes` while streaming and cleans up temp files on any error.
-        """
+    ) -> _LocalBlobIngestWriter:
+        """Open an incremental temp writer in `.partial/` with zero `%TEMP%` spooling."""
         checked_max: int | None = None
         if max_bytes is not None:
             try:
@@ -455,46 +596,31 @@ class LocalBlobStore:
             partial_dir,
             partial_dir / f".ingest.{uuid.uuid4().hex}.tmp",
         )
+        fp = tmp.open("wb")
+        return _LocalBlobIngestWriter(
+            tmp,
+            fp,
+            on_commit=self._commit_ingest_temp,
+            max_bytes=checked_max,
+            expected_sha256=checked_expected,
+        )
 
-        hasher = hashlib.sha256()
-        total_size = 0
+    def put_stream(
+        self,
+        chunks: Iterable[bytes],
+        *,
+        max_bytes: int | None = None,
+        expected_sha256: Sha256Hex | None = None,
+    ) -> tuple[Sha256Hex, int]:
+        """Stream chunks into a content-addressed blob in O(chunk_size) RAM."""
+        writer = self.begin_ingest(max_bytes=max_bytes, expected_sha256=expected_sha256)
         try:
-            with tmp.open("wb") as fp:
-                for chunk in chunks:
-                    if not chunk:
-                        continue
-                    total_size += len(chunk)
-                    if checked_max is not None and total_size > checked_max:
-                        raise ValidationError(
-                            f"Streamed blob size exceeds limit {checked_max} bytes",
-                            code="BLOB_TOO_LARGE",
-                        )
-                    hasher.update(chunk)
-                    fp.write(chunk)
-                fp.flush()
-
-            actual = Sha256Hex(hasher.hexdigest())
-            if checked_expected is not None and actual != checked_expected:
-                raise DataIntegrityError(
-                    f"Blob SHA-256 mismatch: expected {checked_expected}, got {actual}",
-                    code="BLOB_HASH_MISMATCH",
-                )
-
-            target = self.path_for(actual)
-            if target.is_dir():
-                raise DataIntegrityError(
-                    f"Expected regular blob file but found directory: {target}",
-                    code="BLOB_IS_DIRECTORY",
-                )
-            if self._existing_matches_digest(target, actual):
-                return actual, total_size
-
-            target.parent.mkdir(parents=True, exist_ok=True)
-            self._run_with_permission_retry(lambda: os.replace(tmp, target))
-            return actual, total_size
-        finally:
-            if tmp.exists():
-                tmp.unlink(missing_ok=True)
+            for chunk in chunks:
+                writer.write(chunk)
+            return writer.commit()
+        except BaseException:
+            writer.abort()
+            raise
 
     def missing_from(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]:
         unique_sorted = sorted({validate_sha256(str(s)) for s in sha256_list})

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -31,6 +30,89 @@ _RESERVED_SYNC_COLUMNS = frozenset(
         "sync_seq",
     }
 )
+
+
+_JCS_SIMPLE_ESCAPES: dict[str, str] = {
+    '"': '\\"',
+    "\\": "\\\\",
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+
+
+def _jcs_string(value: str) -> str:
+    """Serialize a valid UTF-8 string per RFC 8785 (JCS): lowercase \\u00xx, never escape '/'."""
+    out: list[str] = ['"']
+    for ch in value:
+        esc = _JCS_SIMPLE_ESCAPES.get(ch)
+        if esc is not None:
+            out.append(esc)
+        elif ord(ch) < 0x20:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _jcs_positive_float(m: float) -> str:
+    """Format a finite positive IEEE-754 float64 using ECMAScript / RFC 8785 Number::toString."""
+    raw = repr(m)
+    if "e" in raw:
+        mantissa, exp_str = raw.split("e", 1)
+        exp = int(exp_str)
+    else:
+        mantissa = raw
+        exp = 0
+    if "." in mantissa:
+        int_part, frac_part = mantissa.split(".", 1)
+    else:
+        int_part, frac_part = mantissa, ""
+    combined = int_part + frac_part
+    stripped_left = combined.lstrip("0")
+    leading_zeros = len(combined) - len(stripped_left)
+    s = stripped_left.rstrip("0")
+    k = len(s)
+    n = len(int_part) - leading_zeros + exp
+
+    if k <= n <= 21:
+        return s + ("0" * (n - k))
+    if 0 < n < k:
+        return f"{s[:n]}.{s[n:]}"
+    if -6 < n <= 0:
+        return f"0.{'0' * (-n)}{s}"
+    exp_val = n - 1
+    exp_sign = "+" if exp_val >= 0 else "-"
+    if k == 1:
+        return f"{s}e{exp_sign}{abs(exp_val)}"
+    return f"{s[0]}.{s[1:]}e{exp_sign}{abs(exp_val)}"
+
+
+def _jcs_scalar(value: SyncScalar) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if value == 0.0:
+            return "0"
+        if value < 0.0:
+            return "-" + _jcs_positive_float(-value)
+        return _jcs_positive_float(value)
+    return _jcs_string(value)
+
+
+def _jcs_flat_object(items: Mapping[str, SyncScalar]) -> str:
+    parts = [
+        f"{_jcs_string(k)}:{_jcs_scalar(v)}"
+        for k, v in sorted(items.items(), key=lambda kv: kv[0].encode("utf-8"))
+    ]
+    return "{" + ",".join(parts) + "}"
 
 
 def _validate_sync_scalar(key: str, value: object) -> SyncScalar:
@@ -99,26 +181,26 @@ class SyncRow:
         return self.deleted_at is not None
 
     def canonical_json(self) -> str:
-        """Return deterministic UTF-8 canonical JSON of logical row state (excluding created_at).
+        """Return deterministic RFC 8785 (JCS) UTF-8 canonical JSON of logical row state.
 
         Cross-language wire contract (Python <-> Swift):
-        - UTF-8 encoded, lexicographically sorted object keys, compact separators (`,` and `:`),
-          `ensure_ascii=False`, and NEVER escape `/` (Swift must pass `.withoutEscapingSlashes`).
-        - IEEE-754 `-0.0` is canonicalized to `0.0` at SyncRow construction.
-        - Unambiguously separates None (`null`), empty string (`""`), bool, int, and str.
+        - UTF-8 encoded, keys ordered by UTF-8 byte order (identical to Unicode scalar order),
+          compact separators (`,` and `:`), lowercase `\\u00xx` control escapes, NEVER escape `/`.
+        - Numbers follow ECMAScript / RFC 8785 Section 3.2.2.3 (`0.0`, `-0.0`, and `0` all format
+          as `0`; `1.0` formats as `1`; `1e-5` formats as `0.00001`; `1e-7` formats as `1e-7`),
+          eliminating Python vs Swift JSON float and int/float round-trip hash divergence.
+        - Unambiguously separates None (`null`), empty string (`""`), bool, number, and str.
         """
-        return json.dumps(
-            {
-                "table": self.table,
-                "pk": self.pk,
-                "payload": dict(self.payload),
-                "updated_at": str(self.updated_at),
-                "updated_by": str(self.updated_by),
-                "deleted_at": str(self.deleted_at) if self.deleted_at is not None else None,
-            },
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=False,
+        deleted = _jcs_string(str(self.deleted_at)) if self.deleted_at is not None else "null"
+        return (
+            "{"
+            f'"deleted_at":{deleted},'
+            f'"payload":{_jcs_flat_object(self.payload)},'
+            f'"pk":{_jcs_string(self.pk)},'
+            f'"table":{_jcs_string(self.table)},'
+            f'"updated_at":{_jcs_string(str(self.updated_at))},'
+            f'"updated_by":{_jcs_string(str(self.updated_by))}'
+            "}"
         )
 
     def canonical_hash(self) -> Sha256Hex:
@@ -181,7 +263,9 @@ def merge_lww_row(
             return replace(local, created_at=created, received_from_peer=None), True
         return local, False
 
-    return replace(remote, created_at=created, received_from_peer=peer_instance_id), True
+    # If local contributed an earlier created_at, peer lacks this combined row -> local merge.
+    origin = None if created != remote.created_at else peer_instance_id
+    return replace(remote, created_at=created, received_from_peer=origin), True
 
 
 @dataclass(frozen=True, slots=True)
