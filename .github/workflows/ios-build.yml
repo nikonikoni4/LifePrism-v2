@@ -1,0 +1,92 @@
+name: iOS Unsigned IPA Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      configuration:
+        description: "Xcode build configuration"
+        required: true
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build-ipa:
+    name: Swift Tests & Unsigned IPA (macOS)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print Xcode & Swift toolchain info
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Run LifePrismSyncCore tests (Golden Fixtures + Sync Engine)
+        working-directory: ios/Packages/LifePrismSyncCore
+        run: swift test --verbose
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app (arm64 iphoneos)
+        working-directory: ios
+        env:
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          xcodebuild \
+            -project LifePrism.xcodeproj \
+            -scheme LifePrism \
+            -configuration "$BUILD_CONFIG" \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Verify bundled Info.plist keys & Package LifePrism-unsigned.ipa
+        env:
+          BUILD_CONFIG: ${{ inputs.configuration || 'Release' }}
+        run: |
+          set -euo pipefail
+          APP_PATH="ios/build/DerivedData/Build/Products/${BUILD_CONFIG}-iphoneos/LifePrism.app"
+          test -d "$APP_PATH"
+          PLIST="$APP_PATH/Info.plist"
+          test -f "$PLIST"
+
+          # Fail closed if XcodeGen/xcodebuild ever stripped required iOS LAN/TLS/Camera Info.plist keys.
+          PB="/usr/libexec/PlistBuddy"
+          test "$($PB -c 'Print :CFBundleExecutable' "$PLIST")" = "LifePrism"
+          test "$($PB -c 'Print :CFBundleIdentifier' "$PLIST")" = "com.lifeprism.app"
+          test -n "$($PB -c 'Print :NSLocalNetworkUsageDescription' "$PLIST")"
+          test "$($PB -c 'Print :NSBonjourServices:0' "$PLIST")" = "_lifeprism-sync._tcp"
+          test -n "$($PB -c 'Print :NSCameraUsageDescription' "$PLIST")"
+          test "$($PB -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$PLIST")" = "true"
+
+          rm -rf ios/build/ipa ios/build/LifePrism-unsigned.ipa
+          mkdir -p ios/build/ipa/Payload
+          cp -R "$APP_PATH" ios/build/ipa/Payload/
+          (cd ios/build/ipa && zip -r -y ../LifePrism-unsigned.ipa Payload)
+          ls -lh ios/build/LifePrism-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LifePrism-unsigned-ipa
+          path: ios/build/LifePrism-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error

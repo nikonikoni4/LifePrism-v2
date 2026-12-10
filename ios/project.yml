@@ -1,0 +1,50 @@
+name: LifePrism
+options:
+  bundleIdPrefix: com.lifeprism
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+
+packages:
+  LifePrismSyncCore:
+    path: Packages/LifePrismSyncCore
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  LifePrism:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: App/Sources
+    dependencies:
+      - package: LifePrismSyncCore
+        product: LifePrismSyncCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lifeprism.app
+        PRODUCT_NAME: LifePrism
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: App/Resources/Info.plist
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+schemes:
+  LifePrism:
+    build:
+      targets:
+        LifePrism: all
+    run:
+      config: Debug
+    archive:
+      config: Release
