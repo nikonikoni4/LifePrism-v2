@@ -62,10 +62,12 @@ public final class LocalBlobStore: @unchecked Sendable {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
         defer { try? fh.close() }
         var hasher = SHA256()
-        while true {
-            guard let slice = try? fh.read(upToCount: 65_536) else { return false }
-            if slice.isEmpty { break }
-            hasher.update(data: slice)
+        do {
+            while let slice = try fh.read(upToCount: 65_536), !slice.isEmpty {
+                hasher.update(data: slice)
+            }
+        } catch {
+            return false
         }
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
         return utf8Equal(digest, expectedSha)
