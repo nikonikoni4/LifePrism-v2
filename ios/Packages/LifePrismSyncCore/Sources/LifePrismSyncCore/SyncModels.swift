@@ -87,6 +87,12 @@ public struct SyncChangesBatch: Sendable, Equatable {
                         detail: "Row table '\(row.table)' does not match batch key '\(tableName)'"
                     )
                 }
+                guard row.syncSeq <= maxSeq else {
+                    throw SyncCoreError.validation(
+                        code: "INVALID_SYNC_BATCH",
+                        detail: "Row (\(tableName), \(row.pk)) sync_seq \(row.syncSeq) exceeds batch max_seq \(maxSeq)"
+                    )
+                }
                 if !seenPks.insert(Array(row.pk.utf8)).inserted {
                     throw SyncCoreError.validation(
                         code: "INVALID_SYNC_BATCH",
@@ -142,17 +148,20 @@ public struct BlobSyncSummary: Sendable, Equatable {
     public let blobsUploaded: Int
     public let bytesDownloaded: Int64
     public let bytesUploaded: Int64
+    public let blobsSkippedMissing: Int
 
     public init(
         blobsDownloaded: Int = 0,
         blobsUploaded: Int = 0,
         bytesDownloaded: Int64 = 0,
-        bytesUploaded: Int64 = 0
+        bytesUploaded: Int64 = 0,
+        blobsSkippedMissing: Int = 0
     ) {
         self.blobsDownloaded = blobsDownloaded
         self.blobsUploaded = blobsUploaded
         self.bytesDownloaded = bytesDownloaded
         self.bytesUploaded = bytesUploaded
+        self.blobsSkippedMissing = blobsSkippedMissing
     }
 }
 
@@ -167,6 +176,7 @@ public struct SyncSummary: Sendable, Equatable {
     public let blobsUploaded: Int
     public let bytesDownloaded: Int64
     public let bytesUploaded: Int64
+    public let blobsSkippedMissing: Int
     public let converged: Bool
 
     public init(
@@ -180,6 +190,7 @@ public struct SyncSummary: Sendable, Equatable {
         blobsUploaded: Int,
         bytesDownloaded: Int64,
         bytesUploaded: Int64,
+        blobsSkippedMissing: Int = 0,
         converged: Bool
     ) {
         self.peerInstanceId = peerInstanceId
@@ -192,6 +203,7 @@ public struct SyncSummary: Sendable, Equatable {
         self.blobsUploaded = blobsUploaded
         self.bytesDownloaded = bytesDownloaded
         self.bytesUploaded = bytesUploaded
+        self.blobsSkippedMissing = blobsSkippedMissing
         self.converged = converged
     }
 }
@@ -404,6 +416,15 @@ public struct PushAckWire: Sendable, Codable {
         case mutated
         case hostCurrentSeq = "host_current_seq"
         case requiresRepull = "requires_repull"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.hostInstanceId = try c.decode(String.self, forKey: .hostInstanceId)
+        self.ackedClientSeq = try c.decode(Int64.self, forKey: .ackedClientSeq)
+        self.mutated = try c.decode(Int64.self, forKey: .mutated)
+        self.hostCurrentSeq = try c.decode(Int64.self, forKey: .hostCurrentSeq)
+        self.requiresRepull = try c.decodeIfPresent(Bool.self, forKey: .requiresRepull) ?? false
     }
 
     public func toDomain() throws -> PushAck {

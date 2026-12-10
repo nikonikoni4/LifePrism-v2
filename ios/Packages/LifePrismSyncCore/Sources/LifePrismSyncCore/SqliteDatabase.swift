@@ -13,26 +13,37 @@ public enum SqliteValue: Sendable {
 
 public final class SqliteStatement {
     fileprivate let stmt: OpaquePointer
+    private var finalized = false
 
     fileprivate init(stmt: OpaquePointer) {
         self.stmt = stmt
     }
 
+    fileprivate func invalidate() {
+        finalized = true
+    }
+
+    private func requireActive() -> OpaquePointer {
+        precondition(!finalized, "SqliteStatement must not be used after queryAll/queryOne returns")
+        return stmt
+    }
+
     public func isNull(_ col: Int32) -> Bool {
-        sqlite3_column_type(stmt, col) == SQLITE_NULL
+        sqlite3_column_type(requireActive(), col) == SQLITE_NULL
     }
 
     public func int64(_ col: Int32) -> Int64 {
-        sqlite3_column_int64(stmt, col)
+        sqlite3_column_int64(requireActive(), col)
     }
 
     public func optionalInt64(_ col: Int32) -> Int64? {
-        isNull(col) ? nil : sqlite3_column_int64(stmt, col)
+        isNull(col) ? nil : sqlite3_column_int64(requireActive(), col)
     }
 
     public func text(_ col: Int32) -> String {
-        guard let ptr = sqlite3_column_text(stmt, col) else { return "" }
-        let len = Int(sqlite3_column_bytes(stmt, col))
+        let active = requireActive()
+        guard let ptr = sqlite3_column_text(active, col) else { return "" }
+        let len = Int(sqlite3_column_bytes(active, col))
         if len <= 0 { return "" }
         let data = Data(bytes: ptr, count: len)
         return String(decoding: data, as: UTF8.self)
@@ -273,7 +284,10 @@ public final class SqliteDatabase: @unchecked Sendable {
         ) { stmt in
             Int64(stmt.text(0)) ?? 0
         } ?? 0
-        let nextVal = current + 1
+        let (nextVal, overflow) = current.addingReportingOverflow(1)
+        guard !overflow && nextVal >= 1 else {
+            throw SyncCoreError.storage(detail: "Local sync_seq overflowed Int64")
+        }
         try execute(
             "INSERT OR REPLACE INTO local_meta(key, value) VALUES ('current_sync_seq', ?)",
             params: [.text(String(nextVal))]
@@ -352,6 +366,7 @@ public final class SqliteDatabase: @unchecked Sendable {
         defer { sqlite3_finalize(prepared) }
         try bindParams(prepared, params, handle: handle)
         let wrapper = SqliteStatement(stmt: prepared)
+        defer { wrapper.invalidate() }
         var results: [T] = []
         while true {
             let rc = sqlite3_step(prepared)

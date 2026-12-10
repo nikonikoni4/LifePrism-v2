@@ -1,12 +1,23 @@
 import Foundation
 import Security
 
-/// URLSessionDelegate enforcing pre-transmission leaf DER SHA-256 certificate pinning
-/// and unconditionally refusing HTTP redirects.
-public final class PinnedTlsSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+/// URLSessionDelegate enforcing pre-transmission leaf DER SHA-256 certificate pinning,
+/// streaming response byte limits, and unconditional HTTP redirect refusal.
+public final class PinnedTlsSessionDelegate: NSObject, URLSessionDelegate, URLSessionTaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    private struct TaskEntry {
+        let maxBytes: Int
+        var response: HTTPURLResponse?
+        var data: Data
+        var overflowError: SyncCoreError?
+        var pinMismatch: String?
+        var cancelledByCaller: Bool
+        var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+    }
+
     public let expectedFingerprint: String
     private let lock = NSLock()
     private var lastObservedMismatch: String?
+    private var tasks: [Int: TaskEntry] = [:]
 
     public init(expectedFingerprint: String) throws {
         self.expectedFingerprint = try validateSha256(expectedFingerprint, code: "INVALID_CERT_FINGERPRINT")
@@ -30,7 +41,182 @@ public final class PinnedTlsSessionDelegate: NSObject, URLSessionDelegate, URLSe
     private func recordPinMismatch(_ observed: String) {
         lock.lock()
         lastObservedMismatch = observed
+        for id in tasks.keys {
+            tasks[id]?.pinMismatch = observed
+        }
         lock.unlock()
+    }
+
+    private func markCancelled(taskId: Int) {
+        lock.lock()
+        tasks[taskId]?.cancelledByCaller = true
+        lock.unlock()
+    }
+
+    fileprivate func performRequest(
+        session: URLSession,
+        request: URLRequest,
+        maxResponseBytes: Int
+    ) async throws -> (Data, HTTPURLResponse) {
+        let task = session.dataTask(with: request)
+        let taskId = task.taskIdentifier
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    task.cancel()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                lock.lock()
+                lastObservedMismatch = nil
+                tasks[taskId] = TaskEntry(
+                    maxBytes: max(maxResponseBytes, 1),
+                    response: nil,
+                    data: Data(),
+                    overflowError: nil,
+                    pinMismatch: nil,
+                    cancelledByCaller: false,
+                    continuation: continuation
+                )
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            self.markCancelled(taskId: taskId)
+            task.cancel()
+        }
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let httpResp = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            return
+        }
+        let id = dataTask.taskIdentifier
+        lock.lock()
+        if var entry = tasks[id] {
+            entry.response = httpResp
+            let expected = httpResp.expectedContentLength
+            if expected > 0 && expected > Int64(entry.maxBytes) {
+                entry.overflowError = SyncCoreError.dataIntegrity(
+                    code: "RESPONSE_TOO_LARGE",
+                    detail: "Response Content-Length (\(expected) bytes) exceeds ceiling of \(entry.maxBytes) bytes"
+                )
+                tasks[id] = entry
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            if expected > 0 && expected <= Int64(entry.maxBytes) {
+                entry.data.reserveCapacity(Int(expected))
+            }
+            tasks[id] = entry
+        }
+        lock.unlock()
+        completionHandler(.allow)
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        let id = dataTask.taskIdentifier
+        var exceeded = false
+        lock.lock()
+        if var entry = tasks[id] {
+            if entry.data.count + data.count > entry.maxBytes {
+                entry.overflowError = SyncCoreError.dataIntegrity(
+                    code: "RESPONSE_TOO_LARGE",
+                    detail: "Streamed response exceeded ceiling of \(entry.maxBytes) bytes"
+                )
+                entry.data.removeAll(keepingCapacity: false)
+                tasks[id] = entry
+                exceeded = true
+            } else {
+                entry.data.append(data)
+                tasks[id] = entry
+            }
+        }
+        lock.unlock()
+        if exceeded {
+            dataTask.cancel()
+        }
+    }
+
+    public func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        let id = task.taskIdentifier
+        lock.lock()
+        let entry = tasks.removeValue(forKey: id)
+        let sessionPinMismatch = lastObservedMismatch
+        if entry?.pinMismatch != nil || sessionPinMismatch != nil {
+            lastObservedMismatch = nil
+        }
+        lock.unlock()
+
+        guard let continuation = entry?.continuation else { return }
+
+        if let overflow = entry?.overflowError {
+            continuation.resume(throwing: overflow)
+            return
+        }
+        if let error = error {
+            if let observed = entry?.pinMismatch ?? sessionPinMismatch {
+                continuation.resume(throwing: SyncCoreError.dataIntegrity(
+                    code: "TLS_PIN_MISMATCH",
+                    detail: "Sync host TLS fingerprint mismatch: expected \(expectedFingerprint), got \(observed)"
+                ))
+                return
+            }
+            if entry?.cancelledByCaller == true && (error as NSError).code == NSURLErrorCancelled {
+                continuation.resume(throwing: CancellationError())
+                return
+            }
+            continuation.resume(throwing: SyncCoreError.network(
+                statusCode: nil,
+                code: "NETWORK_ERROR",
+                detail: error.localizedDescription
+            ))
+            return
+        }
+        guard let httpResp = entry?.response else {
+            continuation.resume(throwing: SyncCoreError.network(
+                statusCode: nil,
+                code: "INVALID_RESPONSE",
+                detail: "Non-HTTP response received from sync host"
+            ))
+            return
+        }
+        continuation.resume(returning: (entry?.data ?? Data(), httpResp))
+    }
+
+    public func urlSession(_ session: URLSession, didBecomeInvalidWithError error: Error?) {
+        lock.lock()
+        let orphaned = Array(tasks.values)
+        tasks.removeAll()
+        lock.unlock()
+        for entry in orphaned {
+            guard let continuation = entry.continuation else { continue }
+            if entry.cancelledByCaller {
+                continuation.resume(throwing: CancellationError())
+            } else {
+                continuation.resume(throwing: SyncCoreError.network(
+                    statusCode: nil,
+                    code: "SESSION_INVALIDATED",
+                    detail: error?.localizedDescription ?? "URLSession invalidated while request was in flight"
+                ))
+            }
+        }
     }
 
     public func urlSession(
@@ -171,34 +357,14 @@ private func mapHttpStatusError(statusCode: Int, data: Data) -> SyncCoreError {
 private func performPinnedRequest(
     session: URLSession,
     delegate: PinnedTlsSessionDelegate,
-    request: URLRequest
+    request: URLRequest,
+    maxResponseBytes: Int = SyncProtocolConstants.maxJsonResponseBytes
 ) async throws -> (Data, HTTPURLResponse) {
-    delegate.clearPinMismatch()
-    let data: Data
-    let response: URLResponse
-    do {
-        (data, response) = try await session.data(for: request)
-    } catch {
-        if let observed = delegate.consumePinMismatch() {
-            throw SyncCoreError.dataIntegrity(
-                code: "TLS_PIN_MISMATCH",
-                detail: "Sync host TLS fingerprint mismatch: expected \(delegate.expectedFingerprint), got \(observed)"
-            )
-        }
-        throw SyncCoreError.network(
-            statusCode: nil,
-            code: "NETWORK_ERROR",
-            detail: error.localizedDescription
-        )
-    }
-    guard let httpResp = response as? HTTPURLResponse else {
-        throw SyncCoreError.network(
-            statusCode: nil,
-            code: "INVALID_RESPONSE",
-            detail: "Non-HTTP response received from sync host"
-        )
-    }
-    return (data, httpResp)
+    try await delegate.performRequest(
+        session: session,
+        request: request,
+        maxResponseBytes: maxResponseBytes
+    )
 }
 
 /// Exchange a one-time pairing code for a per-device Bearer token over pinned HTTPS.
@@ -208,6 +374,7 @@ public func claimPairingCode(
     pairCode: String,
     displayName: String,
     clientInstanceId: String,
+    expectedHostInstanceId: String? = nil,
     timeoutSeconds: TimeInterval = 15.0
 ) async throws -> PairClaimResponseWire {
     let baseURL = try validateHttpsBaseURL(baseURLString)
@@ -229,19 +396,43 @@ public func claimPairingCode(
     let (data, httpResp) = try await performPinnedRequest(
         session: session,
         delegate: delegate,
-        request: req
+        request: req,
+        maxResponseBytes: 64 * 1024
     )
     guard (200..<300).contains(httpResp.statusCode) else {
         throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
     }
+    let decoded: PairClaimResponseWire
     do {
-        return try JSONDecoder().decode(PairClaimResponseWire.self, from: data)
+        decoded = try JSONDecoder().decode(PairClaimResponseWire.self, from: data)
     } catch {
         throw SyncCoreError.validation(
             code: "INVALID_WIRE",
             detail: "Failed to decode PairClaimResponse: \(error)"
         )
     }
+    guard utf8Equal(decoded.peerInstanceId, clientInstanceId) else {
+        throw SyncCoreError.validation(
+            code: "PAIR_RESPONSE_MISMATCH",
+            detail: "Host returned unexpected peer_instance_id '\(decoded.peerInstanceId)' (expected '\(clientInstanceId)')"
+        )
+    }
+    guard decoded.protocolVersion == SyncProtocolConstants.protocolVersion else {
+        throw SyncCoreError.validation(
+            code: "UNSUPPORTED_SYNC_PROTOCOL",
+            detail: "Host returned unsupported protocol_version=\(decoded.protocolVersion)"
+        )
+    }
+    if let expectedHost = expectedHostInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines),
+       !expectedHost.isEmpty,
+       !utf8Equal(decoded.hostInstanceId, expectedHost)
+    {
+        throw SyncCoreError.conflict(
+            code: "PEER_INSTANCE_MISMATCH",
+            detail: "Paired host_instance_id '\(decoded.hostInstanceId)' does not match expected '\(expectedHost)'"
+        )
+    }
+    return decoded
 }
 
 /// HTTPS LAN sync client enforcing leaf DER SHA-256 certificate pinning on every request.
@@ -272,6 +463,10 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
 
     public func close() {
         session.finishTasksAndInvalidate()
+    }
+
+    public func cancelAndClose() {
+        session.invalidateAndCancel()
     }
 
     deinit {
@@ -306,7 +501,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
 
     public func hello() async throws -> SyncHello {
         let req = try buildRequest(path: "sync/v1/hello", method: "GET")
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 64 * 1024
+        )
         guard (200..<300).contains(httpResp.statusCode) else {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
@@ -328,7 +528,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
                 URLQueryItem(name: "since_seq", value: String(sinceSeq)),
             ]
         )
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: SyncProtocolConstants.maxJsonResponseBytes
+        )
         guard (200..<300).contains(httpResp.statusCode) else {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
@@ -349,7 +554,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             contentType: "application/json",
             body: wireBody
         )
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 64 * 1024
+        )
         guard (200..<300).contains(httpResp.statusCode) else {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
@@ -370,7 +580,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             contentType: "application/json",
             body: wireBody
         )
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 2 * 1024 * 1024
+        )
         guard (200..<300).contains(httpResp.statusCode) else {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
@@ -395,7 +610,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
                 URLQueryItem(name: "length", value: String(length)),
             ]
         )
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: max(maxAllowed, 64 * 1024)
+        )
         if httpResp.statusCode == 404 {
             let (code, _) = decodeErrorEnvelope(data: data, statusCode: 404)
             if code == "BLOB_NOT_FOUND" {
@@ -444,7 +664,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
     public func blobUploadOffset(sha256: String) async throws -> Int64 {
         let checked = try validateSha256(sha256)
         let req = try buildRequest(path: "sync/v1/blobs/\(checked)/upload-offset", method: "GET")
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 64 * 1024
+        )
         guard (200..<300).contains(httpResp.statusCode) else {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
@@ -473,7 +698,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             contentType: "application/octet-stream",
             body: chunkData
         )
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 64 * 1024
+        )
         guard (200..<300).contains(httpResp.statusCode) else {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
@@ -496,7 +726,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
     public func finalizeBlobUpload(sha256: String) async throws {
         let checked = try validateSha256(sha256)
         let req = try buildRequest(path: "sync/v1/blobs/\(checked)/finalize", method: "POST")
-        let (data, httpResp) = try await performPinnedRequest(session: session, delegate: delegate, request: req)
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 64 * 1024
+        )
         guard (200..<300).contains(httpResp.statusCode) else {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }

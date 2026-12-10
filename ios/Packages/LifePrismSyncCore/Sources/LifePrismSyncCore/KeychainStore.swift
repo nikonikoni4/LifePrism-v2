@@ -4,6 +4,7 @@ import Security
 /// Stored credential binding iOS to one paired Windows Sync Host (persisted in Keychain).
 public struct PairedHostCredential: Sendable, Codable, Equatable {
     public let hostInstanceId: String
+    public let clientInstanceId: String?
     public let baseUrl: String
     public let pinnedCertFingerprint: String
     public let bearerToken: String
@@ -13,6 +14,7 @@ public struct PairedHostCredential: Sendable, Codable, Equatable {
 
     public init(
         hostInstanceId: String,
+        clientInstanceId: String? = nil,
         baseUrl: String,
         pinnedCertFingerprint: String,
         bearerToken: String,
@@ -21,6 +23,7 @@ public struct PairedHostCredential: Sendable, Codable, Equatable {
         pairedAt: String
     ) {
         self.hostInstanceId = hostInstanceId
+        self.clientInstanceId = clientInstanceId
         self.baseUrl = baseUrl
         self.pinnedCertFingerprint = pinnedCertFingerprint
         self.bearerToken = bearerToken
@@ -32,6 +35,7 @@ public struct PairedHostCredential: Sendable, Codable, Equatable {
     public func updatingBaseUrl(_ newBaseUrl: String) -> PairedHostCredential {
         PairedHostCredential(
             hostInstanceId: hostInstanceId,
+            clientInstanceId: clientInstanceId,
             baseUrl: newBaseUrl,
             pinnedCertFingerprint: pinnedCertFingerprint,
             bearerToken: bearerToken,

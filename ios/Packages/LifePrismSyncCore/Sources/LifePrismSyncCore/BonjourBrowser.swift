@@ -47,11 +47,16 @@ public struct BonjourTXTMeta: Sendable, Equatable {
 }
 
 /// Parse and strictly validate RFC 6763 TXT properties advertised by Windows `adapters/sync/mdns.py`.
+/// Rejects ambiguous case-folded duplicate keys with conflicting values.
 public func parseBonjourTXTRecord(_ entries: [(String, String)]) -> BonjourTXTMeta? {
     var normalized: [String: String] = [:]
     for (rawKey, val) in entries {
         let key = rawKey.lowercased()
-        if normalized[key] == nil {
+        if let existing = normalized[key] {
+            if !utf8Equal(existing, val) {
+                return nil
+            }
+        } else {
             normalized[key] = val
         }
     }
@@ -126,8 +131,8 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
                     break
                 }
             }
-            nwBrowser.browseResultsChangedHandler = { [weak self] results, _ in
-                self?.handleResults(results)
+            nwBrowser.browseResultsChangedHandler = { [weak self] results, changes in
+                self?.handleResults(results, changes: changes)
             }
             self.browser = nwBrowser
             nwBrowser.start(queue: self.queue)
@@ -148,25 +153,68 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
         }
     }
 
-    private func handleResults(_ results: Set<NWBrowser.Result>) {
+    /// Force fresh endpoint resolution after a LAN connection error (e.g., Windows DHCP IP change).
+    public func invalidateHost(hostInstanceId: String) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            let staleNames = self.resolvedHosts
+                .filter { utf8Equal($0.value.hostInstanceId, hostInstanceId) }
+                .map { $0.key }
+            for name in staleNames {
+                self.resolvedHosts.removeValue(forKey: name)
+                self.pendingConnections.removeValue(forKey: name)?.cancel()
+            }
+            if !staleNames.isEmpty {
+                self.emitSnapshot()
+                // Restart browser cleanly so NWBrowser immediately re-delivers current LAN records.
+                self.browser?.cancel()
+                self.browser = nil
+                self.start()
+            }
+        }
+    }
+
+    private func handleResults(_ results: Set<NWBrowser.Result>, changes: Set<NWBrowser.Result.Change>) {
+        var changedNames = Set<String>()
+        for change in changes {
+            switch change {
+            case .added(let res):
+                if case .service(let name, _, _, _) = res.endpoint {
+                    changedNames.insert(name)
+                }
+            case .changed(_, let newRes, _):
+                if case .service(let name, _, _, _) = newRes.endpoint {
+                    changedNames.insert(name)
+                }
+            default:
+                break
+            }
+        }
+
         var activeNames = Set<String>()
         for result in results {
             guard case .service(let name, _, _, _) = result.endpoint else { continue }
             guard case .bonjour(let txtRecord) = result.metadata else { continue }
             let pairs = txtRecord.dictionary.map { ($0.key, $0.value) }
             guard let meta = parseBonjourTXTRecord(pairs) else {
-                onLog("Bonjour ignored malformed record '\(name)'")
+                onLog("Bonjour ignored malformed/ambiguous record '\(name)'")
                 continue
             }
+            if meta.protocolVersion != SyncProtocolConstants.protocolVersion {
+                onLog("Bonjour host '\(name)' (\(meta.hostInstanceId)) advertises protocol v\(meta.protocolVersion) != v\(SyncProtocolConstants.protocolVersion)")
+            }
             activeNames.insert(name)
-            if let existing = resolvedHosts[name],
+
+            let endpointChanged = changedNames.contains(name)
+            if !endpointChanged,
+               let existing = resolvedHosts[name],
                utf8Equal(existing.hostInstanceId, meta.hostInstanceId),
                existing.protocolVersion == meta.protocolVersion,
                utf8Equal(existing.certFingerprint, meta.certFingerprint)
             {
                 continue
             }
-            if pendingConnections[name] != nil {
+            if !endpointChanged && pendingConnections[name] != nil {
                 continue
             }
             resolveService(name: name, endpoint: result.endpoint, meta: meta)

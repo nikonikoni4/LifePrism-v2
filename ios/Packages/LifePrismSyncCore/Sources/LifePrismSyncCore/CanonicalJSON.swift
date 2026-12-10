@@ -90,7 +90,8 @@ public enum SyncScalar: Sendable, Equatable, Codable {
     }
 }
 
-/// Strict RFC 8785 (JCS) canonical JSON serializer aligned byte-for-byte with Python `sync_contract.py`.
+/// LifePrism Sync v1 canonical JSON serializer (UTF-8 key order + RFC 8785 Section 3.2.2.3
+/// float formatting + exact signed Int64 integers), aligned byte-for-byte with Python `sync_contract.py`.
 public enum CanonicalJSON {
     public static func encodeString(_ value: String) -> String {
         var out = "\""

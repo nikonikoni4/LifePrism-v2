@@ -22,17 +22,35 @@ public final class SqliteSyncStore: @unchecked Sendable {
     // MARK: - Local Diary & Media CRUD
 
     @discardableResult
-    public func saveDiary(date: String, contentMd: String) throws -> DiaryEntry {
+    public func saveDiary(
+        date: String,
+        contentMd: String,
+        expectedSyncSeq: Int64? = nil
+    ) throws -> DiaryEntry {
         try db.inTransaction {
-            let nowUs = db.clock.nowUtcMicros()
             let existing = try fetchDiary(date: date)
+            if let expectedSyncSeq = expectedSyncSeq {
+                let actualSeq: Int64 = existing?.syncSeq ?? 0
+                guard actualSeq == expectedSyncSeq else {
+                    throw SyncCoreError.conflict(
+                        code: "DIARY_STALE_BASE",
+                        detail: "Diary '\(date)' changed externally (expected sync_seq \(expectedSyncSeq), actual \(actualSeq))"
+                    )
+                }
+            }
+            let normalized = normalizeDiaryContent(contentMd)
+            // Match Windows idempotent save: identical active content produces no phantom VV/dot/sync_seq bump.
+            if let existing = existing, !existing.isDeleted, utf8Equal(existing.contentMd, normalized) {
+                return existing
+            }
+            let nowUs = db.clock.nowUtcMicros()
             let updated: DiaryEntry
             if let existing = existing {
-                updated = try existing.edited(contentMd: contentMd, nowUs: nowUs, actor: instanceId)
+                updated = try existing.edited(contentMd: normalized, nowUs: nowUs, actor: instanceId)
             } else {
                 updated = try DiaryEntry.create(
                     diaryDate: date,
-                    contentMd: contentMd,
+                    contentMd: normalized,
                     nowUs: nowUs,
                     actor: instanceId
                 )
@@ -219,9 +237,18 @@ public final class SqliteSyncStore: @unchecked Sendable {
         }
     }
 
-    public func getChangesSince(sinceSeq: Int64, targetPeerId: String) throws -> SyncChangesBatch {
+    public func getChangesSince(
+        sinceSeq: Int64,
+        targetPeerId: String,
+        maxBytes: Int? = nil
+    ) throws -> SyncChangesBatch {
         guard sinceSeq >= 0 else {
             throw SyncCoreError.validation(code: "INVALID_SYNC_SEQ", detail: "since_seq must be >= 0")
+        }
+        if let maxBytes = maxBytes {
+            guard maxBytes > 0 else {
+                throw SyncCoreError.validation(code: "INVALID_BATCH_LIMIT", detail: "maxBytes must be > 0")
+            }
         }
         let peerStr = try requireIdentifier(targetPeerId, label: "target_peer_id")
         return try db.inRead {
@@ -263,13 +290,67 @@ public final class SqliteSyncStore: @unchecked Sendable {
                 params: [.int(sinceSeq), .text(peerStr)]
             ) { try Self.mapMediaRow($0).toSyncRow() }
 
+            guard let maxBytes = maxBytes else {
+                return try SyncChangesBatch(
+                    fromInstanceId: instanceId,
+                    maxSeq: maxSeq,
+                    tables: [
+                        "diary": diaries,
+                        "diary_conflict_copies": conflicts,
+                        "media_attachments": media,
+                    ]
+                )
+            }
+
+            // Window rows strictly in global sync_seq order so partial push batches never skip a seq.
+            var combined: [SyncRow] = []
+            combined.reserveCapacity(diaries.count + conflicts.count + media.count)
+            combined.append(contentsOf: diaries)
+            combined.append(contentsOf: conflicts)
+            combined.append(contentsOf: media)
+            combined.sort { $0.syncSeq < $1.syncSeq }
+
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let hardRowLimit = SyncProtocolConstants.maxChangesPayloadBytes - 4096
+            var budgetUsed = 256
+            var selDiaries: [SyncRow] = []
+            var selConflicts: [SyncRow] = []
+            var selMedia: [SyncRow] = []
+            var truncated = false
+            var lastIncludedSeq = sinceSeq
+
+            for row in combined {
+                let encodedRowBytes = try encoder.encode(SyncRowWire(from: row)).count + 2
+                if encodedRowBytes > hardRowLimit {
+                    throw SyncCoreError.validation(
+                        code: "PAYLOAD_TOO_LARGE",
+                        detail: "Single sync row (\(row.table), \(row.pk)) exceeds host 16 MiB changes ceiling (\(encodedRowBytes) bytes)"
+                    )
+                }
+                let hasAnySelected = !selDiaries.isEmpty || !selConflicts.isEmpty || !selMedia.isEmpty
+                if hasAnySelected && (budgetUsed + encodedRowBytes > maxBytes) {
+                    truncated = true
+                    break
+                }
+                switch row.table {
+                case "diary": selDiaries.append(row)
+                case "diary_conflict_copies": selConflicts.append(row)
+                case "media_attachments": selMedia.append(row)
+                default: break
+                }
+                budgetUsed += encodedRowBytes
+                lastIncludedSeq = row.syncSeq
+            }
+
+            let effectiveMaxSeq = truncated ? lastIncludedSeq : maxSeq
             return try SyncChangesBatch(
                 fromInstanceId: instanceId,
-                maxSeq: maxSeq,
+                maxSeq: effectiveMaxSeq,
                 tables: [
-                    "diary": diaries,
-                    "diary_conflict_copies": conflicts,
-                    "media_attachments": media,
+                    "diary": selDiaries,
+                    "diary_conflict_copies": selConflicts,
+                    "media_attachments": selMedia,
                 ]
             )
         }

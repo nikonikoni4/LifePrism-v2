@@ -16,6 +16,10 @@ public enum SyncProtocolConstants {
     public static let defaultMaxBlobBytes: Int64 = 512 * 1024 * 1024
     public static let defaultBlobChunkBytes: Int = 1024 * 1024
     public static let maxBlobChunkBytes: Int = 4 * 1024 * 1024
+    /// Target push batch byte budget (leaves ample headroom under Windows host 16 MiB `/sync/v1/changes` cap).
+    public static let defaultPushBatchMaxBytes: Int = 8 * 1024 * 1024
+    public static let maxChangesPayloadBytes: Int = 16 * 1024 * 1024
+    public static let maxJsonResponseBytes: Int = 16 * 1024 * 1024
     public static let maxDevicePrefixLength: Int = 32
 }
 

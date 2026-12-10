@@ -18,6 +18,7 @@ public actor SyncEngine {
     private let blobChunkBytes: Int
     private let maxChunkBytes: Int
     private let maxClockSkewSeconds: Int64?
+    private let pushBatchMaxBytes: Int
     private var isRunning: Bool = false
 
     public init(
@@ -25,17 +26,20 @@ public actor SyncEngine {
         maxBlobBytes: Int64 = SyncProtocolConstants.defaultMaxBlobBytes,
         blobChunkBytes: Int = SyncProtocolConstants.defaultBlobChunkBytes,
         maxChunkBytes: Int = SyncProtocolConstants.maxBlobChunkBytes,
-        maxClockSkewSeconds: Int64? = SyncProtocolConstants.defaultMaxClockSkewSeconds
+        maxClockSkewSeconds: Int64? = SyncProtocolConstants.defaultMaxClockSkewSeconds,
+        pushBatchMaxBytes: Int = SyncProtocolConstants.defaultPushBatchMaxBytes
     ) {
         self.store = store
         self.maxBlobBytes = maxBlobBytes
         self.blobChunkBytes = min(max(blobChunkBytes, 1), maxChunkBytes)
         self.maxChunkBytes = maxChunkBytes
         self.maxClockSkewSeconds = maxClockSkewSeconds
+        self.pushBatchMaxBytes = max(pushBatchMaxBytes, 512)
     }
 
     public func syncWith(
         transport: any SyncTransportProtocol,
+        expectedPeerInstanceId: String? = nil,
         maxRounds: Int = 3,
         syncBlobs: Bool = true,
         onLog: (@Sendable (String) -> Void)? = nil
@@ -66,6 +70,12 @@ public actor SyncEngine {
         }
         guard !utf8Equal(peerHello.instanceId, store.instanceId) else {
             throw SyncCoreError.validation(code: "SELF_SYNC_FORBIDDEN", detail: "Cannot sync a node with itself")
+        }
+        if let expectedPeer = expectedPeerInstanceId, !utf8Equal(peerHello.instanceId, expectedPeer) {
+            throw SyncCoreError.conflict(
+                code: "PEER_INSTANCE_MISMATCH",
+                detail: "Connected host instance_id '\(peerHello.instanceId)' does not match paired host '\(expectedPeer)'"
+            )
         }
 
         if let skewLimit = maxClockSkewSeconds {
@@ -131,49 +141,74 @@ public actor SyncEngine {
             localMutated += applyRes.mutated
             log("Round \(rounds): pulled=\(pullBatch.rowCount) rows, local_mutated=\(applyRes.mutated)")
 
-            let cursorAfterPull = try store.getCursor(peerInstanceId: peerId)
-            let pushBatch = try store.getChangesSince(
-                sinceSeq: cursorAfterPull.lastPushedSeq,
-                targetPeerId: peerId
-            )
-            if pushBatch.rowCount == 0 {
-                if pushBatch.maxSeq > cursorAfterPull.lastPushedSeq {
-                    try store.advancePushedSeq(peerInstanceId: peerId, seq: pushBatch.maxSeq)
+            var needRepull = false
+            var hostSeqFloor = pullBatch.maxSeq
+            let localSeqTarget = try store.currentSyncSeq()
+
+            while true {
+                let pushCursor = try store.getCursor(peerInstanceId: peerId)
+                let pushBatch = try store.getChangesSince(
+                    sinceSeq: pushCursor.lastPushedSeq,
+                    targetPeerId: peerId,
+                    maxBytes: pushBatchMaxBytes
+                )
+                if pushBatch.rowCount == 0 {
+                    if pushBatch.maxSeq > pushCursor.lastPushedSeq {
+                        try store.advancePushedSeq(peerInstanceId: peerId, seq: pushBatch.maxSeq)
+                    }
+                    break
                 }
-                log("Round \(rounds): no local changes to push -> converged")
-                converged = true
-                break
+
+                pushedRows += pushBatch.rowCount
+                log("Round \(rounds): pushing \(pushBatch.rowCount) rows (seq \(pushCursor.lastPushedSeq)->\(pushBatch.maxSeq))")
+                let ack = try await transport.pushChanges(pushBatch)
+                guard utf8Equal(ack.hostInstanceId, peerId) else {
+                    throw SyncCoreError.conflict(
+                        code: "PEER_EPOCH_CHANGED",
+                        detail: "Host instance_id changed during push"
+                    )
+                }
+                guard ack.ackedClientSeq <= pushBatch.maxSeq else {
+                    throw SyncCoreError.validation(
+                        code: "INVALID_PUSH_ACK",
+                        detail: "Host acknowledged future seq \(ack.ackedClientSeq) > \(pushBatch.maxSeq)"
+                    )
+                }
+                guard ack.hostCurrentSeq >= hostSeqFloor else {
+                    throw SyncCoreError.conflict(
+                        code: "PEER_SEQ_REGRESSED",
+                        detail: "Host seq regressed during push"
+                    )
+                }
+                let (expectedHostSeq, seqOverflow) = hostSeqFloor.addingReportingOverflow(ack.mutated)
+                guard !seqOverflow else {
+                    throw SyncCoreError.validation(
+                        code: "INVALID_PUSH_ACK",
+                        detail: "Host seq arithmetic overflow in PushAck"
+                    )
+                }
+
+                // All ACK checks passed: now safely advance pushed cursor (NEVER advance last_pulled_seq from PushAck).
+                remoteMutated += Int(ack.mutated)
+                try store.advancePushedSeq(peerInstanceId: peerId, seq: ack.ackedClientSeq)
+                hostSeqFloor = ack.hostCurrentSeq
+
+                if ack.requiresRepull || ack.hostCurrentSeq > expectedHostSeq {
+                    needRepull = true
+                }
+                if ack.ackedClientSeq <= pushCursor.lastPushedSeq {
+                    throw SyncCoreError.validation(
+                        code: "INVALID_PUSH_ACK",
+                        detail: "Host failed to advance acked_client_seq past \(pushCursor.lastPushedSeq)"
+                    )
+                }
+                if pushBatch.maxSeq >= localSeqTarget {
+                    break
+                }
             }
 
-            pushedRows += pushBatch.rowCount
-            log("Round \(rounds): pushing \(pushBatch.rowCount) rows (max_seq=\(pushBatch.maxSeq))")
-            let ack = try await transport.pushChanges(pushBatch)
-            guard utf8Equal(ack.hostInstanceId, peerId) else {
-                throw SyncCoreError.conflict(
-                    code: "PEER_EPOCH_CHANGED",
-                    detail: "Host instance_id changed during push"
-                )
-            }
-            guard ack.ackedClientSeq <= pushBatch.maxSeq else {
-                throw SyncCoreError.validation(
-                    code: "INVALID_PUSH_ACK",
-                    detail: "Host acknowledged future seq \(ack.ackedClientSeq) > \(pushBatch.maxSeq)"
-                )
-            }
-            guard ack.hostCurrentSeq >= pullBatch.maxSeq else {
-                throw SyncCoreError.conflict(
-                    code: "PEER_SEQ_REGRESSED",
-                    detail: "Host seq regressed during push"
-                )
-            }
-
-            remoteMutated += Int(ack.mutated)
-            try store.advancePushedSeq(peerInstanceId: peerId, seq: ack.ackedClientSeq)
-
-            // Quint-verified invariant: NEVER advance last_pulled_seq from PushAck.
-            let expectedHostSeq = pullBatch.maxSeq + ack.mutated
-            if ack.requiresRepull || ack.hostCurrentSeq > expectedHostSeq {
-                log("Round \(rounds): host requires_repull=\(ack.requiresRepull), continuing")
+            if needRepull {
+                log("Round \(rounds): host reported concurrent merges/writes, pulling again")
                 converged = false
                 continue
             }
@@ -194,6 +229,7 @@ public actor SyncEngine {
             blobsUploaded: blobSummary.blobsUploaded,
             bytesDownloaded: blobSummary.bytesDownloaded,
             bytesUploaded: blobSummary.bytesUploaded,
+            blobsSkippedMissing: blobSummary.blobsSkippedMissing,
             converged: converged
         )
     }
@@ -219,25 +255,38 @@ public actor SyncEngine {
     ) async throws -> BlobSyncSummary {
         let activeSizes = try store.activeBlobSizes()
         let activeHashes = activeSizes.keys.sorted { utf8LessThan($0, $1) }
-        let needed = try store.blobs.missingFrom(activeHashes)
+
+        var needed: [(sha: String, expectedSize: Int64)] = []
+        for sha in activeHashes {
+            let expectedSize = try resolveExpectedBlobSize(sha: sha, sizes: activeSizes[sha] ?? [])
+            if !(try store.blobs.hasVerified(sha, expectedSize: expectedSize)) {
+                needed.append((sha: sha, expectedSize: expectedSize))
+            }
+        }
 
         var blobsDownloaded = 0
+        var blobsSkippedMissing = 0
         var bytesDownloaded: Int64 = 0
-        for sha in needed {
-            let expectedSize = try resolveExpectedBlobSize(sha: sha, sizes: activeSizes[sha] ?? [])
-            log("Downloading blob \(sha.prefix(12))... (\(expectedSize) bytes)")
+        for item in needed {
+            log("Downloading blob \(item.sha.prefix(12))... (\(item.expectedSize) bytes)")
             let (completed, count) = try await downloadBlobResumable(
                 transport: transport,
-                sha256: sha,
-                expectedSize: expectedSize
+                sha256: item.sha,
+                expectedSize: item.expectedSize
             )
             bytesDownloaded += count
-            if completed { blobsDownloaded += 1 }
+            if completed {
+                blobsDownloaded += 1
+            } else {
+                blobsSkippedMissing += 1
+                log("Blob \(item.sha.prefix(12))... not yet available on host (404)")
+            }
         }
 
         var localPresent: [String] = []
         for sha in activeHashes {
-            if try store.blobs.has(sha) {
+            let expectedSize = try resolveExpectedBlobSize(sha: sha, sizes: activeSizes[sha] ?? [])
+            if try store.blobs.hasVerified(sha, expectedSize: expectedSize) {
                 localPresent.append(sha)
             }
         }
@@ -281,7 +330,8 @@ public actor SyncEngine {
             blobsDownloaded: blobsDownloaded,
             blobsUploaded: blobsUploaded,
             bytesDownloaded: bytesDownloaded,
-            bytesUploaded: bytesUploaded
+            bytesUploaded: bytesUploaded,
+            blobsSkippedMissing: blobsSkippedMissing
         )
     }
 
@@ -321,7 +371,7 @@ public actor SyncEngine {
             ) else {
                 return (false, 0)
             }
-            guard utf8Equal(chunk.sha256, sha256), chunk.offset == 0, chunk.totalSize == 0, chunk.data.isEmpty else {
+            guard utf8Equal(chunk.sha256, sha256), chunk.offset == 0, chunk.totalSize == 0, chunk.data.isEmpty, chunk.eof else {
                 try store.blobs.abortPartial(sha256)
                 throw SyncCoreError.dataIntegrity(
                     code: "BLOB_SIZE_MISMATCH",
@@ -370,6 +420,13 @@ public actor SyncEngine {
                 throw SyncCoreError.dataIntegrity(
                     code: "BLOB_SIZE_MISMATCH",
                     detail: "Premature EOF for blob \(sha256): \(offset) != \(expectedSize)"
+                )
+            }
+            if offset == expectedSize && !chunk.eof {
+                try store.blobs.abortPartial(sha256)
+                throw SyncCoreError.dataIntegrity(
+                    code: "BLOB_SIZE_MISMATCH",
+                    detail: "Missing EOF marker on final chunk for blob \(sha256)"
                 )
             }
         }

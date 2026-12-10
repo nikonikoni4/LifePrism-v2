@@ -24,9 +24,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Print Xcode & Swift toolchain info
+      - name: Select and verify Xcode 16 toolchain
         run: |
+          set -euo pipefail
+          XCODE16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$XCODE16" ]; then
+            echo "ERROR: No Xcode 16.x installation found under /Applications" >&2
+            ls -la /Applications >&2
+            exit 1
+          fi
+          DEV_DIR="${XCODE16}/Contents/Developer"
+          sudo xcode-select -s "$DEV_DIR"
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$DEV_DIR"
           xcodebuild -version
+          xcodebuild -version | grep -q "^Xcode 16\."
           swift --version
 
       - name: Run LifePrismSyncCore tests (Golden Fixtures + Sync Engine)

@@ -30,17 +30,47 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
     private let lock = NSLock()
     private var failDownloadAtCall: Int?
     private var failUploadAtCall: Int?
+    private var forceFalseEof: Bool
     private var downloadCalls = 0
     private var uploadCalls = 0
+    private var pushBatchCalls = 0
 
     init(
         hostStore: SqliteSyncStore,
         failDownloadAtCall: Int? = nil,
-        failUploadAtCall: Int? = nil
+        failUploadAtCall: Int? = nil,
+        forceFalseEof: Bool = false
     ) {
         self.hostStore = hostStore
         self.failDownloadAtCall = failDownloadAtCall
         self.failUploadAtCall = failUploadAtCall
+        self.forceFalseEof = forceFalseEof
+    }
+
+    private func nextDownloadShouldFail() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        downloadCalls += 1
+        return failDownloadAtCall == downloadCalls
+    }
+
+    private func nextUploadShouldFail() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        uploadCalls += 1
+        return failUploadAtCall == uploadCalls
+    }
+
+    private func recordPushBatch() {
+        lock.lock()
+        pushBatchCalls += 1
+        lock.unlock()
+    }
+
+    func getPushBatchCalls() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pushBatchCalls
     }
 
     func hello() async throws -> SyncHello {
@@ -58,6 +88,7 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
     }
 
     func pushChanges(_ batch: SyncChangesBatch) async throws -> PushAck {
+        recordPushBatch()
         let res = try hostStore.applyBatch(batch, advancePullCursor: false)
         return PushAck(
             hostInstanceId: hostStore.instanceId,
@@ -75,22 +106,19 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
     }
 
     func downloadBlobChunk(sha256: String, offset: Int64, length: Int) async throws -> BlobChunk? {
-        lock.lock()
-        downloadCalls += 1
-        let shouldFail = (failDownloadAtCall == downloadCalls)
-        lock.unlock()
-        if shouldFail {
+        if nextDownloadShouldFail() {
             throw SyncCoreError.network(statusCode: nil, code: "WIFI_DROP", detail: "Simulated LAN drop")
         }
         guard let totalSize = try hostStore.blobs.statSize(sha256),
               let data = try hostStore.blobs.readChunk(sha256, offset: offset, length: length)
         else { return nil }
+        let isEof = forceFalseEof ? false : (offset + Int64(data.count) == totalSize)
         return BlobChunk(
             sha256: sha256,
             offset: offset,
             totalSize: totalSize,
             data: data,
-            eof: offset + Int64(data.count) == totalSize
+            eof: isEof
         )
     }
 
@@ -102,11 +130,7 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
     }
 
     func uploadBlobChunk(sha256: String, offset: Int64, data: Data) async throws -> Int64 {
-        lock.lock()
-        uploadCalls += 1
-        let shouldFail = (failUploadAtCall == uploadCalls)
-        lock.unlock()
-        if shouldFail {
+        if nextUploadShouldFail() {
             throw SyncCoreError.network(statusCode: nil, code: "WIFI_DROP", detail: "Simulated LAN drop")
         }
         let sizes = try hostStore.activeBlobSizes()[sha256] ?? []
@@ -355,5 +379,131 @@ final class SyncEngineTests: XCTestCase {
             updatedBy: "ios#1"
         )
         XCTAssertNotEqual(mNfc, mNfd)
+
+        // Conflicting case-folded duplicate TXT keys are rejected
+        XCTAssertNil(parseBonjourTXTRecord([
+            ("v", "1"),
+            ("id", "win#1"),
+            ("fp", validFp),
+            ("FP", String(repeating: "0", count: 64)),
+            ("tls", "1"),
+        ]))
+
+        // SyncChangesBatch rejects row with sync_seq > max_seq
+        let futureRow = try SyncRow(
+            table: "diary",
+            pk: "2026-12-10",
+            payload: [],
+            createdAt: "2026-12-10T10:00:00.000000Z",
+            updatedAt: "2026-12-10T10:00:00.000000Z",
+            updatedBy: "win#1",
+            syncSeq: 5
+        )
+        XCTAssertThrowsError(try SyncChangesBatch(fromInstanceId: "win#1", maxSeq: 3, tables: ["diary": [futureRow]]))
+
+        // PushAckWire accepts omitted requires_repull (defaults to false)
+        let ackData = """
+        {"host_instance_id":"win#1","acked_client_seq":1,"mutated":0,"host_current_seq":1}
+        """.data(using: .utf8)!
+        let decodedAck = try JSONDecoder().decode(PushAckWire.self, from: ackData).toDomain()
+        XCTAssertFalse(decodedAck.requiresRepull)
+    }
+
+    func testIdempotentSaveStaleBaseGuardWindowedPushCorruptBlobHealAndEofGuard() async throws {
+        let clock = try MutableClock()
+        let (winDir, winStore) = try makeNode(prefix: "win", clock: clock)
+        let (iosDir, iosStore) = try makeNode(prefix: "ios", clock: clock)
+        defer {
+            winStore.db.close()
+            iosStore.db.close()
+            try? FileManager.default.removeItem(at: winDir)
+            try? FileManager.default.removeItem(at: iosDir)
+        }
+
+        // 1. Idempotent saveDiary must NOT bump sync_seq or VV
+        let first = try iosStore.saveDiary(date: "2026-12-01", contentMd: "Hello\r\nWorld")
+        let again = try iosStore.saveDiary(date: "2026-12-01", contentMd: "Hello\nWorld")
+        XCTAssertEqual(first.syncSeq, again.syncSeq)
+        XCTAssertEqual(first.vv, again.vv)
+
+        // 2. Stale expectedSyncSeq must throw DIARY_STALE_BASE without overwriting
+        XCTAssertThrowsError(try iosStore.saveDiary(date: "2026-12-01", contentMd: "Stale draft", expectedSyncSeq: 0)) { err in
+            XCTAssertEqual((err as? SyncCoreError)?.code, "DIARY_STALE_BASE")
+        }
+        XCTAssertEqual(try iosStore.getDiary(date: "2026-12-01")?.contentMd, "Hello\nWorld")
+
+        // 3. Windowed multi-batch push splits large backlog across multiple pushChanges calls
+        for day in 2...6 {
+            clock.advance(seconds: 1)
+            let d = String(format: "2026-12-%02d", day)
+            try iosStore.saveDiary(date: d, contentMd: String(repeating: "x", count: 400))
+        }
+        let transport = InMemoryPeerTransport(hostStore: winStore)
+        let windowedEngine = SyncEngine(store: iosStore, pushBatchMaxBytes: 900)
+        let summary = try await windowedEngine.syncWith(
+            transport: transport,
+            expectedPeerInstanceId: winStore.instanceId,
+            syncBlobs: true
+        )
+        XCTAssertTrue(summary.converged)
+        XCTAssertGreaterThan(transport.getPushBatchCalls(), 1)
+        XCTAssertEqual(try winStore.listActiveDiaries().count, 6)
+
+        // 4. Mismatched expectedPeerInstanceId rejected fail-closed
+        do {
+            _ = try await windowedEngine.syncWith(
+                transport: transport,
+                expectedPeerInstanceId: "win#wrong-host",
+                syncBlobs: false
+            )
+            XCTFail("Expected PEER_INSTANCE_MISMATCH")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "PEER_INSTANCE_MISMATCH")
+        }
+
+        // 5. Corrupted local blob self-heals on next sync
+        let payload = Data(repeating: 0x5A, count: 120)
+        let winAtt = try winStore.attachMediaBytes(
+            ownerType: "diary",
+            ownerId: "2026-12-01",
+            data: payload,
+            mediaKind: .image,
+            ext: "jpg",
+            mimeType: "image/jpeg"
+        )
+        // Pre-plant corrupted bytes at the target SHA-256 path on iOS
+        let corruptURL = try iosStore.blobs.blobURL(for: winAtt.sha256)
+        try FileManager.default.createDirectory(at: corruptURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x00, count: 120).write(to: corruptURL)
+
+        let healSummary = try await windowedEngine.syncWith(
+            transport: transport,
+            expectedPeerInstanceId: winStore.instanceId,
+            syncBlobs: true
+        )
+        XCTAssertEqual(healSummary.blobsDownloaded, 1)
+        XCTAssertEqual(try iosStore.blobs.readBytes(winAtt.sha256), payload)
+
+        // 6. Final chunk missing eof=true is rejected
+        let payload2 = Data(repeating: 0x7E, count: 40)
+        _ = try winStore.attachMediaBytes(
+            ownerType: "diary",
+            ownerId: "2026-12-02",
+            data: payload2,
+            mediaKind: .image,
+            ext: "jpg",
+            mimeType: "image/jpeg"
+        )
+        let badEofTransport = InMemoryPeerTransport(hostStore: winStore, forceFalseEof: true)
+        do {
+            _ = try await windowedEngine.syncWith(
+                transport: badEofTransport,
+                expectedPeerInstanceId: winStore.instanceId,
+                syncBlobs: true
+            )
+            XCTFail("Expected BLOB_SIZE_MISMATCH on missing EOF")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "BLOB_SIZE_MISMATCH")
+        }
     }
 }

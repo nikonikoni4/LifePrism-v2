@@ -8,6 +8,14 @@ struct SyncView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if let warning = vm.keychainWarning {
+                    Section("凭据警告") {
+                        Text(warning)
+                            .font(.caption)
+                            .foregroundColor(.orange)
+                    }
+                }
+
                 if let banner = vm.lastErrorBanner {
                     Section("最近错误") {
                         Text(banner)
@@ -51,16 +59,25 @@ struct SyncView: View {
                         }
                     }
                     .disabled(vm.pairedCredential == nil || vm.isSyncing)
+
+                    if vm.isSyncing {
+                        Button("取消当前同步", role: .destructive) {
+                            vm.cancelActiveSync()
+                        }
+                    }
                 }
 
                 if let summary = vm.lastSyncSummary {
                     Section("上次同步结果") {
-                        LabeledContent("收敛状态", value: summary.converged ? "已收敛 ✅" : "未完全收敛 ⚠️")
+                        LabeledContent("收敛状态", value: Self.convergenceLabel(summary))
                         LabeledContent("同步轮次", value: "\(summary.rounds)")
                         LabeledContent("拉取行数 / 本地变更", value: "\(summary.pulledRows) / \(summary.localMutated)")
                         LabeledContent("推送行数 / 远端变更", value: "\(summary.pushedRows) / \(summary.remoteMutated)")
                         LabeledContent("下载媒体", value: "\(summary.blobsDownloaded) 个 (\(summary.bytesDownloaded) B)")
                         LabeledContent("上传媒体", value: "\(summary.blobsUploaded) 个 (\(summary.bytesUploaded) B)")
+                        if summary.blobsSkippedMissing > 0 {
+                            LabeledContent("待对端补齐媒体", value: "\(summary.blobsSkippedMissing) 个 (404)")
+                        }
                     }
                 }
 
@@ -72,5 +89,15 @@ struct SyncView: View {
             }
             .navigationTitle("局域网同步")
         }
+    }
+
+    private static func convergenceLabel(_ summary: SyncSummary) -> String {
+        if !summary.converged {
+            return "未完全收敛 ⚠️"
+        }
+        if summary.blobsSkippedMissing > 0 {
+            return "元数据已收敛，\(summary.blobsSkippedMissing) 个媒体待补齐 ⚠️"
+        }
+        return "已收敛 ✅"
     }
 }

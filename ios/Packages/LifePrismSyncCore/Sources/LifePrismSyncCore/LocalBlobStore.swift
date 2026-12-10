@@ -30,8 +30,59 @@ public final class LocalBlobStore: @unchecked Sendable {
 
     public func has(_ sha256: String) throws -> Bool {
         let url = try blobURL(for: sha256)
-        var isDir: ObjCBool = false
-        return fm.fileExists(atPath: url.path, isDirectory: &isDir) && !isDir.boolValue
+        return isRegularFile(at: url)
+    }
+
+    /// Verify that a blob exists as a regular file, matches optional expected size, and passes streaming SHA-256.
+    public func hasVerified(_ sha256: String, expectedSize: Int64? = nil) throws -> Bool {
+        let checked = try validateSha256(sha256)
+        let url = try blobURL(for: checked)
+        lock.lock()
+        defer { lock.unlock() }
+        return verifyRegularFileLocked(url, expectedSha: checked, expectedSize: expectedSize)
+    }
+
+    private func isRegularFile(at url: URL) -> Bool {
+        guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]) else {
+            return false
+        }
+        return vals.isRegularFile == true && vals.isSymbolicLink != true
+    }
+
+    private func verifyRegularFileLocked(_ url: URL, expectedSha: String, expectedSize: Int64?) -> Bool {
+        guard isRegularFile(at: url) else { return false }
+        if let expectedSize = expectedSize {
+            guard let attrs = try? fm.attributesOfItem(atPath: url.path),
+                  let actualSize = (attrs[.size] as? NSNumber)?.int64Value,
+                  actualSize == expectedSize
+            else {
+                return false
+            }
+        }
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while true {
+            guard let slice = try? fh.read(upToCount: 65_536) else { return false }
+            if slice.isEmpty { break }
+            hasher.update(data: slice)
+        }
+        let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        return utf8Equal(digest, expectedSha)
+    }
+
+    private func commitTempFileAtomicallyLocked(tempURL: URL, targetURL: URL, expectedSha: String, expectedSize: Int64) throws {
+        try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: targetURL.path) {
+            if verifyRegularFileLocked(targetURL, expectedSha: expectedSha, expectedSize: expectedSize) {
+                try? fm.removeItem(at: tempURL)
+                return
+            }
+            // Existing file at target path is corrupted or truncated: atomically replace it with verified data.
+            _ = try fm.replaceItemAt(targetURL, withItemAt: tempURL)
+            return
+        }
+        try fm.moveItem(at: tempURL, to: targetURL)
     }
 
     public func statSize(_ sha256: String) throws -> Int64? {
@@ -57,28 +108,30 @@ public final class LocalBlobStore: @unchecked Sendable {
 
     public func putBytes(_ data: Data) throws -> (sha256: String, sizeBytes: Int64) {
         let digest = sha256Hex(data)
+        let sizeBytes = Int64(data.count)
         let target = try blobURL(for: digest)
         lock.lock()
         defer { lock.unlock() }
 
-        if fm.fileExists(atPath: target.path) {
-            return (digest, Int64(data.count))
+        if verifyRegularFileLocked(target, expectedSha: digest, expectedSize: sizeBytes) {
+            return (digest, sizeBytes)
         }
         let shardDir = target.deletingLastPathComponent()
         try fm.createDirectory(at: shardDir, withIntermediateDirectories: true)
         let tmp = shardDir.appendingPathComponent(".\(digest).\(UUID().uuidString).tmp")
         do {
             try data.write(to: tmp, options: .atomic)
-            if fm.fileExists(atPath: target.path) {
-                try? fm.removeItem(at: tmp)
-            } else {
-                try fm.moveItem(at: tmp, to: target)
-            }
+            try commitTempFileAtomicallyLocked(
+                tempURL: tmp,
+                targetURL: target,
+                expectedSha: digest,
+                expectedSize: sizeBytes
+            )
         } catch {
             try? fm.removeItem(at: tmp)
             throw SyncCoreError.storage(detail: "Failed to persist blob \(digest): \(error)")
         }
-        return (digest, Int64(data.count))
+        return (digest, sizeBytes)
     }
 
     public func readBytes(_ sha256: String) throws -> Data? {
@@ -126,11 +179,11 @@ public final class LocalBlobStore: @unchecked Sendable {
         guard offset >= 0, !data.isEmpty, expectedTotalSize >= 0 else {
             throw SyncCoreError.validation(code: "BLOB_CHUNK_INVALID", detail: "Invalid chunk write parameters")
         }
-        let nextOffset = offset + Int64(data.count)
-        guard nextOffset <= expectedTotalSize else {
+        let (nextOffset, overflow) = offset.addingReportingOverflow(Int64(data.count))
+        guard !overflow && nextOffset <= expectedTotalSize else {
             throw SyncCoreError.dataIntegrity(
                 code: "BLOB_SIZE_MISMATCH",
-                detail: "Chunk end \(nextOffset) exceeds expected total size \(expectedTotalSize)"
+                detail: "Chunk end exceeds expected total size \(expectedTotalSize)"
             )
         }
 
@@ -178,9 +231,12 @@ public final class LocalBlobStore: @unchecked Sendable {
                     detail: "Zero-byte blob hash mismatch for \(checked)"
                 )
             }
-            if !fm.fileExists(atPath: targetURL.path) {
-                try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try Data().write(to: targetURL, options: .atomic)
+            if !verifyRegularFileLocked(targetURL, expectedSha: checked, expectedSize: 0) {
+                let shardDir = targetURL.deletingLastPathComponent()
+                try fm.createDirectory(at: shardDir, withIntermediateDirectories: true)
+                let tmp = shardDir.appendingPathComponent(".\(checked).\(UUID().uuidString).tmp")
+                try Data().write(to: tmp, options: .atomic)
+                try commitTempFileAtomicallyLocked(tempURL: tmp, targetURL: targetURL, expectedSha: checked, expectedSize: 0)
             }
             try? fm.removeItem(at: partURL)
             return checked
@@ -220,12 +276,12 @@ public final class LocalBlobStore: @unchecked Sendable {
             )
         }
 
-        try fm.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if fm.fileExists(atPath: targetURL.path) {
-            try? fm.removeItem(at: partURL)
-        } else {
-            try fm.moveItem(at: partURL, to: targetURL)
-        }
+        try commitTempFileAtomicallyLocked(
+            tempURL: partURL,
+            targetURL: targetURL,
+            expectedSha: checked,
+            expectedSize: expectedTotalSize
+        )
         return checked
     }
 
