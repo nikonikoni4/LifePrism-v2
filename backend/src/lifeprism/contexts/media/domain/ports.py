@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Protocol
 
 from lifeprism.contexts.media.domain.entities import MediaAttachment
@@ -30,8 +30,26 @@ class BlobStorePort(Protocol):
 
     def has(self, sha256: Sha256Hex) -> bool: ...
 
+    def stat_size(self, sha256: Sha256Hex) -> int | None: ...
+
     def get(self, sha256: Sha256Hex, *, verify: bool = True) -> bytes | None: ...
 
+    def read_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> bytes | None: ...
+
     def put(self, data: bytes, *, expected_sha256: Sha256Hex | None = None) -> Sha256Hex: ...
+
+    def put_stream(
+        self,
+        chunks: Iterable[bytes],
+        *,
+        max_bytes: int | None = None,
+        expected_sha256: Sha256Hex | None = None,
+    ) -> tuple[Sha256Hex, int]: ...
 
     def missing_from(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]: ...

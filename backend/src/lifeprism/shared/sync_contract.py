@@ -45,7 +45,8 @@ def _validate_sync_scalar(key: str, value: object) -> SyncScalar:
     if isinstance(value, float):
         if not math.isfinite(value):
             raise ValueError(f"SyncRow payload[{key!r}] float must be finite, got {value!r}")
-        return value
+        # Canonicalize IEEE-754 negative zero (-0.0) to 0.0 for cross-language JSON hash parity.
+        return 0.0 if value == 0.0 else value
     if isinstance(value, str):
         require_valid_utf8(value, f"SyncRow payload[{key!r}]")
         return value
@@ -100,7 +101,11 @@ class SyncRow:
     def canonical_json(self) -> str:
         """Return deterministic UTF-8 canonical JSON of logical row state (excluding created_at).
 
-        Unambiguously separates None (`null`), empty string (`""`), bool, int, and str.
+        Cross-language wire contract (Python <-> Swift):
+        - UTF-8 encoded, lexicographically sorted object keys, compact separators (`,` and `:`),
+          `ensure_ascii=False`, and NEVER escape `/` (Swift must pass `.withoutEscapingSlashes`).
+        - IEEE-754 `-0.0` is canonicalized to `0.0` at SyncRow construction.
+        - Unambiguously separates None (`null`), empty string (`""`), bool, int, and str.
         """
         return json.dumps(
             {

@@ -490,6 +490,8 @@ def test_real_user_data_guard_blocks_bypasses(
         Settings(paths=AppPaths(data_dir=tmp_path / "ok"), device_prefix="win#bad")
     with pytest.raises(ValueError, match="device_prefix"):
         Settings(paths=AppPaths(data_dir=tmp_path / "ok"), device_prefix=" win ")
+    with pytest.raises(ValueError, match="printable ASCII"):
+        Settings(paths=AppPaths(data_dir=tmp_path / "ok"), device_prefix="电脑")
 
 
 def test_read_provides_wal_snapshot_isolation_across_two_database_handles(tmp_path: Path) -> None:

@@ -30,6 +30,7 @@ from lifeprism.contexts.sync.application import SyncEngine
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
     DEFAULT_MAX_BLOB_BYTES,
+    DEFAULT_MAX_CLOCK_SKEW_SECONDS,
 )
 from lifeprism.contexts.sync.infra import SqliteSyncStore
 from lifeprism.infra.config import Settings
@@ -74,6 +75,7 @@ class AppContainer:
         reconcile_before_sync: bool = True,
         max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES,
         blob_chunk_bytes: int = DEFAULT_BLOB_CHUNK_BYTES,
+        max_clock_skew_seconds: int | None = DEFAULT_MAX_CLOCK_SKEW_SECONDS,
         retry_sleep: Callable[[float], None] = time.sleep,
     ) -> AppContainer:
         """Assemble all repositories, services, sync plugins, and ports cleanly from Settings."""
@@ -144,6 +146,7 @@ class AppContainer:
             sync_engine = SyncEngine(
                 store=sync_store,
                 uow=db,
+                clock=db.clock,
                 blobs=blob_store,
                 pre_sync_hooks=(
                     (mirror_bridge,)
@@ -153,6 +156,7 @@ class AppContainer:
                 post_sync_hooks=(mirror_bridge,) if mirror_bridge is not None else (),
                 max_blob_bytes=max_blob_bytes,
                 blob_chunk_bytes=blob_chunk_bytes,
+                max_clock_skew_seconds=max_clock_skew_seconds,
             )
             return cls(
                 settings=settings,

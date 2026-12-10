@@ -88,3 +88,10 @@ def hlc_next(now_utc: datetime, prev_ts: UtcTimestamp | None) -> UtcTimestamp:
     if now_norm <= prev_dt:
         return format_utc_us(prev_dt + timedelta(microseconds=1))
     return format_utc_us(now_norm)
+
+
+def utc_abs_diff_exceeds(a: UtcTimestamp, b: UtcTimestamp, max_seconds: int) -> bool:
+    """Return True iff |a - b| strictly exceeds max_seconds (exact microsecond comparison)."""
+    if isinstance(max_seconds, bool) or max_seconds < 0:
+        raise ValueError(f"max_seconds must be an int >= 0, got {max_seconds!r}")
+    return abs(parse_utc_us(a) - parse_utc_us(b)) > timedelta(seconds=max_seconds)

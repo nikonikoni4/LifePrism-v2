@@ -1,6 +1,7 @@
 from lifeprism.contexts.sync.domain.models import (
     DEFAULT_BLOB_CHUNK_BYTES,
     DEFAULT_MAX_BLOB_BYTES,
+    DEFAULT_MAX_CLOCK_SKEW_SECONDS,
     MAX_BLOB_CHUNK_BYTES,
     MAX_SYNC_ROUNDS,
     SYNC_PROTOCOL_VERSION,
@@ -24,6 +25,7 @@ from lifeprism.contexts.sync.domain.ports import (
 __all__ = [
     "DEFAULT_BLOB_CHUNK_BYTES",
     "DEFAULT_MAX_BLOB_BYTES",
+    "DEFAULT_MAX_CLOCK_SKEW_SECONDS",
     "MAX_BLOB_CHUNK_BYTES",
     "MAX_SYNC_ROUNDS",
     "SYNC_PROTOCOL_VERSION",

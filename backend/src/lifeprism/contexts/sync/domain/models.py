@@ -17,6 +17,7 @@ from lifeprism.shared import (
 
 SYNC_PROTOCOL_VERSION = 1
 MAX_SYNC_ROUNDS = 16
+DEFAULT_MAX_CLOCK_SKEW_SECONDS = 15 * 60  # 15-minute HLC poisoning guard during handshake
 DEFAULT_MAX_BLOB_BYTES = 512 * 1024 * 1024  # 512 MiB sanity ceiling per immutable blob
 DEFAULT_BLOB_CHUNK_BYTES = 1024 * 1024  # 1 MiB default streaming transfer chunk
 MAX_BLOB_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB hard ceiling per single RPC chunk
@@ -24,11 +25,13 @@ MAX_BLOB_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB hard ceiling per single RPC chun
 
 @dataclass(frozen=True, slots=True)
 class SyncHello:
-    """Handshake descriptor identifying a peer's unique DB epoch (instance_id)."""
+    """Handshake descriptor identifying a peer's DB epoch, wall clock, and registered tables."""
 
     instance_id: InstanceId
     protocol_version: int
     current_sync_seq: int
+    server_time_utc: UtcTimestamp
+    registered_tables: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         require_identifier(str(self.instance_id), "instance_id")
@@ -36,6 +39,16 @@ class SyncHello:
         if ver < 1:
             raise ValueError(f"protocol_version must be >= 1, got {self.protocol_version!r}")
         require_sqlite_non_neg_int(self.current_sync_seq, "current_sync_seq")
+        parse_utc_us(self.server_time_utc)
+        seen: set[str] = set()
+        cleaned: list[str] = []
+        for raw_table in self.registered_tables:
+            tbl = require_identifier(raw_table, "SyncHello registered_tables entry")
+            if tbl in seen:
+                raise ValueError(f"Duplicate table in SyncHello registered_tables: {tbl!r}")
+            seen.add(tbl)
+            cleaned.append(tbl)
+        object.__setattr__(self, "registered_tables", tuple(sorted(cleaned)))
 
 
 @dataclass(frozen=True, slots=True)

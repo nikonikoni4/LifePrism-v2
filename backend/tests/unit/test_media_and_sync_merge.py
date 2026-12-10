@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
@@ -24,7 +24,7 @@ from lifeprism.contexts.diary.infra import DiaryConflictSyncAdapter, DiarySyncAd
 from lifeprism.contexts.media.application import MediaService
 from lifeprism.contexts.media.domain import MediaAttachment, MediaKind, normalize_ext
 from lifeprism.contexts.media.infra import MediaSyncAdapter
-from lifeprism.contexts.sync.domain import BlobChunk, SyncChangesBatch
+from lifeprism.contexts.sync.domain import BlobChunk, SyncChangesBatch, SyncHello
 from lifeprism.shared import (
     SQLITE_INT64_MAX,
     ConflictError,
@@ -36,6 +36,7 @@ from lifeprism.shared import (
     Sha256Hex,
     SyncRow,
     SyncScalar,
+    UtcTimestamp,
     ValidationError,
     format_utc_us,
     lww_rank,
@@ -107,6 +108,10 @@ class _FakeBlobStore:
     def has(self, sha256: Sha256Hex) -> bool:
         return validate_sha256(str(sha256)) in self.blobs
 
+    def stat_size(self, sha256: Sha256Hex) -> int | None:
+        data = self.blobs.get(validate_sha256(str(sha256)))
+        return len(data) if data is not None else None
+
     def get(self, sha256: Sha256Hex, *, verify: bool = True) -> bytes | None:
         checked = validate_sha256(str(sha256))
         data = self.blobs.get(checked)
@@ -114,12 +119,51 @@ class _FakeBlobStore:
             raise DataIntegrityError("Corrupted fake blob")
         return data
 
+    def read_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> bytes | None:
+        checked = validate_sha256(str(sha256))
+        data = self.blobs.get(checked)
+        if data is None:
+            return None
+        if offset > len(data):
+            raise ValidationError(
+                f"Chunk offset {offset} exceeds blob size {len(data)}",
+                code="BLOB_OFFSET_OUT_OF_RANGE",
+            )
+        return data[offset : offset + length]
+
     def put(self, data: bytes, *, expected_sha256: Sha256Hex | None = None) -> Sha256Hex:
         actual = sha256_bytes(data)
         if expected_sha256 is not None and actual != validate_sha256(str(expected_sha256)):
             raise DataIntegrityError("Fake blob hash mismatch")
         self.blobs.setdefault(actual, data)
         return actual
+
+    def put_stream(
+        self,
+        chunks: Iterable[bytes],
+        *,
+        max_bytes: int | None = None,
+        expected_sha256: Sha256Hex | None = None,
+    ) -> tuple[Sha256Hex, int]:
+        buf = bytearray()
+        for chunk in chunks:
+            if not chunk:
+                continue
+            buf.extend(chunk)
+            if max_bytes is not None and len(buf) > max_bytes:
+                raise ValidationError(
+                    f"Streamed blob size exceeds limit {max_bytes} bytes",
+                    code="BLOB_TOO_LARGE",
+                )
+        raw = bytes(buf)
+        sha = self.put(raw, expected_sha256=expected_sha256)
+        return sha, len(raw)
 
     def missing_from(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]:
         unique = sorted({validate_sha256(str(s)) for s in sha256_list})
@@ -323,6 +367,67 @@ def test_media_entity_immutability_validation_and_service_guards() -> None:
     with pytest.raises(NotFoundError):
         svc.update_sort_order(m1.id, 1)
 
+    # Streaming attach_stream + stat_blob + read_blob_chunk + metadata-before-stream guard
+    stream_consumed = False
+
+    def _fail_if_read() -> Generator[bytes]:
+        nonlocal stream_consumed
+        stream_consumed = True
+        yield b"should-never-be-read"
+
+    with pytest.raises(ValidationError):
+        svc.attach_stream(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            chunks=_fail_if_read(),
+            media_kind="video",
+            ext="bad!ext",
+            mime_type="video/mp4",
+        )
+    assert not stream_consumed
+
+    with pytest.raises(ConflictError):
+        svc.attach_stream(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            chunks=_fail_if_read(),
+            media_kind="video",
+            ext="mp4",
+            mime_type="video/mp4",
+            attachment_id=m1.id,
+        )
+    assert not stream_consumed
+
+    streamed = svc.attach_stream(
+        owner_type="diary",
+        owner_id="2026-12-08",
+        chunks=[b"abc", b"", b"defgh"],
+        media_kind="video",
+        ext="MP4",
+        mime_type="video/mp4",
+        max_bytes=16,
+    )
+    assert streamed.size_bytes == 8
+    assert streamed.sha256 == sha256_bytes(b"abcdefgh")
+    assert svc.stat_blob(streamed.sha256) == 8
+    assert svc.read_blob_chunk(streamed.sha256, offset=2, length=4) == b"cdef"
+    assert svc.read_blob_chunk(streamed.sha256, offset=6, length=10) == b"gh"
+    assert svc.stat_blob(sha256_bytes(b"missing")) is None
+    with pytest.raises(ValidationError):
+        svc.stat_blob(Sha256Hex("bad"))
+    with pytest.raises(ValidationError):
+        svc.read_blob_chunk(streamed.sha256, offset=0, length=0)
+    with pytest.raises(ValidationError, match="exceeds limit"):
+        svc.attach_stream(
+            owner_type="diary",
+            owner_id="2026-12-08",
+            chunks=[b"1234", b"5678"],
+            media_kind="video",
+            ext="mp4",
+            mime_type="video/mp4",
+            max_bytes=5,
+        )
+
 
 def test_sync_row_batch_blob_chunk_and_adapter_boundary_validation() -> None:
     ts = format_utc_us(datetime(2026, 12, 8, 10, 0, 0, tzinfo=UTC))
@@ -364,6 +469,54 @@ def test_sync_row_batch_blob_chunk_and_adapter_boundary_validation() -> None:
             created_at=ts,
             updated_at=ts,
             updated_by=actor,
+        )
+
+    # Cross-language canonical_json parity: -0.0 -> 0.0 and '/' never escaped (Swift contract)
+    neg_zero = SyncRow(
+        table="mood",
+        pk="m1",
+        payload={"score": -0.0, "mime": "image/jpeg"},
+        created_at=ts,
+        updated_at=ts,
+        updated_by=actor,
+    )
+    pos_zero = SyncRow(
+        table="mood",
+        pk="m1",
+        payload={"score": 0.0, "mime": "image/jpeg"},
+        created_at=ts,
+        updated_at=ts,
+        updated_by=actor,
+    )
+    assert neg_zero.canonical_json() == pos_zero.canonical_json()
+    assert neg_zero.canonical_hash() == pos_zero.canonical_hash()
+    assert '"image/jpeg"' in neg_zero.canonical_json()
+    assert "\\/" not in neg_zero.canonical_json()
+
+    # SyncHello wire validation (server_time_utc & sorted deduplicated registered_tables)
+    hello = SyncHello(
+        instance_id=actor,
+        protocol_version=1,
+        current_sync_seq=3,
+        server_time_utc=ts,
+        registered_tables=("media_attachments", "diary"),
+    )
+    assert hello.registered_tables == ("diary", "media_attachments")
+    with pytest.raises(ValueError, match="Duplicate table"):
+        SyncHello(
+            instance_id=actor,
+            protocol_version=1,
+            current_sync_seq=0,
+            server_time_utc=ts,
+            registered_tables=("diary", "diary"),
+        )
+    with pytest.raises(ValueError, match="canonical UTC"):
+        SyncHello(
+            instance_id=actor,
+            protocol_version=1,
+            current_sync_seq=0,
+            server_time_utc=UtcTimestamp("2026-12-08"),
+            registered_tables=("diary",),
         )
 
     # BlobChunk wire consistency checks

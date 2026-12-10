@@ -37,11 +37,13 @@ from lifeprism.shared.time import (
     format_utc_us,
     hlc_next,
     parse_utc_us,
+    utc_abs_diff_exceeds,
 )
 from lifeprism.shared.uow import UnitOfWork
 from lifeprism.shared.validation import (
     SQLITE_INT64_MAX,
     normalize_lf,
+    require_ascii_device_prefix,
     require_identifier,
     require_sqlite_non_neg_int,
     require_valid_utf8,
@@ -96,11 +98,13 @@ __all__ = [
     "normalize_lf",
     "parse_local_date",
     "parse_utc_us",
+    "require_ascii_device_prefix",
     "require_identifier",
     "require_sqlite_non_neg_int",
     "require_valid_utf8",
     "sha256_bytes",
     "sha256_text",
+    "utc_abs_diff_exceeds",
     "validate_sha256",
     "vv_eq",
     "vv_get",

@@ -89,6 +89,8 @@ class InMemorySyncTransport:
         drop_next_push_ack: bool = False,
         protocol_version_override: int | None = None,
         hello_seq_override: int | None = None,
+        hello_time_override: UtcTimestamp | None = None,
+        hello_tables_override: tuple[str, ...] | None = None,
         override_pull_from_id: InstanceId | None = None,
         override_pull_max_seq: int | None = None,
         override_push_host_id: InstanceId | None = None,
@@ -105,6 +107,8 @@ class InMemorySyncTransport:
         self.drop_next_push_ack = drop_next_push_ack
         self.protocol_version_override = protocol_version_override
         self.hello_seq_override = hello_seq_override
+        self.hello_time_override = hello_time_override
+        self.hello_tables_override = hello_tables_override
         self.override_pull_from_id = override_pull_from_id
         self.override_pull_max_seq = override_pull_max_seq
         self.override_push_host_id = override_push_host_id
@@ -132,6 +136,10 @@ class InMemorySyncTransport:
             h = replace(h, protocol_version=self.protocol_version_override)
         if self.hello_seq_override is not None:
             h = replace(h, current_sync_seq=self.hello_seq_override)
+        if self.hello_time_override is not None:
+            h = replace(h, server_time_utc=self.hello_time_override)
+        if self.hello_tables_override is not None:
+            h = replace(h, registered_tables=self.hello_tables_override)
         return h
 
     def pull_changes(
@@ -351,6 +359,131 @@ def test_local_blob_store_streaming_dedup_dir_symlink_tamper_bitrot_and_retry(
         store.partial_path_for(digest)
     with pytest.raises(DataIntegrityError, match="Symlink"):
         store.put(payload, expected_sha256=digest)
+
+
+def test_local_blob_store_concurrent_partial_uploads_and_media_streaming(tmp_path: Path) -> None:
+    store = LocalBlobStore(tmp_path / "blobs", retry_sleep=lambda _s: None)
+    chunk0 = b"chunk-zero-" * 1024  # 11 KiB
+    chunk1 = b"chunk-one--" * 1024  # 11 KiB
+    full_payload = chunk0 + chunk1
+    sha = sha256_bytes(full_payload)
+
+    # Empty chunk rejected without creating a stale 0-byte .part file
+    with pytest.raises(ValidationError, match="non-empty") as empty_err:
+        store.write_chunk(sha, offset=0, data=b"", expected_total_size=len(full_payload))
+    assert empty_err.value.code == "BLOB_CHUNK_EMPTY"
+    assert store.partial_size(sha) == 0
+    assert not store.partial_path_for(sha).exists()
+
+    # 8 concurrent retries at offset=0: strictly ONE succeeds, 7 fail with BLOB_OFFSET_MISMATCH
+    worker_count = 8
+    barrier = threading.Barrier(worker_count)
+    successes: list[int] = []
+    mismatches: list[str] = []
+    unexpected: list[BaseException] = []
+    res_lock = threading.Lock()
+
+    def _race_chunk0() -> None:
+        barrier.wait(timeout=5.0)
+        try:
+            new_off = store.write_chunk(
+                sha,
+                offset=0,
+                data=chunk0,
+                expected_total_size=len(full_payload),
+            )
+            with res_lock:
+                successes.append(new_off)
+        except ValidationError as exc:
+            with res_lock:
+                mismatches.append(exc.code)
+        except BaseException as exc:  # pragma: no cover - defensive failure capture
+            with res_lock:
+                unexpected.append(exc)
+
+    threads = [threading.Thread(target=_race_chunk0) for _ in range(worker_count)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+
+    assert not unexpected
+    assert successes == [len(chunk0)]
+    assert mismatches == ["BLOB_OFFSET_MISMATCH"] * (worker_count - 1)
+    assert store.partial_size(sha) == len(chunk0)
+
+    # Complete second chunk and verify concurrent finalize + stale write never corrupt final blob
+    assert store.write_chunk(
+        sha,
+        offset=len(chunk0),
+        data=chunk1,
+        expected_total_size=len(full_payload),
+    ) == len(full_payload)
+    fin_barrier = threading.Barrier(2)
+    fin_results: list[str] = []
+    fin_errors: list[BaseException] = []
+
+    def _finalize() -> None:
+        fin_barrier.wait(timeout=5.0)
+        try:
+            committed = store.finalize_partial(sha, expected_total_size=len(full_payload))
+            with res_lock:
+                fin_results.append(str(committed))
+        except BaseException as exc:
+            with res_lock:
+                fin_errors.append(exc)
+
+    def _stale_retry() -> None:
+        fin_barrier.wait(timeout=5.0)
+        try:
+            store.write_chunk(
+                sha,
+                offset=len(chunk0),
+                data=chunk1,
+                expected_total_size=len(full_payload),
+            )
+        except (ValidationError, DataIntegrityError):
+            pass
+        except BaseException as exc:
+            with res_lock:
+                fin_errors.append(exc)
+
+    t1 = threading.Thread(target=_finalize)
+    t2 = threading.Thread(target=_stale_retry)
+    t1.start()
+    t2.start()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+    assert not fin_errors
+    assert fin_results == [str(sha)]
+    assert store.get(sha, verify=True) == full_payload
+
+    # LocalBlobStore.put_stream: dedup + max_bytes / hash-mismatch temp cleanup
+    s_sha, s_len = store.put_stream([chunk0, b"", chunk1], max_bytes=len(full_payload))
+    assert (s_sha, s_len) == (sha, len(full_payload))
+
+    with pytest.raises(ValidationError, match="exceeds limit"):
+        store.put_stream([b"123456", b"7890"], max_bytes=8)
+    with pytest.raises(DataIntegrityError, match="SHA-256 mismatch"):
+        store.put_stream([b"abc"], expected_sha256=sha256_bytes(b"xyz"))
+    partial_dir = tmp_path / "blobs" / ".partial"
+    assert list(partial_dir.glob(".ingest.*.tmp")) == []
+
+    # End-to-end MediaService streaming ingest & HTTP-Range chunk reads via AppContainer
+    clk = _MutableClock()
+    with _build_node(tmp_path / "node", "win", clk, enable_mirror=False) as app:
+        att = app.media_service.attach_stream(
+            owner_type="diary",
+            owner_id="2026-12-09",
+            chunks=[b"01234567", b"89abcdef"],
+            media_kind="video",
+            ext="mp4",
+            mime_type="video/mp4",
+        )
+        assert att.size_bytes == 16
+        assert app.media_service.stat_blob(att.sha256) == 16
+        assert app.media_service.read_blob_chunk(att.sha256, offset=4, length=6) == b"456789"
+        assert app.media_service.read_blob_chunk(att.sha256, offset=12, length=10) == b"cdef"
 
 
 @pytest.mark.parametrize("backend_kind", ["fake", "sqlite"])
@@ -697,8 +830,8 @@ def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: 
         hook_b = _RecordingMoodHook()
         store_a = SqliteSyncStore(db_a, adapters=(adapter,))
         store_b = SqliteSyncStore(db_b, adapters=(adapter,))
-        eng_a = SyncEngine(store=store_a, uow=db_a)
-        eng_b = SyncEngine(store=store_b, uow=db_b, post_sync_hooks=(hook_b,))
+        eng_a = SyncEngine(store=store_a, uow=db_a, clock=clk)
+        eng_b = SyncEngine(store=store_b, uow=db_b, clock=clk, post_sync_hooks=(hook_b,))
 
         ts1 = str(format_utc_us(clk.now_utc()))
         with db_a.transaction() as conn:
@@ -939,6 +1072,7 @@ def test_resumable_chunked_blob_download_upload_corruption_and_decoupled_sync(
         tiny_eng = SyncEngine(
             store=win.sync_store,
             uow=win.db,
+            clock=clk,
             blobs=win.blob_store,
             blob_chunk_bytes=4,
             max_chunk_bytes=4,
@@ -947,6 +1081,8 @@ def test_resumable_chunked_blob_download_upload_corruption_and_decoupled_sync(
             tiny_eng.read_blob_chunk(dl_att.sha256, offset=0, length=5)
         with pytest.raises(ValidationError, match="exceeds blob size"):
             tiny_eng.read_blob_chunk(dl_att.sha256, offset=999, length=4)
+        with pytest.raises(ValidationError, match="non-empty"):
+            tiny_eng.store_blob_chunk(dl_att.sha256, offset=0, data=b"")
         with pytest.raises(ValidationError, match="Chunk size"):
             tiny_eng.store_blob_chunk(dl_att.sha256, offset=0, data=b"12345")
         with pytest.raises(ValidationError, match="Expected chunk offset"):
@@ -1022,7 +1158,7 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         with pytest.raises(ValidationError, match="Invalid SHA-256"):
             win.sync_engine.finalize_blob_upload(Sha256Hex("bad"))
 
-        no_blob_engine = SyncEngine(store=ios.sync_store, uow=ios.db, blobs=None)
+        no_blob_engine = SyncEngine(store=ios.sync_store, uow=ios.db, clock=clk, blobs=None)
         dummy_sha = sha256_bytes(b"dummy")
         assert no_blob_engine.missing_blobs([dummy_sha]) == []
         assert no_blob_engine.read_blob_chunk(dummy_sha, offset=0, length=8) is None
@@ -1276,9 +1412,35 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert bad_date not in win.last_mirror_hook_errors
 
+        # 12. Handshake guards: clock skew (> 15m) & registered_tables mismatch reject before pull
+        far_future = format_utc_us(clk.now_utc() + timedelta(minutes=16))
+        far_past = format_utc_us(clk.now_utc() - timedelta(minutes=16))
+        exact_edge = format_utc_us(clk.now_utc() + timedelta(minutes=15))
+        with pytest.raises(ConflictError, match="Clock skew") as skew_hi:
+            ios.sync_engine.sync_with(
+                InMemorySyncTransport(win.sync_engine, hello_time_override=far_future)
+            )
+        assert skew_hi.value.code == "CLOCK_SKEW_TOO_LARGE"
+        with pytest.raises(ConflictError, match="Clock skew") as skew_lo:
+            ios.sync_engine.sync_with(
+                InMemorySyncTransport(win.sync_engine, hello_time_override=far_past)
+            )
+        assert skew_lo.value.code == "CLOCK_SKEW_TOO_LARGE"
+        edge_tx = InMemorySyncTransport(win.sync_engine, hello_time_override=exact_edge)
+        assert ios.sync_engine.sync_with(edge_tx).converged is True
+
+        with pytest.raises(ConflictError, match="table schema mismatch") as tbl_err:
+            ios.sync_engine.sync_with(
+                InMemorySyncTransport(
+                    win.sync_engine,
+                    hello_tables_override=("diary", "diary_conflict_copies"),
+                )
+            )
+        assert tbl_err.value.code == "SYNC_TABLES_MISMATCH"
+
         old_ios_id = ios.instance_id
 
-    # 12. Single-device reinstall (new instance_id epoch) re-syncs cleanly
+    # 13. Single-device reinstall (new instance_id epoch) re-syncs cleanly
     with (
         _build_node(
             tmp_path / "ios_reinstalled", "ios", clk, enable_mirror=False, blob_chunk_bytes=16

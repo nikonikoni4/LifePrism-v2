@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
     DEFAULT_MAX_BLOB_BYTES,
+    DEFAULT_MAX_CLOCK_SKEW_SECONDS,
     MAX_BLOB_CHUNK_BYTES,
     MAX_SYNC_ROUNDS,
     SYNC_PROTOCOL_VERSION,
@@ -22,14 +23,17 @@ from lifeprism.contexts.sync.domain import (
     SyncTransportPort,
 )
 from lifeprism.shared import (
+    ClockPort,
     ConflictError,
     DataIntegrityError,
     InstanceId,
     Sha256Hex,
     UnitOfWork,
     ValidationError,
+    format_utc_us,
     require_identifier,
     require_sqlite_non_neg_int,
+    utc_abs_diff_exceeds,
     validate_sha256,
 )
 
@@ -97,12 +101,14 @@ class SyncEngine:
         *,
         store: SyncStorePort,
         uow: UnitOfWork,
+        clock: ClockPort,
         blobs: SyncBlobPort | None = None,
         pre_sync_hooks: Sequence[PreSyncHookPort] = (),
         post_sync_hooks: Sequence[PostSyncHookPort] = (),
         max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES,
         blob_chunk_bytes: int = DEFAULT_BLOB_CHUNK_BYTES,
         max_chunk_bytes: int = MAX_BLOB_CHUNK_BYTES,
+        max_clock_skew_seconds: int | None = DEFAULT_MAX_CLOCK_SKEW_SECONDS,
     ) -> None:
         if isinstance(max_blob_bytes, bool) or max_blob_bytes < 1:
             raise ValueError(f"max_blob_bytes must be int >= 1, got {max_blob_bytes!r}")
@@ -116,14 +122,22 @@ class SyncEngine:
             raise ValueError(
                 f"blob_chunk_bytes must be int in [1, {max_chunk_bytes}], got {blob_chunk_bytes!r}"
             )
+        if max_clock_skew_seconds is not None and (
+            isinstance(max_clock_skew_seconds, bool) or max_clock_skew_seconds < 0
+        ):
+            raise ValueError(
+                f"max_clock_skew_seconds must be int >= 0 or None, got {max_clock_skew_seconds!r}"
+            )
         self._store = store
         self._uow = uow
+        self._clock = clock
         self._blobs = blobs
         self._pre_sync_hooks = tuple(pre_sync_hooks)
         self._post_sync_hooks = tuple(post_sync_hooks)
         self._max_blob_bytes = max_blob_bytes
         self._blob_chunk_bytes = blob_chunk_bytes
         self._max_chunk_bytes = max_chunk_bytes
+        self._max_clock_skew_seconds = max_clock_skew_seconds
         self._sync_lock = threading.Lock()
 
     @property
@@ -178,6 +192,8 @@ class SyncEngine:
             instance_id=self._store.instance_id,
             protocol_version=SYNC_PROTOCOL_VERSION,
             current_sync_seq=self._store.current_sync_seq(),
+            server_time_utc=format_utc_us(self._clock.now_utc()),
+            registered_tables=tuple(sorted(self._store.registered_tables)),
         )
 
     def handle_pull(self, peer_instance_id: InstanceId, since_seq: int) -> SyncChangesBatch:
@@ -302,6 +318,11 @@ class SyncEngine:
         """Stage one contiguous upload chunk for an actively referenced blob."""
         blobs, checked, expected_size = self._require_active_blob_size(sha256)
         checked_offset = _validate_seq(offset, "offset")
+        if not data:
+            raise ValidationError(
+                f"Chunk data must be non-empty for {checked}",
+                code="BLOB_CHUNK_EMPTY",
+            )
         if len(data) > self._max_chunk_bytes:
             raise ValidationError(
                 f"Chunk size {len(data)} exceeds limit {self._max_chunk_bytes}",
@@ -391,6 +412,29 @@ class SyncEngine:
             self._store.instance_id,
             label="peer instance_id",
         )
+        if self._max_clock_skew_seconds is not None:
+            local_now = format_utc_us(self._clock.now_utc())
+            if utc_abs_diff_exceeds(
+                local_now,
+                peer_hello.server_time_utc,
+                self._max_clock_skew_seconds,
+            ):
+                raise ConflictError(
+                    f"Clock skew between local ({local_now}) and peer {peer_id} "
+                    f"({peer_hello.server_time_utc}) exceeds {self._max_clock_skew_seconds}s; "
+                    f"refusing sync to prevent HLC poisoning",
+                    code="CLOCK_SKEW_TOO_LARGE",
+                )
+        local_tables = frozenset(self._store.registered_tables)
+        peer_tables = frozenset(peer_hello.registered_tables)
+        if peer_tables != local_tables:
+            local_only = sorted(local_tables - peer_tables)
+            peer_only = sorted(peer_tables - local_tables)
+            raise ConflictError(
+                f"Sync table schema mismatch with peer {peer_id}: "
+                f"local_only={local_only}, peer_only={peer_only}",
+                code="SYNC_TABLES_MISMATCH",
+            )
 
         initial_cursor = self._store.get_cursor(peer_id)
         if peer_hello.current_sync_seq < initial_cursor.last_pulled_seq:

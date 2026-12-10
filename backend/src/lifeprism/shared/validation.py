@@ -29,6 +29,19 @@ def require_identifier(value: str, label: str) -> str:
     return value
 
 
+def require_ascii_device_prefix(value: str, label: str = "device_prefix") -> str:
+    """Ensure device_prefix is printable non-whitespace ASCII excluding '#'.
+
+    Guarantees generated instance_id values (`<prefix>#<uuid>`) have identical sort order
+    across Python str, Swift String, and SQLite BINARY comparisons.
+    """
+    if not value or any(ord(ch) < 33 or ord(ch) > 126 or ch == "#" for ch in value):
+        raise ValueError(
+            f"{label} must be non-empty printable ASCII without whitespace or '#', got {value!r}"
+        )
+    return value
+
+
 def require_sqlite_non_neg_int(value: object, label: str) -> int:
     """Ensure a value is an exact int (not bool) within SQLite signed 64-bit [0, 2^63 - 1]."""
     if isinstance(value, bool) or not isinstance(value, int):

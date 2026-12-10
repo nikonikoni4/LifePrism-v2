@@ -27,11 +27,13 @@ from lifeprism.shared import (
     normalize_lf,
     parse_local_date,
     parse_utc_us,
+    require_ascii_device_prefix,
     require_identifier,
     require_sqlite_non_neg_int,
     require_valid_utf8,
     sha256_bytes,
     sha256_text,
+    utc_abs_diff_exceeds,
     validate_sha256,
     vv_eq,
     vv_get,
@@ -258,6 +260,23 @@ def test_shared_validation_helpers_and_vv_hardening() -> None:
     for bad_int in (True, False, -1, 1.5, "1", SQLITE_INT64_MAX + 1):
         with pytest.raises(ValueError, match=r"not bool|between 0"):
             require_sqlite_non_neg_int(bad_int, "seq")
+
+    assert require_ascii_device_prefix("win-dev_01.a") == "win-dev_01.a"
+    for bad_prefix in ("", "   ", " win", "win ", "win 1", "win#1", "电脑", "win\ud800", "win\n"):
+        with pytest.raises(ValueError, match="printable ASCII"):
+            require_ascii_device_prefix(bad_prefix)
+
+    t0 = format_utc_us(datetime(2026, 12, 8, 10, 0, 0, tzinfo=UTC))
+    t_exact = format_utc_us(datetime(2026, 12, 8, 10, 15, 0, tzinfo=UTC))
+    t_over = format_utc_us(datetime(2026, 12, 8, 10, 15, 0, 1, tzinfo=UTC))
+    assert not utc_abs_diff_exceeds(t0, t_exact, 900)
+    assert not utc_abs_diff_exceeds(t_exact, t0, 900)
+    assert utc_abs_diff_exceeds(t0, t_over, 900)
+    assert utc_abs_diff_exceeds(t_over, t0, 900)
+    with pytest.raises(ValueError, match="max_seconds"):
+        utc_abs_diff_exceeds(t0, t0, -1)
+    with pytest.raises(ValueError, match="max_seconds"):
+        utc_abs_diff_exceeds(t0, t0, cast(int, True))
 
     for bad_actor in ("", "   ", " win#1 ", "win\ud800"):
         with pytest.raises(ValueError, match=r"non-empty|valid UTF-8"):

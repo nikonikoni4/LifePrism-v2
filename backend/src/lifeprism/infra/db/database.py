@@ -13,6 +13,7 @@ from lifeprism.infra.config.settings import guard_not_real_user_data
 from lifeprism.infra.db.migrator import AppliedMigration, apply_migrations, list_applied_migrations
 from lifeprism.shared.ids import InstanceId
 from lifeprism.shared.time import ClockPort, SystemClock
+from lifeprism.shared.validation import require_ascii_device_prefix
 
 
 class Database:
@@ -35,14 +36,7 @@ class Database:
         migrations_dir: Path | None = None,
         allow_real_user_data: bool = False,
     ) -> None:
-        if not device_prefix or device_prefix != device_prefix.strip() or "#" in device_prefix:
-            raise ValueError(
-                f"device_prefix must be trimmed, non-empty, and exclude '#': {device_prefix!r}"
-            )
-        try:
-            device_prefix.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise ValueError("device_prefix must be valid UTF-8") from exc
+        require_ascii_device_prefix(device_prefix, "device_prefix")
         raw_path = str(db_path).strip()
         if not raw_path:
             raise ValueError("db_path must be a non-empty file path or ':memory:'")

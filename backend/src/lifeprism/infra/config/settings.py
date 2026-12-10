@@ -5,6 +5,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from lifeprism.shared.validation import require_ascii_device_prefix
+
 _PROTECTED_APP_NAMES = (
     "LifePrism",
     "LifeWatch-AI",
@@ -127,18 +129,7 @@ class Settings:
     allow_real_user_data: bool = False
 
     def __post_init__(self) -> None:
-        if (
-            not self.device_prefix
-            or self.device_prefix != self.device_prefix.strip()
-            or "#" in self.device_prefix
-        ):
-            raise ValueError(
-                f"device_prefix must be trimmed, non-empty, and exclude '#': {self.device_prefix!r}"
-            )
-        try:
-            self.device_prefix.encode("utf-8")
-        except UnicodeEncodeError as exc:
-            raise ValueError("device_prefix must be valid UTF-8") from exc
+        require_ascii_device_prefix(self.device_prefix, "device_prefix")
         clean_dir = (
             _resolve_clean(self.paths.data_dir)
             if self.allow_real_user_data

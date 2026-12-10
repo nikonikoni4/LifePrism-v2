@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from lifeprism.contexts.media.domain import (
     BlobStorePort,
     MediaAttachment,
@@ -22,6 +24,9 @@ from lifeprism.shared import (
     sha256_bytes,
     validate_sha256,
 )
+
+DEFAULT_MAX_MEDIA_BLOB_BYTES = 512 * 1024 * 1024
+_PROBE_SHA256 = Sha256Hex("0" * 64)
 
 
 class MediaService:
@@ -92,6 +97,70 @@ class MediaService:
                 )
             return self._media.save(candidate)
 
+    def attach_stream(
+        self,
+        *,
+        owner_type: str,
+        owner_id: str,
+        chunks: Iterable[bytes],
+        media_kind: MediaKind,
+        ext: str,
+        mime_type: str,
+        max_bytes: int = DEFAULT_MAX_MEDIA_BLOB_BYTES,
+        sort_order: int = 0,
+        transcript_text: str | None = None,
+        attachment_id: str | None = None,
+    ) -> MediaAttachment:
+        """Validate metadata strictly BEFORE streaming chunks to disk, then commit DB row."""
+        try:
+            checked_max = require_sqlite_non_neg_int(max_bytes, "max_bytes")
+            clean_ext = normalize_ext(ext)
+            probe = MediaAttachment.create(
+                owner_type=owner_type,
+                owner_id=owner_id,
+                sha256=_PROBE_SHA256,
+                media_kind=media_kind,
+                ext=clean_ext,
+                mime_type=mime_type,
+                size_bytes=0,
+                now_utc=self._clock.now_utc(),
+                actor=self._instance_id,
+                sort_order=sort_order,
+                transcript_text=transcript_text,
+                attachment_id=attachment_id,
+            )
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_MEDIA_ATTACHMENT") from exc
+
+        if attachment_id is not None and self._media.get(probe.id) is not None:
+            raise ConflictError(
+                f"Media attachment already exists: {probe.id}",
+                code="DUPLICATE_MEDIA_ID",
+            )
+
+        digest, total_size = self._blobs.put_stream(chunks, max_bytes=checked_max)
+        candidate = MediaAttachment.create(
+            owner_type=owner_type,
+            owner_id=owner_id,
+            sha256=digest,
+            media_kind=media_kind,
+            ext=clean_ext,
+            mime_type=mime_type,
+            size_bytes=total_size,
+            now_utc=self._clock.now_utc(),
+            actor=self._instance_id,
+            sort_order=sort_order,
+            transcript_text=transcript_text,
+            attachment_id=probe.id,
+        )
+        with self._uow.transaction():
+            if attachment_id is not None and self._media.get(candidate.id) is not None:
+                raise ConflictError(
+                    f"Media attachment already exists: {candidate.id}",
+                    code="DUPLICATE_MEDIA_ID",
+                )
+            return self._media.save(candidate)
+
     def get_attachment(self, attachment_id: str) -> MediaAttachment | None:
         """Fetch an active media attachment by ID (pure read)."""
         try:
@@ -103,6 +172,14 @@ class MediaService:
             return None
         return item
 
+    def stat_blob(self, sha256: Sha256Hex) -> int | None:
+        """Return local blob byte length without reading payload into RAM (for HTTP Range)."""
+        try:
+            checked = validate_sha256(str(sha256))
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_SHA256") from exc
+        return self._blobs.stat_size(checked)
+
     def read_blob(self, sha256: Sha256Hex, *, verify: bool = True) -> bytes | None:
         """Read verified raw blob bytes by SHA-256 (returns None if not yet synced locally)."""
         try:
@@ -110,6 +187,27 @@ class MediaService:
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_SHA256") from exc
         return self._blobs.get(checked, verify=verify)
+
+    def read_blob_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+    ) -> bytes | None:
+        """Read a constant-memory byte slice `[offset, offset + length)` for streaming/Range IO."""
+        try:
+            checked = validate_sha256(str(sha256))
+            checked_offset = require_sqlite_non_neg_int(offset, "offset")
+            checked_length = require_sqlite_non_neg_int(length, "length")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+        if checked_length < 1:
+            raise ValidationError(
+                f"Chunk length must be >= 1, got {length!r}",
+                code="INVALID_CHUNK_RANGE",
+            )
+        return self._blobs.read_chunk(checked, offset=checked_offset, length=checked_length)
 
     def list_for_owner(
         self,
