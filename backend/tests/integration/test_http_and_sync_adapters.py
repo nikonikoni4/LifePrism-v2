@@ -715,7 +715,11 @@ def test_http_sync_transport_guards_proxy_streaming_404_has_more_and_nan(
         real_client_init(self_c, *args, **kwargs)
 
     monkeypatch.setattr(httpx.Client, "__init__", _spy_client_init)
-    with HttpSyncTransport(base_url="http://192.168.1.10:8765", bearer_token=test_auth_hdr):
+    with HttpSyncTransport(
+        base_url="https://192.168.1.10:8765",
+        pinned_cert_fingerprint="a" * 64,
+        bearer_token=test_auth_hdr,
+    ):
         pass
     monkeypatch.undo()
     assert len(captured_kwargs) == 1

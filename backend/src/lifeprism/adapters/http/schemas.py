@@ -1,10 +1,17 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
 
 from lifeprism.contexts.diary.domain import DiaryConflictCopy, DiaryEntry, MirrorAction
 from lifeprism.contexts.media.domain import MediaAttachment, MediaKind
-from lifeprism.contexts.sync.domain import PairedPeer, PairingChallenge
+from lifeprism.contexts.sync.domain import (
+    MDNS_SERVICE_TYPE,
+    SYNC_PROTOCOL_VERSION,
+    PairedPeer,
+    PairingChallenge,
+)
 
 
 class HealthResponse(BaseModel):
@@ -192,4 +199,64 @@ class PairedPeerResponse(BaseModel):
             last_seen_at=str(peer.last_seen_at) if peer.last_seen_at is not None else None,
             revoked_at=str(peer.revoked_at) if peer.revoked_at is not None else None,
             is_revoked=peer.is_revoked,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class SyncHostRuntimeInfo:
+    """Read-only runtime snapshot of the LAN Sync Host injected into local Electron API."""
+
+    enabled: bool
+    port: int | None = None
+    tls_fingerprint: str | None = None
+    mdns_service_type: str = MDNS_SERVICE_TYPE
+    mdns_service_name: str | None = None
+    lan_addresses: tuple[str, ...] = ()
+    error_code: str | None = None
+    error_detail: str | None = None
+
+
+class SyncHostInfoResponse(BaseModel):
+    host_instance_id: str
+    protocol_version: int
+    enabled: bool
+    port: int | None
+    tls_fingerprint: str | None
+    mdns_service_type: str
+    mdns_service_name: str | None
+    lan_addresses: list[str]
+    error_code: str | None = None
+    error_detail: str | None = None
+
+    @classmethod
+    def from_runtime(
+        cls,
+        *,
+        host_instance_id: str,
+        info: SyncHostRuntimeInfo | None,
+    ) -> SyncHostInfoResponse:
+        if info is None:
+            return cls(
+                host_instance_id=host_instance_id,
+                protocol_version=SYNC_PROTOCOL_VERSION,
+                enabled=False,
+                port=None,
+                tls_fingerprint=None,
+                mdns_service_type=MDNS_SERVICE_TYPE,
+                mdns_service_name=None,
+                lan_addresses=[],
+                error_code=None,
+                error_detail=None,
+            )
+        return cls(
+            host_instance_id=host_instance_id,
+            protocol_version=SYNC_PROTOCOL_VERSION,
+            enabled=info.enabled,
+            port=info.port,
+            tls_fingerprint=info.tls_fingerprint,
+            mdns_service_type=info.mdns_service_type,
+            mdns_service_name=info.mdns_service_name,
+            lan_addresses=list(info.lan_addresses),
+            error_code=info.error_code,
+            error_detail=info.error_detail,
         )

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,7 +12,7 @@ from lifeprism.adapters.http.errors import register_domain_error_handlers
 from lifeprism.adapters.http.routes_diary import router as diary_router
 from lifeprism.adapters.http.routes_media import router as media_router
 from lifeprism.adapters.http.routes_sync_admin import router as sync_admin_router
-from lifeprism.adapters.http.schemas import HealthResponse
+from lifeprism.adapters.http.schemas import HealthResponse, SyncHostRuntimeInfo
 from lifeprism.bootstrap import AppContainer
 
 DEFAULT_LOCAL_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
@@ -29,16 +29,23 @@ def _parse_host_without_port(raw_host: str) -> str | None:
             return None
         host = cleaned[1:end_bracket]
         rest = cleaned[end_bracket + 1 :]
-        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+        if rest and (not rest.startswith(":") or not (rest[1:].isascii() and rest[1:].isdigit())):
             return None
         return host
     if cleaned.count(":") > 1:
         return None
     if ":" in cleaned:
         host, port = cleaned.rsplit(":", 1)
-        if not port.isdigit():
+        if not (port.isascii() and port.isdigit()):
             return None
         return host
+    return cleaned
+
+
+def _normalize_allowed_host(raw: str) -> str:
+    cleaned = raw.strip().lower()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        return cleaned[1:-1]
     return cleaned
 
 
@@ -71,13 +78,17 @@ class _LocalSecurityMiddleware:
         self._token_bytes = token_bytes
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        scope_type = scope["type"]
+        if scope_type not in {"http", "websocket"}:
             await self._app(scope, receive, send)
             return
 
         raw_host = _extract_scope_header(scope, b"host")
         parsed_host = _parse_host_without_port(raw_host) if raw_host is not None else None
         if parsed_host is None or parsed_host not in self._allowed_hosts:
+            if scope_type == "websocket":
+                await send({"type": "websocket.close", "code": 4403})
+                return
             resp = JSONResponse(
                 status_code=403,
                 content={
@@ -89,7 +100,7 @@ class _LocalSecurityMiddleware:
             return
 
         method: str = str(scope.get("method", "GET")).upper()
-        if self._token_bytes is not None and method != "OPTIONS":
+        if self._token_bytes is not None and (scope_type == "websocket" or method != "OPTIONS"):
             provided = _extract_scope_header(scope, b"x-lifeprism-token")
             if provided is not None:
                 provided = provided.strip()
@@ -102,6 +113,9 @@ class _LocalSecurityMiddleware:
                 provided.encode("utf-8"),
                 self._token_bytes,
             ):
+                if scope_type == "websocket":
+                    await send({"type": "websocket.close", "code": 4401})
+                    return
                 resp = JSONResponse(
                     status_code=401,
                     content={
@@ -123,11 +137,13 @@ def create_http_app(
     allow_insecure_no_auth: bool = False,
     allowed_origins: Sequence[str] = DEFAULT_LOCAL_CORS_ORIGINS,
     allowed_hosts: Sequence[str] = DEFAULT_LOCAL_ALLOWED_HOSTS,
+    sync_host_info: SyncHostRuntimeInfo | None = None,
+    sync_network_refresher: Callable[[], Awaitable[SyncHostRuntimeInfo]] | None = None,
 ) -> FastAPI:
     """Create the Electron-facing local REST API FastAPI application (Fail-Closed by default).
 
     - Requires `local_api_token` unless `allow_insecure_no_auth=True` is explicitly passed.
-    - Enforces `Host` header allowlist against DNS Rebinding.
+    - Enforces `Host` header allowlist against DNS Rebinding on both HTTP and WebSocket scopes.
     - Pure ASGI middleware avoids buffering overhead on large Range video streams.
     - Electron renders media tags by injecting `X-LifePrism-Token` in its main process.
     """
@@ -142,12 +158,14 @@ def create_http_app(
             raise ValueError("local_api_token must be a non-empty trimmed string")
         token_bytes = local_api_token.encode("utf-8")
 
-    normalized_hosts = frozenset(h.strip().lower() for h in allowed_hosts if h.strip())
+    normalized_hosts = frozenset(_normalize_allowed_host(h) for h in allowed_hosts if h.strip())
     if not normalized_hosts:
         raise ValueError("allowed_hosts must contain at least one host")
 
     app = FastAPI(title="LifePrism Local API", version="2.0.0")
     app.state.container = container
+    app.state.sync_host_info = sync_host_info
+    app.state.sync_network_refresher = sync_network_refresher
     register_domain_error_handlers(app)
 
     app.add_middleware(

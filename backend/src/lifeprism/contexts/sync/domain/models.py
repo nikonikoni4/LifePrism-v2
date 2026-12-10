@@ -16,6 +16,8 @@ from lifeprism.shared import (
 )
 
 SYNC_PROTOCOL_VERSION = 1
+# 14-char service name (<= 15-char RFC 6335 / Apple Bonjour limit).
+MDNS_SERVICE_TYPE = "_lifeprism-sync._tcp.local."
 MAX_SYNC_ROUNDS = 16
 DEFAULT_MAX_CLOCK_SKEW_SECONDS = 15 * 60  # 15-minute HLC poisoning guard during handshake
 DEFAULT_MAX_BLOB_BYTES = 512 * 1024 * 1024  # 512 MiB sanity ceiling per immutable blob

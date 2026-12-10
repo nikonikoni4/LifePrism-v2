@@ -7,6 +7,7 @@ from typing import Self, cast
 import httpx
 from pydantic import ValidationError as PydanticValidationError
 
+from lifeprism.adapters.sync.tls import build_pinned_sync_client
 from lifeprism.adapters.sync.wire import (
     BlobChunkAckResponse,
     BlobFinalizeResponse,
@@ -85,6 +86,8 @@ def claim_pairing_code(
     display_name: str,
     client_instance_id: InstanceId,
     base_url: str | None = None,
+    pinned_cert_fingerprint: str | None = None,
+    allow_insecure_http: bool = False,
     client: httpx.Client | None = None,
     timeout_s: float = 15.0,
 ) -> PairClaimResponse:
@@ -95,17 +98,17 @@ def claim_pairing_code(
         client_instance_id=str(client_instance_id),
     ).model_dump()
     if client is not None:
-        if base_url is not None:
-            raise ValueError("Provide exactly one of base_url or client")
+        if base_url is not None or pinned_cert_fingerprint is not None:
+            raise ValueError("Provide either client or base_url (+ pinned_cert_fingerprint)")
         resp = client.post("/sync/v1/pair/claim", json=req_body)
     else:
         if base_url is None:
             raise ValueError("Provide exactly one of base_url or client")
-        with httpx.Client(
-            base_url=base_url.rstrip("/"),
-            timeout=timeout_s,
-            trust_env=False,
-            follow_redirects=False,
+        with build_pinned_sync_client(
+            base_url=base_url,
+            pinned_cert_fingerprint=pinned_cert_fingerprint,
+            allow_insecure_http=allow_insecure_http,
+            timeout_s=timeout_s,
         ) as owned:
             resp = owned.post("/sync/v1/pair/claim", json=req_body)
     _raise_for_sync_response(resp)
@@ -116,10 +119,11 @@ def claim_pairing_code(
 
 
 class HttpSyncTransport:
-    """HTTP/HTTPS implementation of SyncTransportPort talking to a LifePrism LAN Sync Host.
+    """HTTPS/HTTP implementation of SyncTransportPort talking to a LifePrism LAN Sync Host.
 
-    Internal `httpx.Client` always disables `trust_env` and redirects so Windows system proxies
-    never hijack LAN sync traffic or leak Bearer credentials.
+    - Always disables `trust_env` and redirects so Windows system proxies cannot hijack LAN sync.
+    - Fail-closed TLS pinning: `https://` requires `pinned_cert_fingerprint`; `http://` is
+      refused unless `allow_insecure_http=True` is explicitly set in tests.
     """
 
     def __init__(
@@ -127,6 +131,8 @@ class HttpSyncTransport:
         *,
         bearer_token: str,
         base_url: str | None = None,
+        pinned_cert_fingerprint: str | None = None,
+        allow_insecure_http: bool = False,
         client: httpx.Client | None = None,
         timeout_s: float = 30.0,
     ) -> None:
@@ -135,17 +141,17 @@ class HttpSyncTransport:
         self._headers = {"Authorization": f"Bearer {bearer_token}"}
         self._owns_client = client is None
         if client is not None:
-            if base_url is not None:
-                raise ValueError("Provide exactly one of base_url or client")
+            if base_url is not None or pinned_cert_fingerprint is not None:
+                raise ValueError("Provide either client or base_url (+ pinned_cert_fingerprint)")
             self._client = client
         else:
             if base_url is None:
                 raise ValueError("Provide exactly one of base_url or client")
-            self._client = httpx.Client(
-                base_url=base_url.rstrip("/"),
-                timeout=timeout_s,
-                trust_env=False,
-                follow_redirects=False,
+            self._client = build_pinned_sync_client(
+                base_url=base_url,
+                pinned_cert_fingerprint=pinned_cert_fingerprint,
+                allow_insecure_http=allow_insecure_http,
+                timeout_s=timeout_s,
             )
 
     def close(self) -> None:

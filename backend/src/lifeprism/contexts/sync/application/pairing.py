@@ -59,6 +59,7 @@ class PairingService:
         uow: UnitOfWork,
         clock: ClockPort,
         host_instance_id: InstanceId,
+        default_cert_fingerprint: Sha256Hex | None = None,
     ) -> None:
         self._repo = repo
         self._uow = uow
@@ -66,6 +67,27 @@ class PairingService:
         self._host_instance_id = host_instance_id
         self._lock = threading.Lock()
         self._pending: dict[Sha256Hex, _PendingChallenge] = {}
+        self._default_cert_fingerprint: Sha256Hex | None = (
+            validate_sha256(str(default_cert_fingerprint))
+            if default_cert_fingerprint is not None
+            else None
+        )
+
+    @property
+    def default_cert_fingerprint(self) -> Sha256Hex | None:
+        with self._lock:
+            return self._default_cert_fingerprint
+
+    def set_default_cert_fingerprint(self, fingerprint: str | None) -> None:
+        """Bind or clear the active TLS leaf certificate fingerprint advertised in challenges."""
+        checked: Sha256Hex | None = None
+        if fingerprint is not None:
+            try:
+                checked = validate_sha256(fingerprint)
+            except ValueError as exc:
+                raise ValidationError(str(exc), code="INVALID_CERT_FINGERPRINT") from exc
+        with self._lock:
+            self._default_cert_fingerprint = checked
 
     def _evict_expired_locked(self, now_dt: datetime) -> None:
         expired = [k for k, entry in self._pending.items() if entry.expires_at <= now_dt]
@@ -102,6 +124,19 @@ class PairingService:
         code_hash = sha256_text(pair_code)
 
         with self._lock:
+            active_fp = self._default_cert_fingerprint
+            if active_fp is not None:
+                if checked_fp is not None and not hmac.compare_digest(
+                    str(checked_fp), str(active_fp)
+                ):
+                    raise ValidationError(
+                        "Requested cert_fingerprint does not match the active Sync Host TLS identity",
+                        code="CERT_FINGERPRINT_MISMATCH",
+                    )
+                effective_fp: Sha256Hex | None = active_fp
+            else:
+                effective_fp = checked_fp
+
             self._evict_expired_locked(now_dt)
             while len(self._pending) >= MAX_PENDING_CHALLENGES:
                 oldest_key = next(iter(self._pending))
@@ -113,7 +148,7 @@ class PairingService:
             host_instance_id=self._host_instance_id,
             protocol_version=SYNC_PROTOCOL_VERSION,
             expires_at=format_utc_us(expires_dt),
-            cert_fingerprint=checked_fp,
+            cert_fingerprint=effective_fp,
         )
 
     def claim_challenge(

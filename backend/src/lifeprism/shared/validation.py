@@ -29,16 +29,22 @@ def require_identifier(value: str, label: str) -> str:
     return value
 
 
-def require_ascii_device_prefix(value: str, label: str = "device_prefix") -> str:
-    """Ensure device_prefix is printable non-whitespace ASCII excluding '#'.
+MAX_DEVICE_PREFIX_LENGTH = 32
 
-    Guarantees generated instance_id values (`<prefix>#<uuid>`) have identical sort order
-    across Python str, Swift String, and SQLite BINARY comparisons.
+
+def require_ascii_device_prefix(value: str, label: str = "device_prefix") -> str:
+    """Ensure device_prefix is printable non-whitespace ASCII excluding '#' (<= 32 chars).
+
+    Guarantees generated instance_id values (`<prefix>#<12hex>`) have identical sort order
+    across Python str, Swift String, and SQLite BINARY comparisons, and fit inside both
+    X.509 CN (<= 64 chars) and RFC 6763 mDNS DNS labels (<= 63 chars).
     """
     if not value or any(ord(ch) < 33 or ord(ch) > 126 or ch == "#" for ch in value):
         raise ValueError(
             f"{label} must be non-empty printable ASCII without whitespace or '#', got {value!r}"
         )
+    if len(value) > MAX_DEVICE_PREFIX_LENGTH:
+        raise ValueError(f"{label} length {len(value)} exceeds maximum {MAX_DEVICE_PREFIX_LENGTH}")
     return value
 
 

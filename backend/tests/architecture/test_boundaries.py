@@ -25,6 +25,10 @@ FORBIDDEN_DOMAIN_PACKAGES = frozenset(
         "litellm",
         "openai",
         "httpx",
+        "httpcore",
+        "uvicorn",
+        "cryptography",
+        "zeroconf",
         "importlib",
     }
 )
@@ -46,6 +50,9 @@ FORBIDDEN_PURE_LAYER_PACKAGES = frozenset(
         "requests",
         "websockets",
         "zeroconf",
+        "cryptography",
+        "httpcore",
+        "uvicorn",
     }
 )
 FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
@@ -54,6 +61,8 @@ FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
         "starlette",
         "pydantic",
         "httpx",
+        "httpcore",
+        "uvicorn",
         "http",
         "urllib",
         "socket",
@@ -62,6 +71,7 @@ FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
         "requests",
         "websockets",
         "zeroconf",
+        "cryptography",
         "openai",
         "litellm",
         "sqlalchemy",
@@ -302,9 +312,76 @@ def _check_sync_is_business_agnostic(tree: ast.AST, mod_name: str) -> list[str]:
     return violations
 
 
+_HTTPX_ALL_CALLS = frozenset(
+    {
+        "Client",
+        "AsyncClient",
+        "HTTPTransport",
+        "AsyncHTTPTransport",
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "request",
+        "stream",
+    }
+)
+_HTTPX_CLIENT_CALLS = frozenset(
+    {
+        "Client",
+        "AsyncClient",
+        "get",
+        "post",
+        "put",
+        "patch",
+        "delete",
+        "head",
+        "options",
+        "request",
+        "stream",
+    }
+)
+_TLS_PINNING_MODULE = "lifeprism.adapters.sync.tls"
+
+
+def _extract_alias_maps(tree: ast.AST) -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
+    """Map local aliases to (top_module) and (module, symbol) for robust AST security checks."""
+    mod_aliases: dict[str, str] = {}
+    sym_aliases: dict[str, tuple[str, str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name
+                mod_aliases[local] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                sym_aliases[local] = (node.module, alias.name)
+    return mod_aliases, sym_aliases
+
+
+def _resolve_call_target(
+    func: ast.expr,
+    mod_aliases: dict[str, str],
+    sym_aliases: dict[str, tuple[str, str]],
+) -> tuple[str, str] | None:
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        resolved_mod = mod_aliases.get(func.value.id, func.value.id)
+        return (resolved_mod, func.attr)
+    if isinstance(func, ast.Name) and func.id in sym_aliases:
+        return sym_aliases[func.id]
+    return None
+
+
 def _check_adapter_security_ast(tree: ast.AST, mod_name: str) -> list[str]:
     """Enforce adapter security invariants: no BaseHTTPMiddleware and explicit trust_env=False."""
     violations: list[str] = []
+    mod_aliases, sym_aliases = _extract_alias_maps(tree)
     for node in ast.walk(tree):
         if (
             (isinstance(node, ast.Name) and node.id == "BaseHTTPMiddleware")
@@ -329,13 +406,18 @@ def _check_adapter_security_ast(tree: ast.AST, mod_name: str) -> list[str]:
                     f"{mod_name}:{node.lineno} must not use @app.middleware('http') "
                     f"(use pure ASGI middleware instead)"
                 )
+            target = _resolve_call_target(func, mod_aliases, sym_aliases)
             if (
                 _matches_prefix(mod_name, "lifeprism.adapters.sync")
-                and isinstance(func, ast.Attribute)
-                and isinstance(func.value, ast.Name)
-                and func.value.id == "httpx"
-                and func.attr == "Client"
+                and target is not None
+                and target[0] == "httpx"
+                and target[1] in _HTTPX_CLIENT_CALLS
             ):
+                if any(kw.arg is None for kw in node.keywords):
+                    violations.append(
+                        f"{mod_name}:{node.lineno} httpx.{target[1]}() in adapters.sync must not "
+                        f"unpack **kwargs (obscures trust_env / verify guards)"
+                    )
                 trust_env_kw = next(
                     (kw for kw in node.keywords if kw.arg == "trust_env"),
                     None,
@@ -347,9 +429,62 @@ def _check_adapter_security_ast(tree: ast.AST, mod_name: str) -> list[str]:
                 )
                 if not is_false:
                     violations.append(
-                        f"{mod_name}:{node.lineno} httpx.Client() in adapters.sync MUST pass "
+                        f"{mod_name}:{node.lineno} httpx.{target[1]}() in adapters.sync MUST pass "
                         f"trust_env=False so Windows system proxies cannot hijack LAN sync"
                     )
+    return violations
+
+
+def _check_tls_and_httpx_security_ast(tree: ast.AST, mod_name: str) -> list[str]:
+    """Enforce global TLS safety: no non-True httpx verify= and no CERT_NONE outside tls.py."""
+    violations: list[str] = []
+    mod_aliases, sym_aliases = _extract_alias_maps(tree)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            target = _resolve_call_target(node.func, mod_aliases, sym_aliases)
+            if target is not None and target[0] == "httpx" and target[1] in _HTTPX_ALL_CALLS:
+                verify_kw = next((kw for kw in node.keywords if kw.arg == "verify"), None)
+                if verify_kw is not None and not (
+                    isinstance(verify_kw.value, ast.Constant) and verify_kw.value.value is True
+                ):
+                    violations.append(
+                        f"{mod_name}:{node.lineno} must not pass non-True verify= to "
+                        f"httpx.{target[1]}(); use PinnedTlsTransport for self-signed pinning"
+                    )
+            if mod_name != _TLS_PINNING_MODULE and (
+                (target is not None and target == ("ssl", "_create_unverified_context"))
+                or (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "_create_unverified_context"
+                )
+            ):
+                violations.append(
+                    f"{mod_name}:{node.lineno} must not call _create_unverified_context outside "
+                    f"{_TLS_PINNING_MODULE}"
+                )
+
+        if mod_name != _TLS_PINNING_MODULE:
+            if (
+                (isinstance(node, ast.Attribute) and node.attr == "CERT_NONE")
+                or (isinstance(node, ast.Name) and node.id == "CERT_NONE")
+                or (isinstance(node, ast.alias) and node.name == "CERT_NONE")
+            ):
+                line = getattr(node, "lineno", 0)
+                violations.append(
+                    f"{mod_name}:{line} must not use ssl.CERT_NONE outside {_TLS_PINNING_MODULE}"
+                )
+            if isinstance(node, ast.Assign):
+                for assign_target in node.targets:
+                    if (
+                        isinstance(assign_target, ast.Attribute)
+                        and assign_target.attr == "check_hostname"
+                        and not (isinstance(node.value, ast.Constant) and node.value.value is True)
+                    ):
+                        violations.append(
+                            f"{mod_name}:{node.lineno} must not disable check_hostname outside "
+                            f"{_TLS_PINNING_MODULE}"
+                        )
     return violations
 
 
@@ -363,6 +498,7 @@ def _check_module_source(
     imports, dynamic_calls = _extract_imports_and_dynamic(tree, mod_name, is_package_init)
     parts = mod_name.split(".")
     violations: list[str] = []
+    violations.extend(_check_tls_and_httpx_security_ast(tree, mod_name))
 
     # 1. shared/ must stay completely free of outer layers, frameworks, and dynamic imports.
     if _matches_prefix(mod_name, "lifeprism.shared"):
@@ -379,12 +515,16 @@ def _check_module_source(
                     "lifeprism.contexts",
                     "lifeprism.workflows",
                     "lifeprism.bootstrap",
+                    "lifeprism.runtime",
+                    "lifeprism.cli",
                 ),
             ):
                 violations.append(f"{mod_name} must not import outer layer {imp!r}")
 
-    # 2. infra/ must never depend upward on contexts, adapters, workflows, or bootstrap.
+    # 2. infra/ must never depend upward on contexts, adapters, workflows, or top-level runners.
     if _matches_prefix(mod_name, "lifeprism.infra"):
+        for dyn in dynamic_calls:
+            violations.append(f"{mod_name} (infra) must not use dynamic import {dyn!r}")
         for imp in imports:
             if _matches_any_prefix(
                 imp,
@@ -393,6 +533,8 @@ def _check_module_source(
                     "lifeprism.adapters",
                     "lifeprism.workflows",
                     "lifeprism.bootstrap",
+                    "lifeprism.runtime",
+                    "lifeprism.cli",
                 ),
             ):
                 violations.append(f"{mod_name} (infra) must not import upper layer {imp!r}")
@@ -422,7 +564,14 @@ def _check_module_source(
 
         for imp in imports:
             if _matches_any_prefix(
-                imp, ("lifeprism.workflows", "lifeprism.bootstrap", "lifeprism.adapters")
+                imp,
+                (
+                    "lifeprism.workflows",
+                    "lifeprism.bootstrap",
+                    "lifeprism.adapters",
+                    "lifeprism.runtime",
+                    "lifeprism.cli",
+                ),
             ):
                 violations.append(f"{mod_name} must not import {imp!r}")
 
@@ -500,6 +649,8 @@ def _check_module_source(
 
     # 4. workflows/ (including workflows/__init__.py)
     if _matches_prefix(mod_name, "lifeprism.workflows"):
+        for dyn in dynamic_calls:
+            violations.append(f"{mod_name} (workflow) must not use dynamic import {dyn!r}")
         for imp in imports:
             if (
                 _matches_prefix(imp, "lifeprism.workflows")
@@ -507,7 +658,15 @@ def _check_module_source(
                 and not is_package_init
             ):
                 violations.append(f"{mod_name} must not import sibling workflow {imp!r}")
-            if _matches_any_prefix(imp, ("lifeprism.adapters", "lifeprism.infra")):
+            if _matches_any_prefix(
+                imp,
+                (
+                    "lifeprism.adapters",
+                    "lifeprism.infra",
+                    "lifeprism.runtime",
+                    "lifeprism.cli",
+                ),
+            ):
                 violations.append(f"{mod_name} must not import {imp!r}")
 
     # 5. infra.llm isolation (segment-aware prefix matching)
@@ -520,6 +679,8 @@ def _check_module_source(
     # 6. Top-layer adapters/ must stay thin: zero direct SQLite/ORM, zero context infra,
     # strict peer independence between adapters.http and adapters.sync, and security AST guards.
     if _matches_prefix(mod_name, "lifeprism.adapters"):
+        for dyn in dynamic_calls:
+            violations.append(f"{mod_name} (adapter) must not use dynamic import {dyn!r}")
         violations.extend(_check_adapter_security_ast(tree, mod_name))
         for imp in imports:
             if _top_package(imp) in FORBIDDEN_ADAPTER_DB_PACKAGES:
@@ -545,6 +706,28 @@ def _check_module_source(
                 violations.append(
                     f"{mod_name} (adapters.sync) must not import peer adapter {imp!r}"
                 )
+            if _matches_any_prefix(imp, ("lifeprism.runtime", "lifeprism.cli")):
+                violations.append(f"{mod_name} (adapter) must not import top-level runner {imp!r}")
+
+    # 7. Top-level composition roots must stay strictly top-down (bootstrap < runtime < cli).
+    if _matches_prefix(mod_name, "lifeprism.bootstrap"):
+        for imp in imports:
+            if _matches_any_prefix(
+                imp,
+                ("lifeprism.adapters", "lifeprism.workflows", "lifeprism.runtime", "lifeprism.cli"),
+            ):
+                violations.append(f"{mod_name} (bootstrap) must not import upper layer {imp!r}")
+
+    if _matches_prefix(mod_name, "lifeprism.runtime"):
+        for imp in imports:
+            if _top_package(imp) in FORBIDDEN_ADAPTER_DB_PACKAGES:
+                violations.append(f"{mod_name} (runtime) must not import DB driver {imp!r}")
+            if _matches_prefix(imp, "lifeprism.cli"):
+                violations.append(f"{mod_name} (runtime) must not import CLI layer {imp!r}")
+            if _matches_prefix(imp, "lifeprism.contexts"):
+                imp_parts = imp.split(".")
+                if len(imp_parts) >= 4 and imp_parts[3] == "infra":
+                    violations.append(f"{mod_name} (runtime) must not import context infra {imp!r}")
 
     return violations
 
@@ -689,6 +872,44 @@ def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
         "lifeprism.adapters.sync.http_transport",
         "import httpx\nc = httpx.Client(base_url='http://127.0.0.1:8000', trust_env=False)\n",
     )
+    # 16. Stage 4b guards: no cryptography/zeroconf in pure/context-infra, no adapter->runtime,
+    # no aliased/variable httpx verify bypass, no CERT_NONE outside tls.py, and top-down runners.
+    assert _check_module_source("lifeprism.contexts.sync.domain.x", "import cryptography")
+    assert _check_module_source("lifeprism.contexts.sync.infra.x", "import zeroconf")
+    assert _check_module_source("lifeprism.shared.x", "import cryptography")
+    assert _check_module_source("lifeprism.adapters.http.app", "from lifeprism import runtime")
+    assert _check_module_source("lifeprism.adapters.sync.host", "from lifeprism.cli import main")
+    assert _check_module_source(
+        "lifeprism.adapters.sync.tls",
+        "import httpx\nc = httpx.Client(base_url='https://127.0.0.1:8443', verify=False, trust_env=False)\n",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.sync.http_transport",
+        "import httpx as hx\nc = hx.Client(base_url='https://h', verify=False, trust_env=False)\n",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.sync.http_transport",
+        "from httpx import Client as C\nflag = False\nc = C(base_url='https://h', verify=flag, trust_env=False)\n",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.sync.http_transport",
+        "import httpx\nr = httpx.get('https://h', verify=False, trust_env=False)\n",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.sync.http_transport",
+        "import httpx\nopts = {'verify': False}\nc = httpx.Client(trust_env=False, **opts)\n",
+    )
+    assert _check_module_source(
+        "lifeprism.adapters.sync.http_transport",
+        "import ssl\nctx = ssl.create_default_context()\nctx.verify_mode = ssl.CERT_NONE\n",
+    )
+    assert _check_module_source(
+        "lifeprism.runtime",
+        "import ssl\nctx = ssl.create_default_context()\nctx.check_hostname = False\n",
+    )
+    assert _check_module_source("lifeprism.adapters.sync.host", "__import__('sqlite3')")
+    assert _check_module_source("lifeprism.bootstrap", "from lifeprism import runtime")
+    assert _check_module_source("lifeprism.runtime", "from lifeprism import cli")
 
 
 def _strip_sql_comments_and_strings(sql: str) -> str:
@@ -889,13 +1110,15 @@ def test_cold_importing_all_modules_in_subprocess_has_no_disk_side_effects(
 
 
 def test_adapter_security_baseline_defaults_enforced(tmp_path: Path) -> None:
-    """Lock non-negotiable runtime security defaults for both top-layer FastAPI adapters."""
+    """Lock non-negotiable runtime security defaults for top-layer adapters & runtime."""
     import pytest
 
     from lifeprism.adapters.http import create_http_app
-    from lifeprism.adapters.sync import create_sync_app
+    from lifeprism.adapters.sync import build_pinned_sync_client, create_sync_app
+    from lifeprism.runtime import DEFAULT_SYNC_BIND_HOST, RuntimeConfig
 
-    with AppContainer.build(Settings.for_testing(tmp_path, device_prefix="sec")) as app:
+    settings = Settings.for_testing(tmp_path, device_prefix="sec")
+    with AppContainer.build(settings) as app:
         with pytest.raises(ValueError, match="local_api_token is required"):
             create_http_app(app)
 
@@ -903,3 +1126,12 @@ def test_adapter_security_baseline_defaults_enforced(tmp_path: Path) -> None:
         assert sync_app.docs_url is None
         assert sync_app.redoc_url is None
         assert sync_app.openapi_url is None
+
+    with pytest.raises(ValueError, match="pinned_cert_fingerprint"):
+        build_pinned_sync_client(base_url="https://127.0.0.1:8443")
+
+    with pytest.raises(ValueError, match="Plaintext http://"):
+        build_pinned_sync_client(base_url="http://127.0.0.1:8443")
+
+    with pytest.raises(ValueError, match="loopback host"):
+        RuntimeConfig(settings=settings, local_host=DEFAULT_SYNC_BIND_HOST)

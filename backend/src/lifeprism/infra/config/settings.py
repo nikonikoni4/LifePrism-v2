@@ -113,11 +113,24 @@ class AppPaths:
     def screenshots_dir(self) -> Path:
         return self.data_dir / "screenshots"
 
+    @property
+    def tls_dir(self) -> Path:
+        return self.data_dir / "tls"
+
+    @property
+    def tls_cert_path(self) -> Path:
+        return self.tls_dir / "sync_host.crt"
+
+    @property
+    def tls_key_path(self) -> Path:
+        return self.tls_dir / "sync_host.key"
+
     def ensure_dirs(self) -> None:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.diary_dir.mkdir(parents=True, exist_ok=True)
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.screenshots_dir.mkdir(parents=True, exist_ok=True)
+        self.tls_dir.mkdir(parents=True, exist_ok=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +143,10 @@ class Settings:
 
     def __post_init__(self) -> None:
         require_ascii_device_prefix(self.device_prefix, "device_prefix")
+        if self.allow_real_user_data and os.environ.get("PYTEST_CURRENT_TEST"):
+            raise UnsafeDataPathError(
+                "Refusing allow_real_user_data=True while running under pytest"
+            )
         clean_dir = (
             _resolve_clean(self.paths.data_dir)
             if self.allow_real_user_data
