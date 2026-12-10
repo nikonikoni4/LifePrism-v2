@@ -37,8 +37,12 @@ jobs:
           sudo xcode-select -s "$DEV_DIR"
           echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
           export DEVELOPER_DIR="$DEV_DIR"
-          xcodebuild -version
-          xcodebuild -version | grep -q "^Xcode 16\."
+          XCODE_VER="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_VER"
+          if [[ "$XCODE_VER" != Xcode\ 16.* ]]; then
+            echo "ERROR: Expected Xcode 16.x, got: $XCODE_VER" >&2
+            exit 1
+          fi
           swift --version
 
       - name: Run LifePrismSyncCore tests (Golden Fixtures + Sync Engine)
