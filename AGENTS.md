@@ -38,6 +38,8 @@ Read only the matching doc or local `AGENTS.md` needed for the current task (sin
 | Design roadmap & UI prototype notes | [docs/product/下一阶段设计顺序.md](docs/product/下一阶段设计顺序.md), [docs/product/交互与原型备忘.md](docs/product/交互与原型备忘.md) |
 | Architecture Decision Records | `docs/adr/` |
 | Cross-module invariants & traps | `docs/internals/` |
+| Bugs, limitations & tech debt log | `docs/history-bugs/` |
+| Agent workflows (record & harden bugs) | `.agents/skills/` (`record-bug`, `harden-from-bugs`) |
 | Windows Python backend | [backend/AGENTS.md](backend/AGENTS.md) |
 | Windows Electron + React desktop | [desktop/AGENTS.md](desktop/AGENTS.md) |
 | iOS SwiftUI client | [ios/AGENTS.md](ios/AGENTS.md) |
@@ -49,5 +51,5 @@ Read only the matching doc or local `AGENTS.md` needed for the current task (sin
   - **Explanation** (`ARCHITECTURE.md`, `docs/adr/`, `docs/internals/`): *why* the system is shaped this way, trade-offs, cross-module invariants, and non-obvious traps.
   - **Reference** (code, types, and future `contracts/`): authoritative schemas/APIs kept machine-readable—never duplicate field lists or code mirrors in Markdown.
   - **Product intent** (`docs/product/`): PRD, module blueprints, and design boundaries.
-- When a bug or mistake teaches a durable lesson, prefer turning it into a regression test or lint check first; only record what tests cannot express in `docs/internals/`.
+  - **Issue & hardening ledger** (`docs/history-bugs/`): append-only log of bugs, accepted limitations, and deferred debt (tagged by severity, `arch_signal`, and `verification` state); record via `record-bug` and periodically convert into deterministic checks via `harden-from-bugs`.
 - Temporary drafts and exploration go in `.scratch/`, never into tracked `docs/`.

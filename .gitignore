@@ -1,7 +1,8 @@
 # Local dev data & scratch (never commit)
 .local/
 .scratch/
-
+.hypothesis
+uv.lock
 # Secrets & env
 .env
 .env.*

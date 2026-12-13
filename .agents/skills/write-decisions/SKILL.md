@@ -9,8 +9,7 @@ description: 记录架构决策（ADR）。触发条件：(1) 艰难选择——
 2. 满足条件进入决策反思
 3. 决策反思：先拟初稿，标出待确认前提，再反问用户补全推理链路
 4. 反思完成后创建决策文档
-5. 复制决策文档到项目级 + 全局级（内容相同）
-6. 更新 index.md 和 user-design-summary.md（两个位置各自维护）
+5. 写入项目级 `docs\ADR` 并更新索引
 
 ## Check-List
 
@@ -106,45 +105,23 @@ description: 记录架构决策（ADR）。触发条件：(1) 艰难选择——
 
 ## 决策文档存储
 
-决策文档是独立文件，复制到两个位置，内容完全相同：
+决策文档是独立文件，存放在项目级目录：
 
 | 位置 | 路径 | 用途 |
 |------|------|------|
 | 项目级 | `docs\ADR\YYYY-MM-DD-{具体内容}.md` | 团队和 agent 参考 |
-| 全局级 | `D:\desktop\quackDocs\my_notes\my-decisions\YYYY-MM-DD-{具体内容}.md` | 跨项目积累 |
 
 写入后更新对应的 `index.md`：
+
 - 项目级：`docs\ADR\index.md`
-- 全局级：`D:\desktop\quackDocs\my_notes\my-decisions\index.md`
 
-全局级 index.md 格式：
+`docs\ADR\index.md` 格式：
 ```markdown
-| YYYY-MM-DD | 决策标题 | decided\undecided | 项目名 | [详情](YYYY-MM-DD-{具体内容}.md) |
+| YYYY-MM-DD | 决策标题 | decided\undecided | [详情](YYYY-MM-DD-{具体内容}.md) |
 ```
-
-项目名从当前工作目录的文件夹名推断。
-
-如果全局目录不存在，创建它。
 
 ## 决策文档编写
 
 使用模板：[references\decision-template.md](references\decision-template.md)
 
 模板中的各节按需保留，无内容的节直接删除。
-
-## User Design Summary 编写
-
-使用模板：[references\user-design-summary-template.md](references\user-design-summary-template.md)
-
-User Design Summary 是聚合文档，两个位置各自维护（链接格式不同，条目可能不同）：
-
-| 位置 | 路径 | 链接格式 |
-|------|------|----------|
-| 项目级 | `docs\ADR\user-design-summary.md` | `[决策标题](.\YYYY-MM-DD-{具体内容}.md)` |
-| 全局级 | `D:\desktop\quackDocs\my_notes\my-decisions\user-design-summary.md` | `[决策标题](YYYY-MM-DD-{具体内容}.md)` |
-
-编写原则：
-- 以批判性视角记录，不迎合用户观点
-- 记录用户决策的判断方式，而非决策内容本身
-- 如果认为决策不太可取，明确说明风险，让后续 agent 不要盲目参考
-- 两个位置都必须更新，注意链接格式差异

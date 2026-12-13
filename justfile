@@ -9,6 +9,8 @@ check-changed:
     uv --directory backend run ruff check .
     uv --directory backend run ruff format --check .
     uv --directory backend run pyright
+    
+pytest:
     uv --directory backend run pytest -q
 
 # Full repository verification (hook desktop/ios suites as they are initialized)

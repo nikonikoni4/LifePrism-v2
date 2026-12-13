@@ -1,0 +1,19 @@
+#!/bin/sh
+# LifePrism pre-commit: reuse the project's single check entrypoint.
+# Bypass with: SKIP_CHECKS=1 git commit ...
+set -eu
+
+if [ "${SKIP_CHECKS:-0}" = "1" ]; then
+    echo "pre-commit: SKIP_CHECKS=1, checks skipped"
+    exit 0
+fi
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+if ! command -v just >/dev/null 2>&1; then
+    echo "pre-commit: just not found in PATH" >&2
+    exit 1
+fi
+
+just check-changed
