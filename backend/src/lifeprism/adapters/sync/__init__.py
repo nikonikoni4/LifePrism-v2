@@ -36,6 +36,7 @@ from lifeprism.adapters.sync.wire import (
     PairClaimResponse,
     PushAckWire,
     SyncChangesBatchWire,
+    SyncChangesPageWire,
     SyncHelloWire,
     SyncRowWire,
 )
@@ -60,6 +61,7 @@ __all__ = [
     "PinnedTlsTransport",
     "PushAckWire",
     "SyncChangesBatchWire",
+    "SyncChangesPageWire",
     "SyncHelloWire",
     "SyncRowWire",
     "TlsIdentity",

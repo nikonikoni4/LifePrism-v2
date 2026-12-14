@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,8 +25,10 @@ from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.sync.domain import MAX_BLOB_CHUNK_BYTES
 from lifeprism.infra.config import Settings
 from lifeprism.shared import (
+    SQLITE_INT64_MAX,
     ConflictError,
     DataIntegrityError,
+    ExpectedVersion,
     InstanceId,
     NotFoundError,
     ValidationError,
@@ -213,20 +216,33 @@ def test_http_api_security_host_auth_cors_errors_and_diary_lifecycle(tmp_path: P
         )
 
         # Diary CRUD & mirror reconcile
-        assert client.get("/api/v1/diaries/2026-12-10", headers=headers).status_code == 404
+        win_id = str(app_container.instance_id)
+        r_missing = client.get("/api/v1/diaries/2026-12-10", headers=headers)
+        assert r_missing.status_code == 404
+        assert _json_obj(r_missing)["resource_state"] == "absent"
+        assert _json_obj(r_missing)["sync_seq"] == 0
+        assert _json_obj(r_missing)["instance_id"] == win_id
         assert client.get("/api/v1/diaries/not-a-date", headers=headers).status_code == 400
 
         r_put = client.put(
             "/api/v1/diaries/2026-12-10",
-            json={"content_md": "First line\r\nSecond line"},
+            json={
+                "content_md": "First line\r\nSecond line",
+                "expected_state": "absent",
+                "expected_sync_seq": 0,
+                "expected_instance_id": win_id,
+            },
             headers=headers,
         )
         assert r_put.status_code == 200
         assert _json_obj(r_put)["content_md"] == "First line\nSecond line"
+        assert _json_obj(r_put)["instance_id"] == win_id
 
         r_list = client.get("/api/v1/diaries", params={"keyword": "Second"}, headers=headers)
         assert r_list.status_code == 200
-        assert [row["date"] for row in _json_list(r_list)] == ["2026-12-10"]
+        list_rows = _json_list(r_list)
+        assert [row["date"] for row in list_rows] == ["2026-12-10"]
+        assert list_rows[0]["instance_id"] == win_id
 
         # External .md edit imported via mirror reconcile endpoint
         assert app_container.diary_files is not None
@@ -254,12 +270,30 @@ def test_http_api_security_host_auth_cors_errors_and_diary_lifecycle(tmp_path: P
         assert r_corrupt.status_code == 200
         assert "UnicodeDecodeError" in _json_obj(r_corrupt)["errors"]["2026-12-10"]
 
-        # Repair and delete diary
+        # Repair and delete diary using latest observed OCC baseline
         md_path.write_text("Edited in Obsidian", encoding="utf-8")
-        r_del = client.delete("/api/v1/diaries/2026-12-10", headers=headers)
+        reconciled_entry = app_container.diary_service.get_diary("2026-12-10")
+        assert reconciled_entry is not None
+        r_del = client.delete(
+            "/api/v1/diaries/2026-12-10",
+            params={
+                "expected_state": "active",
+                "expected_sync_seq": reconciled_entry.sync_seq,
+                "expected_instance_id": win_id,
+            },
+            headers=headers,
+        )
         assert r_del.status_code == 200
-        assert _json_obj(r_del) == {"date": "2026-12-10", "deleted": True}
-        assert client.get("/api/v1/diaries/2026-12-10", headers=headers).status_code == 404
+        del_body = _json_obj(r_del)
+        assert del_body["date"] == "2026-12-10"
+        assert del_body["deleted"] is True
+        assert del_body["resource_state"] == "deleted"
+        assert del_body["instance_id"] == win_id
+        assert del_body["deleted_at"] is not None
+        r_after_del = client.get("/api/v1/diaries/2026-12-10", headers=headers)
+        assert r_after_del.status_code == 404
+        assert _json_obj(r_after_del)["resource_state"] == "deleted"
+        assert _json_obj(r_after_del)["sync_seq"] == del_body["sync_seq"]
 
 
 def test_http_api_media_binary_streaming_xss_range_head_and_single_fd(
@@ -579,7 +613,10 @@ def test_pairing_strong_binding_rate_limit_docs_disabled_and_lan_scrubbing(
         r_impersonate_pull = sync_client.get(
             "/sync/v1/changes",
             params={"client_instance_id": "ipad#device-b", "since_seq": 0},
-            headers={"Authorization": f"Bearer {bearer_a}"},
+            headers={
+                "Authorization": f"Bearer {bearer_a}",
+                "X-LifePrism-Sync-Protocol": "2",
+            },
         )
         assert r_impersonate_pull.status_code == 403
         assert _json_obj(r_impersonate_pull)["code"] == "PEER_INSTANCE_MISMATCH"
@@ -587,7 +624,10 @@ def test_pairing_strong_binding_rate_limit_docs_disabled_and_lan_scrubbing(
         r_impersonate_push = sync_client.post(
             "/sync/v1/changes",
             json={"from_instance_id": "ipad#device-b", "max_seq": 0, "tables": {}},
-            headers={"Authorization": f"Bearer {bearer_a}"},
+            headers={
+                "Authorization": f"Bearer {bearer_a}",
+                "X-LifePrism-Sync-Protocol": "2",
+            },
         )
         assert r_impersonate_push.status_code == 403
         assert _json_obj(r_impersonate_push)["code"] == "PEER_INSTANCE_MISMATCH"
@@ -797,9 +837,17 @@ def test_two_node_lan_http_sync_e2e_diary_conflicts_resumable_blobs_and_clock_sk
             token = claimed.bearer_token
 
             # Concurrent offline diary edits (including compound Emoji!) + multi-chunk blobs
-            win.diary_service.save_diary("2026-12-10", "Windows note\nline 2")
+            win.diary_service.save_diary(
+                "2026-12-10",
+                "Windows note\nline 2",
+                expected=ExpectedVersion.absent(win.instance_id),
+            )
             clk_ios.advance(5)
-            ios.diary_service.save_diary("2026-12-10", "iOS note 👨‍👩‍👧‍👦 ❤️ 🇨🇳")
+            ios.diary_service.save_diary(
+                "2026-12-10",
+                "iOS note 👨‍👩‍👧‍👦 ❤️ 🇨🇳",
+                expected=ExpectedVersion.absent(ios.instance_id),
+            )
 
             win_img = b"WIN-IMG-" * 13  # 104 bytes -> 5 chunks at 25B
             ios_vid = b"IOS-VID-" * 12  # 96 bytes -> 4 chunks at 25B
@@ -874,7 +922,10 @@ def test_two_node_lan_http_sync_e2e_diary_conflicts_resumable_blobs_and_clock_sk
                     "max_seq": True,
                     "tables": {},
                 },
-                headers={"Authorization": f"Bearer {token}"},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "X-LifePrism-Sync-Protocol": "2",
+                },
             )
             assert r_bool_int.status_code == 422
             assert _json_obj(r_bool_int)["code"] == "REQUEST_VALIDATION_ERROR"
@@ -892,3 +943,491 @@ def test_two_node_lan_http_sync_e2e_diary_conflicts_resumable_blobs_and_clock_sk
             assert auth_exc.value.code == "SYNC_UNAUTHORIZED"
             assert isinstance(ios.instance_id, str)
             assert InstanceId(str(ios.instance_id)) == ios.instance_id
+
+
+def test_http_diary_occ_prevents_stale_draft_from_overwriting_synced_version(
+    tmp_path: Path,
+) -> None:
+    """Reproduce Bug A: stale v1 draft & stale delete must return 409 without losing synced v2."""
+    clk_win = _MutableClock()
+    clk_ios = _MutableClock()
+    local_key = "occ-repro-local-key"
+
+    with (
+        _open_node(tmp_path / "win", "win", clk_win, enable_mirror=False) as win,
+        _open_node(tmp_path / "ios", "ios", clk_ios, enable_mirror=False) as ios,
+    ):
+        local_app = create_http_app(win, local_api_token=local_key)
+        sync_app = create_sync_app(win)
+        local_headers = {"X-LifePrism-Token": local_key}
+        challenge = win.pairing_service.create_challenge(ttl_seconds=300)
+
+        with (
+            _make_test_client(local_app) as client,
+            _make_test_client(sync_app) as sync_client,
+        ):
+            claimed = claim_pairing_code(
+                client=sync_client,
+                pair_code=challenge.pair_code,
+                display_name="iPhone",
+                client_instance_id=ios.instance_id,
+            )
+            transport = HttpSyncTransport(client=sync_client, bearer_token=claimed.bearer_token)
+            win_id = str(win.instance_id)
+
+            # 1. Brand-new date returns 404 with absent baseline
+            r_missing = client.get("/api/v1/diaries/2026-12-14", headers=local_headers)
+            assert r_missing.status_code == 404
+            missing_body = _json_obj(r_missing)
+            assert missing_body["resource_state"] == "absent"
+            assert missing_body["sync_seq"] == 0
+            assert missing_body["instance_id"] == win_id
+
+            # 2. Desktop creates v1 with explicit absent baseline
+            r_v1 = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "v1 desktop",
+                    "expected_state": "absent",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": win_id,
+                },
+                headers=local_headers,
+            )
+            assert r_v1.status_code == 200
+            v1_body = _json_obj(r_v1)
+            assert v1_body["instance_id"] == win_id
+            v1_seq = v1_body["sync_seq"]
+            assert isinstance(v1_seq, int)
+            assert v1_seq >= 1
+
+            # Sync v1 to iOS, iOS edits to v2, sync v2 back to Desktop
+            ios.sync_engine.sync_with(transport)
+            clk_ios.advance(10)
+            ios_v1 = ios.diary_service.get_diary("2026-12-14")
+            assert ios_v1 is not None
+            ios.diary_service.save_diary(
+                "2026-12-14",
+                "v2 synced from ios",
+                expected=ExpectedVersion.active(ios.instance_id, ios_v1.sync_seq),
+            )
+            ios.sync_engine.sync_with(transport)
+
+            # Desktop GET & list return v2 with local win instance_id (distinct from updated_by=ios!)
+            r_get_v2 = client.get("/api/v1/diaries/2026-12-14", headers=local_headers)
+            assert r_get_v2.status_code == 200
+            v2_body = _json_obj(r_get_v2)
+            assert v2_body["content_md"] == "v2 synced from ios"
+            assert v2_body["updated_by"] == str(ios.instance_id)
+            assert v2_body["instance_id"] == win_id
+            r_list_v2 = client.get("/api/v1/diaries", headers=local_headers)
+            assert r_list_v2.status_code == 200
+            assert _json_list(r_list_v2)[0]["instance_id"] == win_id
+            v2_seq = v2_body["sync_seq"]
+            assert isinstance(v2_seq, int)
+            assert v2_seq > v1_seq
+            seq_before_reject = win.db.current_sync_seq()
+
+            # 3. Stale v1 draft PUT MUST fail with 409 + full in-tx v2 snapshot and 0 sync_seq bump
+            r_stale_put = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "v1 stale draft edited locally",
+                    "expected_state": "active",
+                    "expected_sync_seq": v1_seq,
+                    "expected_instance_id": win_id,
+                },
+                headers=local_headers,
+            )
+            assert r_stale_put.status_code == 409
+            conflict_body = _json_obj(r_stale_put)
+            assert conflict_body["code"] == "STALE_VERSION"
+            conflict_info = cast(dict[str, Any], conflict_body["conflict"])
+            assert conflict_info["resource_type"] == "diary"
+            assert conflict_info["resource_id"] == "2026-12-14"
+            assert conflict_info["instance_id"] == win_id
+            assert conflict_info["expected_state"] == "active"
+            assert conflict_info["expected_sync_seq"] == v1_seq
+            assert conflict_info["current_state"] == "active"
+            assert conflict_info["current_sync_seq"] == v2_seq
+            assert conflict_info["deleted_at"] is None
+            assert conflict_info["latest"]["content_md"] == "v2 synced from ios"
+            assert conflict_info["latest"]["instance_id"] == win_id
+            assert win.db.current_sync_seq() == seq_before_reject
+
+            # 4. Stale delete MUST also fail with 409 and consume 0 sync_seq
+            r_stale_del = client.delete(
+                "/api/v1/diaries/2026-12-14",
+                params={
+                    "expected_state": "active",
+                    "expected_sync_seq": v1_seq,
+                    "expected_instance_id": win_id,
+                },
+                headers=local_headers,
+            )
+            assert r_stale_del.status_code == 409
+            assert _json_obj(r_stale_del)["code"] == "STALE_VERSION"
+            assert win.db.current_sync_seq() == seq_before_reject
+
+            # 5. Re-syncing keeps v2 intact on both nodes (zero lost text)
+            ios.sync_engine.sync_with(transport)
+            win_after = win.diary_service.get_diary("2026-12-14")
+            ios_after = ios.diary_service.get_diary("2026-12-14")
+            assert win_after is not None
+            assert win_after.content_md == "v2 synced from ios"
+            assert ios_after is not None
+            assert ios_after.content_md == "v2 synced from ios"
+
+            # 6. Third write arrives during confirmation window -> confirmed overwrite bound to v2
+            #    MUST fail again with 409 carrying v3 (never silently clobbering v3!)
+            clk_ios.advance(10)
+            ios_v2 = ios.diary_service.get_diary("2026-12-14")
+            assert ios_v2 is not None
+            ios.diary_service.save_diary(
+                "2026-12-14",
+                "v3 third write during confirm dialog",
+                expected=ExpectedVersion.active(ios.instance_id, ios_v2.sync_seq),
+            )
+            ios.sync_engine.sync_with(transport)
+            seq_after_v3 = win.db.current_sync_seq()
+
+            r_confirm_stale = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "v1 stale draft edited locally",
+                    "expected_state": "active",
+                    "expected_sync_seq": v2_seq,
+                    "expected_instance_id": win_id,
+                },
+                headers=local_headers,
+            )
+            assert r_confirm_stale.status_code == 409
+            confirm_v3 = cast(dict[str, Any], _json_obj(r_confirm_stale)["conflict"])
+            assert confirm_v3["latest"]["content_md"] == "v3 third write during confirm dialog"
+            v3_seq = int(confirm_v3["current_sync_seq"])
+            assert win.db.current_sync_seq() == seq_after_v3
+
+            # Confirmed overwrite bound to v3 succeeds cleanly
+            clk_win.advance(10)
+            r_confirm_ok = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "v1 stale draft merged with v3",
+                    "expected_state": "active",
+                    "expected_sync_seq": v3_seq,
+                    "expected_instance_id": win_id,
+                },
+                headers=local_headers,
+            )
+            assert r_confirm_ok.status_code == 200
+            v4_seq = int(_json_obj(r_confirm_ok)["sync_seq"])
+            assert v4_seq > v3_seq
+
+
+def test_http_diary_occ_validation_recreate_idempotency_instance_mismatch_and_resurrection(
+    tmp_path: Path,
+) -> None:
+    clk = _MutableClock()
+    local_key = "occ-matrix-local-key"
+
+    with _open_node(tmp_path / "win", "win", clk, enable_mirror=True) as win:
+        app = create_http_app(win, local_api_token=local_key)
+        headers = {"X-LifePrism-Token": local_key}
+        win_id = str(win.instance_id)
+        other_id = "win#otherinstance"
+
+        with _make_test_client(app) as client:
+            # 1. Strict 422 validation on missing fields, bad combinations, bools, overflow, extra params
+            for bad_put in [
+                {"content_md": "missing occ"},
+                {
+                    "content_md": "absent non-zero",
+                    "expected_state": "absent",
+                    "expected_sync_seq": 1,
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "content_md": "active zero",
+                    "expected_state": "active",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "content_md": "deleted zero",
+                    "expected_state": "deleted",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "content_md": "bool seq",
+                    "expected_state": "active",
+                    "expected_sync_seq": True,
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "content_md": "overflow seq",
+                    "expected_state": "active",
+                    "expected_sync_seq": SQLITE_INT64_MAX + 1,
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "content_md": "blank inst",
+                    "expected_state": "absent",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": "   ",
+                },
+            ]:
+                r_bad = client.put("/api/v1/diaries/2026-12-14", json=bad_put, headers=headers)
+                assert r_bad.status_code == 422
+                assert _json_obj(r_bad)["code"] == "REQUEST_VALIDATION_ERROR"
+
+            for bad_del_params in [
+                {},
+                {
+                    "expected_state": "absent",
+                    "expected_sync_seq": 2,
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "expected_state": "active",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "expected_state": "active",
+                    "expected_sync_seq": "true",
+                    "expected_instance_id": win_id,
+                },
+                {
+                    "expected_state": "active",
+                    "expected_sync_seq": 1,
+                    "expected_instance_id": win_id,
+                    "extra_q": "1",
+                },
+            ]:
+                r_bad_del = client.delete(
+                    "/api/v1/diaries/2026-12-14", params=bad_del_params, headers=headers
+                )
+                assert r_bad_del.status_code == 422
+                assert _json_obj(r_bad_del)["code"] == "REQUEST_VALIDATION_ERROR"
+
+            # 2. Instance mismatch rejected even on absent(0)
+            r_inst_abs = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "hello",
+                    "expected_state": "absent",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": other_id,
+                },
+                headers=headers,
+            )
+            assert r_inst_abs.status_code == 409
+            assert _json_obj(r_inst_abs)["code"] == "INSTANCE_MISMATCH"
+            assert win.db.current_sync_seq() == 0
+
+            # 3. Matched delete on absent(0) -> 200 no-op, 0 seq consumed
+            r_del_abs = client.delete(
+                "/api/v1/diaries/2026-12-14",
+                params={
+                    "expected_state": "absent",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_del_abs.status_code == 200
+            assert _json_obj(r_del_abs) == {
+                "date": "2026-12-14",
+                "deleted": False,
+                "resource_state": "absent",
+                "sync_seq": 0,
+                "instance_id": win_id,
+                "deleted_at": None,
+                "mirror_status": "synced",
+                "mirror_error_code": None,
+                "mirror_error": None,
+            }
+            assert win.db.current_sync_seq() == 0
+
+            # 4. Create -> matched same-content retry (200, 0 seq) -> update -> stale same-content retry (409)
+            r_c = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "line1\nline2",
+                    "expected_state": "absent",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_c.status_code == 200
+            seq1 = int(_json_obj(r_c)["sync_seq"])
+
+            r_same = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "line1\r\nline2",
+                    "expected_state": "active",
+                    "expected_sync_seq": seq1,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_same.status_code == 200
+            assert _json_obj(r_same)["sync_seq"] == seq1
+            assert win.db.current_sync_seq() == seq1
+
+            clk.advance(10)
+            r_u = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "updated text",
+                    "expected_state": "active",
+                    "expected_sync_seq": seq1,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_u.status_code == 200
+            seq2 = int(_json_obj(r_u)["sync_seq"])
+            assert seq2 > seq1
+
+            # Lost-response retry with stale seq1 & identical "updated text" -> 409, 0 seq bump
+            r_stale_same = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "updated text",
+                    "expected_state": "active",
+                    "expected_sync_seq": seq1,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_stale_same.status_code == 409
+            assert _json_obj(r_stale_same)["code"] == "STALE_VERSION"
+            assert win.db.current_sync_seq() == seq2
+
+            # Wrong instance with matching seq2 & identical text -> 409 INSTANCE_MISMATCH
+            r_inst_same = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "updated text",
+                    "expected_state": "active",
+                    "expected_sync_seq": seq2,
+                    "expected_instance_id": other_id,
+                },
+                headers=headers,
+            )
+            assert r_inst_same.status_code == 409
+            assert _json_obj(r_inst_same)["code"] == "INSTANCE_MISMATCH"
+            assert win.db.current_sync_seq() == seq2
+
+            # 5. Soft-delete -> 404 exposes deleted tombstone -> absent(0) rejected -> deleted(seq3) recreates
+            clk.advance(10)
+            r_del = client.delete(
+                "/api/v1/diaries/2026-12-14",
+                params={
+                    "expected_state": "active",
+                    "expected_sync_seq": seq2,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_del.status_code == 200
+            del_obj = _json_obj(r_del)
+            assert del_obj["deleted"] is True
+            assert del_obj["resource_state"] == "deleted"
+            seq3 = int(del_obj["sync_seq"])
+
+            # Delete with stale active(seq2) when already deleted -> 409
+            r_del_stale = client.delete(
+                "/api/v1/diaries/2026-12-14",
+                params={
+                    "expected_state": "active",
+                    "expected_sync_seq": seq2,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_del_stale.status_code == 409
+            assert cast(dict[str, Any], _json_obj(r_del_stale)["conflict"])["current_state"] == (
+                "deleted"
+            )
+
+            # Matched delete on deleted(seq3) -> 200 no-op, 0 seq bump
+            r_del_idemp = client.delete(
+                "/api/v1/diaries/2026-12-14",
+                params={
+                    "expected_state": "deleted",
+                    "expected_sync_seq": seq3,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_del_idemp.status_code == 200
+            assert _json_obj(r_del_idemp)["deleted"] is False
+            assert _json_obj(r_del_idemp)["resource_state"] == "deleted"
+            assert win.db.current_sync_seq() == seq3
+
+            # GET 404 distinguishes tombstone from absent
+            r_404_tomb = client.get("/api/v1/diaries/2026-12-14", headers=headers)
+            assert r_404_tomb.status_code == 404
+            tomb_404 = _json_obj(r_404_tomb)
+            assert tomb_404["resource_state"] == "deleted"
+            assert tomb_404["sync_seq"] == seq3
+            assert tomb_404["deleted_at"] == del_obj["deleted_at"]
+
+            # PUT with absent(0) on tombstone -> 409; PUT with deleted(seq3) -> 200 recreate
+            r_recreate_bad = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "recreated",
+                    "expected_state": "absent",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_recreate_bad.status_code == 409
+            assert win.db.current_sync_seq() == seq3
+
+            clk.advance(10)
+            r_recreate_ok = client.put(
+                "/api/v1/diaries/2026-12-14",
+                json={
+                    "content_md": "recreated",
+                    "expected_state": "deleted",
+                    "expected_sync_seq": seq3,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_recreate_ok.status_code == 200
+            seq4 = int(_json_obj(r_recreate_ok)["sync_seq"])
+            assert seq4 > seq3
+
+            # 6. External .md edit beats delete -> HTTP DELETE returns deleted=False & active state
+            assert win.diary_files is not None
+            recreated_entry = win.diary_service.get_diary("2026-12-14")
+            assert recreated_entry is not None
+            clk.advance(10)
+            md_path = win.diary_files.path_for_date(recreated_entry.date)
+            md_path.write_text("external survives delete", encoding="utf-8")
+            ts = clk.now_utc().timestamp()
+            os.utime(md_path, (ts, ts))
+            r_resurrect = client.delete(
+                "/api/v1/diaries/2026-12-14",
+                params={
+                    "expected_state": "active",
+                    "expected_sync_seq": seq4,
+                    "expected_instance_id": win_id,
+                },
+                headers=headers,
+            )
+            assert r_resurrect.status_code == 200
+            res_body = _json_obj(r_resurrect)
+            assert res_body["deleted"] is False
+            assert res_body["resource_state"] == "active"
+            assert int(res_body["sync_seq"]) > seq4
+            assert res_body["deleted_at"] is None

@@ -8,7 +8,8 @@ import Glibc
 #endif
 
 public enum SyncProtocolConstants {
-    public static let protocolVersion: Int64 = 1
+    public static let protocolVersion: Int64 = 2
+    public static let protocolHeaderName: String = "X-LifePrism-Sync-Protocol"
     public static let mdnsServiceType: String = "_lifeprism-sync._tcp"
     public static let mdnsServiceTypeFQDN: String = "_lifeprism-sync._tcp.local."
     public static let maxSyncRounds: Int = 16
@@ -16,16 +17,37 @@ public enum SyncProtocolConstants {
     public static let defaultMaxBlobBytes: Int64 = 512 * 1024 * 1024
     public static let defaultBlobChunkBytes: Int = 1024 * 1024
     public static let maxBlobChunkBytes: Int = 4 * 1024 * 1024
-    /// Target push batch byte budget (leaves ample headroom under Windows host 16 MiB `/sync/v1/changes` cap).
-    public static let defaultPushBatchMaxBytes: Int = 8 * 1024 * 1024
+    /// Target changes page soft byte budget (leaves ample headroom under the 16 MiB hard wire ceiling).
+    public static let defaultChangesPageBytes: Int = 8 * 1024 * 1024
+    public static let minChangesPageBytes: Int = 64 * 1024
+    public static let maxChangesPageBytes: Int = 8 * 1024 * 1024
+    public static let defaultPushBatchMaxBytes: Int = defaultChangesPageBytes
     public static let maxChangesPayloadBytes: Int = 16 * 1024 * 1024
-    public static let maxJsonResponseBytes: Int = 16 * 1024 * 1024
+    public static let maxJsonResponseBytes: Int = maxChangesPayloadBytes
+    public static let maxPullPagesPerRound: Int = 256
+    public static let maxPushPagesPerRound: Int = 256
     public static let maxDevicePrefixLength: Int = 32
+}
+
+public enum SyncStopReason: String, Sendable, Equatable {
+    case converged = "converged"
+    case pullPageLimit = "pull_page_limit"
+    case pushPageLimit = "push_page_limit"
+    case roundLimit = "round_limit"
 }
 
 public enum SyncCoreError: Error, LocalizedError, Sendable, Equatable {
     case validation(code: String, detail: String)
+    case payloadTooLarge(
+        code: String = "PAYLOAD_TOO_LARGE",
+        detail: String,
+        table: String? = nil,
+        pk: String? = nil,
+        syncSeq: Int64? = nil,
+        limitBytes: Int? = nil
+    )
     case conflict(code: String, detail: String)
+    case staleVersion(StaleVersionContext)
     case notFound(code: String, detail: String)
     case dataIntegrity(code: String, detail: String)
     case storage(detail: String)
@@ -34,11 +56,14 @@ public enum SyncCoreError: Error, LocalizedError, Sendable, Equatable {
     public var code: String {
         switch self {
         case .validation(let code, _),
+             .payloadTooLarge(let code, _, _, _, _, _),
              .conflict(let code, _),
              .notFound(let code, _),
              .dataIntegrity(let code, _),
              .network(_, let code, _):
             return code
+        case .staleVersion(let ctx):
+            return ctx.code.rawValue
         case .storage:
             return "STORAGE_ERROR"
         }
@@ -47,12 +72,15 @@ public enum SyncCoreError: Error, LocalizedError, Sendable, Equatable {
     public var detail: String {
         switch self {
         case .validation(_, let detail),
+             .payloadTooLarge(_, let detail, _, _, _, _),
              .conflict(_, let detail),
              .notFound(_, let detail),
              .dataIntegrity(_, let detail),
              .storage(let detail),
              .network(_, _, let detail):
             return detail
+        case .staleVersion(let ctx):
+            return ctx.detail
         }
     }
 

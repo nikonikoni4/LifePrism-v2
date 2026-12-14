@@ -54,6 +54,67 @@ public final class SqliteStatement {
     }
 }
 
+/// Streaming single-row SQLite cursor used inside `inRead`/`inTransaction` for bounded-memory pagination.
+/// Callers MUST invoke `close()` (e.g. via `defer`) before the enclosing snapshot closes.
+public final class SqliteQueryCursor<T> {
+    private let db: SqliteDatabase
+    private var stmt: OpaquePointer?
+    private let handle: OpaquePointer
+    private let wrapper: SqliteStatement
+    private let map: (SqliteStatement) throws -> T
+
+    fileprivate init(
+        db: SqliteDatabase,
+        stmt: OpaquePointer,
+        handle: OpaquePointer,
+        map: @escaping (SqliteStatement) throws -> T
+    ) {
+        self.db = db
+        self.stmt = stmt
+        self.handle = handle
+        self.wrapper = SqliteStatement(stmt: stmt)
+        self.map = map
+    }
+
+    deinit {
+        close()
+    }
+
+    public func next() throws -> T? {
+        try db.withLock {
+            guard let prepared = stmt else { return nil }
+            guard !db.isClosed else {
+                closeUnlocked()
+                throw SyncCoreError.storage(detail: "Database connection closed while streaming cursor")
+            }
+            let rc = sqlite3_step(prepared)
+            if rc == SQLITE_ROW {
+                return try map(wrapper)
+            } else if rc == SQLITE_DONE {
+                closeUnlocked()
+                return nil
+            } else {
+                let msg = db.errorMessage(for: handle)
+                closeUnlocked()
+                throw SyncCoreError.storage(detail: "SQLite cursor step failed (\(rc)): \(msg)")
+            }
+        }
+    }
+
+    public func close() {
+        db.withLock {
+            closeUnlocked()
+        }
+    }
+
+    private func closeUnlocked() {
+        guard let prepared = stmt else { return }
+        wrapper.invalidate()
+        sqlite3_finalize(prepared)
+        stmt = nil
+    }
+}
+
 /// Thread-safe, explicit-SQL SQLite database matching Windows backend schema & WAL invariants.
 public final class SqliteDatabase: @unchecked Sendable {
     public let path: String
@@ -128,6 +189,20 @@ public final class SqliteDatabase: @unchecked Sendable {
 
     private func lastErrorMessage(_ handle: OpaquePointer) -> String {
         String(cString: sqlite3_errmsg(handle))
+    }
+
+    fileprivate var isClosed: Bool {
+        closed
+    }
+
+    fileprivate func errorMessage(for handle: OpaquePointer) -> String {
+        lastErrorMessage(handle)
+    }
+
+    fileprivate func withLock<R>(_ body: () throws -> R) rethrows -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return try body()
     }
 
     private func execRaw(_ sql: String) throws {
@@ -384,6 +459,31 @@ public final class SqliteDatabase: @unchecked Sendable {
     public func queryOne<T>(_ sql: String, params: [SqliteValue] = [], map: (SqliteStatement) throws -> T) throws -> T? {
         let rows = try queryAll(sql, params: params, map: map)
         return rows.first
+    }
+
+    /// Open a streaming row-by-row cursor inside an active `inRead()` or `inTransaction()` scope.
+    public func openCursor<T>(
+        _ sql: String,
+        params: [SqliteValue] = [],
+        map: @escaping (SqliteStatement) throws -> T
+    ) throws -> SqliteQueryCursor<T> {
+        lock.lock()
+        defer { lock.unlock() }
+        guard readDepth > 0 || txDepth > 0 else {
+            throw SyncCoreError.storage(detail: "openCursor() must be called inside inRead() or inTransaction()")
+        }
+        let handle = try requireOpenHandle()
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(handle, sql, -1, &stmt, nil) == SQLITE_OK, let prepared = stmt else {
+            throw SyncCoreError.storage(detail: "SQLite prepare failed: \(lastErrorMessage(handle))")
+        }
+        do {
+            try bindParams(prepared, params, handle: handle)
+        } catch {
+            sqlite3_finalize(prepared)
+            throw error
+        }
+        return SqliteQueryCursor(db: self, stmt: prepared, handle: handle, map: map)
     }
 
     // MARK: - Embedded Schema Migrations (Aligned 1:1 with Windows backend 0001..0003)

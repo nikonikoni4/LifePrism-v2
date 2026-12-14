@@ -503,7 +503,12 @@ def test_real_https_pinned_tls_e2e_sync_mitm_zero_leak_and_network_refresh(
             # Save a diary + media attachment on Windows via Local API
             save_resp = local.put(
                 "/api/v1/diaries/2026-12-10",
-                json={"content_md": "Hello over real TLS 1.2+!"},
+                json={
+                    "content_md": "Hello over real TLS 1.2+!",
+                    "expected_state": "absent",
+                    "expected_sync_seq": 0,
+                    "expected_instance_id": str(endpoints.instance_id),
+                },
                 headers=auth_headers,
             )
             assert save_resp.status_code == 200
@@ -547,7 +552,11 @@ def test_real_https_pinned_tls_e2e_sync_mitm_zero_leak_and_network_refresh(
             Settings.for_testing(ios_dir, device_prefix="ios-e2e"),
             enable_diary_mirror=False,
         ) as ios:
-            ios.diary_service.save_diary(LocalDate("2026-12-09"), "Written offline on iOS")
+            ios.diary_service.save_diary(
+                LocalDate("2026-12-09"),
+                "Written offline on iOS",
+                expected=ios.diary_service.get_diary_snapshot("2026-12-09").to_expected_version(),
+            )
 
             claimed = claim_pairing_code(
                 pair_code=pair_code,

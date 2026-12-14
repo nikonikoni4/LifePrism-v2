@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Self
 
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr
+from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, model_validator
 
-from lifeprism.contexts.diary.domain import DiaryConflictCopy, DiaryEntry, MirrorAction
+from lifeprism.contexts.diary.application import DiaryDeleteResult, DiarySaveResult
+from lifeprism.contexts.diary.domain import (
+    DiaryConflictCopy,
+    DiaryEntry,
+    MirrorAction,
+    MirrorStatus,
+)
 from lifeprism.contexts.media.domain import MediaAttachment, MediaKind
 from lifeprism.contexts.sync.domain import (
     MDNS_SERVICE_TYPE,
@@ -12,6 +19,7 @@ from lifeprism.contexts.sync.domain import (
     PairedPeer,
     PairingChallenge,
 )
+from lifeprism.shared import ExpectedVersion, InstanceId, ResourceState
 
 
 class HealthResponse(BaseModel):
@@ -20,13 +28,52 @@ class HealthResponse(BaseModel):
     current_sync_seq: int
     registered_tables: list[str]
     mirror_enabled: bool
+    mirror_pending_count: int = 0
+    mirror_review_count: int = 0
     mirror_errors: dict[str, str]
+
+
+class OccBaselineQuery(BaseModel):
+    """Reusable mandatory OCC baseline query parameters for HTTP DELETE endpoints."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_state: ResourceState
+    expected_sync_seq: int
+    expected_instance_id: str
+
+    @model_validator(mode="after")
+    def _validate_occ_baseline(self) -> Self:
+        self.to_expected_version()
+        return self
+
+    def to_expected_version(self) -> ExpectedVersion:
+        return ExpectedVersion(
+            instance_id=InstanceId(self.expected_instance_id),
+            state=self.expected_state,
+            sync_seq=self.expected_sync_seq,
+        )
 
 
 class DiarySaveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     content_md: StrictStr
+    expected_state: ResourceState
+    expected_sync_seq: StrictInt
+    expected_instance_id: StrictStr
+
+    @model_validator(mode="after")
+    def _validate_occ_baseline(self) -> Self:
+        self.to_expected_version()
+        return self
+
+    def to_expected_version(self) -> ExpectedVersion:
+        return ExpectedVersion(
+            instance_id=InstanceId(self.expected_instance_id),
+            state=self.expected_state,
+            sync_seq=self.expected_sync_seq,
+        )
 
 
 class DiaryResponse(BaseModel):
@@ -38,9 +85,10 @@ class DiaryResponse(BaseModel):
     updated_at: str
     updated_by: str
     sync_seq: int
+    instance_id: str
 
     @classmethod
-    def from_entity(cls, entry: DiaryEntry) -> DiaryResponse:
+    def from_entity(cls, entry: DiaryEntry, *, instance_id: InstanceId) -> DiaryResponse:
         return cls(
             date=str(entry.date),
             content_md=entry.content_md,
@@ -50,12 +98,63 @@ class DiaryResponse(BaseModel):
             updated_at=str(entry.updated_at),
             updated_by=str(entry.updated_by),
             sync_seq=entry.sync_seq,
+            instance_id=str(instance_id),
+        )
+
+
+class DiarySaveResponse(DiaryResponse):
+    mirror_status: MirrorStatus
+    mirror_error_code: str | None = None
+    mirror_error: str | None = None
+
+    @classmethod
+    def from_result(
+        cls,
+        result: DiarySaveResult,
+        *,
+        instance_id: InstanceId,
+    ) -> DiarySaveResponse:
+        entry = result.entry
+        return cls(
+            date=str(entry.date),
+            content_md=entry.content_md,
+            content_hash=entry.content_hash,
+            word_count=entry.word_count,
+            created_at=str(entry.created_at),
+            updated_at=str(entry.updated_at),
+            updated_by=str(entry.updated_by),
+            sync_seq=entry.sync_seq,
+            instance_id=str(instance_id),
+            mirror_status=result.mirror.status,
+            mirror_error_code=result.mirror.error_code,
+            mirror_error=result.mirror.error,
         )
 
 
 class DiaryDeleteResponse(BaseModel):
     date: str
     deleted: bool
+    resource_state: ResourceState
+    sync_seq: int
+    instance_id: str
+    deleted_at: str | None = None
+    mirror_status: MirrorStatus = "disabled"
+    mirror_error_code: str | None = None
+    mirror_error: str | None = None
+
+    @classmethod
+    def from_result(cls, result: DiaryDeleteResult) -> DiaryDeleteResponse:
+        return cls(
+            date=str(result.date),
+            deleted=result.deleted,
+            resource_state=result.resource_state,
+            sync_seq=result.sync_seq,
+            instance_id=str(result.instance_id),
+            deleted_at=str(result.deleted_at) if result.deleted_at is not None else None,
+            mirror_status=result.mirror.status,
+            mirror_error_code=result.mirror.error_code,
+            mirror_error=result.mirror.error,
+        )
 
 
 class DiaryConflictResponse(BaseModel):

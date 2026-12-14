@@ -22,13 +22,14 @@ from lifeprism.contexts.diary.domain import (
     DiaryEntry,
     DiaryRepository,
     DiskDiaryFile,
-    DiskFileStat,
     MirrorAction,
+    MirrorOutboxTask,
     normalize_diary_content,
 )
 from lifeprism.contexts.diary.infra import (
     LocalDiaryFileStore,
     SqliteDiaryConflictRepository,
+    SqliteDiaryMirrorOutboxRepository,
     SqliteDiaryMirrorStateRepository,
     SqliteDiaryRepository,
 )
@@ -60,11 +61,13 @@ def _wire_diary_stack(
     diary_repo = SqliteDiaryRepository(db)
     conflict_repo = SqliteDiaryConflictRepository(db)
     mirror_state_repo = SqliteDiaryMirrorStateRepository(db)
+    outbox_repo = SqliteDiaryMirrorOutboxRepository(db)
     file_store = LocalDiaryFileStore(diary_dir, retry_sleep=lambda _: None)
     mirror = DiaryMirrorService(
         diary_repo=diary_repo,
         conflict_repo=conflict_repo,
         mirror_state_repo=mirror_state_repo,
+        outbox_repo=outbox_repo,
         file_store=file_store,
         uow=db,
         clock=db.clock,
@@ -271,7 +274,9 @@ def test_all_10_mirror_actions_execute_end_to_end_on_real_sqlite_and_disk(tmp_pa
         # 5. db_delete_to_file (DB soft-delete -> removes disk file)
         d2 = LocalDate("2026-12-02")
         clk.advance(10)
-        svc.save_diary(str(d2), "to-delete")
+        svc.save_diary(
+            str(d2), "to-delete", expected=svc.get_diary_snapshot(str(d2)).to_expected_version()
+        )
         existing_d2 = diary_repo.get(d2)
         assert existing_d2 is not None
         clk.advance(10)
@@ -284,7 +289,9 @@ def test_all_10_mirror_actions_execute_end_to_end_on_real_sqlite_and_disk(tmp_pa
         # 6. aligned_same_content (both DB & disk changed to identical content)
         d3 = LocalDate("2026-12-03")
         clk.advance(10)
-        svc.save_diary(str(d3), "start")
+        svc.save_diary(
+            str(d3), "start", expected=svc.get_diary_snapshot(str(d3)).to_expected_version()
+        )
         clk.advance(10)
         e3 = diary_repo.get(d3)
         assert e3 is not None
@@ -314,15 +321,21 @@ def test_all_10_mirror_actions_execute_end_to_end_on_real_sqlite_and_disk(tmp_pa
         clk.advance(10)
         p3.write_text("external-survives", encoding="utf-8")
         _set_mtime(p3, clk.now_utc())
-        # Also verify DiaryService.delete_diary returns False when resurrected!
-        assert svc.delete_diary(str(d3)) is False
+        # Also verify DiaryService.delete_diary returns deleted=False & active state when resurrected!
+        del_d3 = svc.delete_diary(
+            str(d3), expected=svc.get_diary_snapshot(str(d3)).to_expected_version()
+        )
+        assert del_d3.deleted is False
+        assert del_d3.resource_state == "active"
         assert svc.get_diary(str(d3)) is not None
         seen.add("external_edit_beats_delete")
 
         # 9. conflict_db_wins (DB newer than external edit -> preserves DB original dot)
         d4 = LocalDate("2026-12-04")
         clk.advance(10)
-        svc.save_diary(str(d4), "base-4")
+        svc.save_diary(
+            str(d4), "base-4", expected=svc.get_diary_snapshot(str(d4)).to_expected_version()
+        )
         p4 = file_store.path_for_date(d4)
         ext_older_time = clk.now_utc() + timedelta(seconds=10)
         clk.advance(60)
@@ -348,7 +361,9 @@ def test_all_10_mirror_actions_execute_end_to_end_on_real_sqlite_and_disk(tmp_pa
         # 10. conflict_file_wins (external edit newer than DB -> file wins, DB saved as conflict)
         d5 = LocalDate("2026-12-05")
         clk.advance(10)
-        svc.save_diary(str(d5), "base-5")
+        svc.save_diary(
+            str(d5), "base-5", expected=svc.get_diary_snapshot(str(d5)).to_expected_version()
+        )
         p5 = file_store.path_for_date(d5)
         clk.advance(10)
         e5 = diary_repo.get(d5)
@@ -457,19 +472,25 @@ def test_windows_crlf_bom_same_tick_size_stray_files_and_fault_isolation(
         assert healthy is not None
         assert healthy.content_md == "healthy day"
 
-        # 6. Transient Windows PermissionError on os.replace retries and succeeds
-        real_replace = os.replace
+        # 6. Transient Windows PermissionError on no-overwrite rename retries and succeeds
+        rename_attr = "rename" if os.name == "nt" else "link"
+        real_rename = getattr(os, rename_attr)
         calls = {"n": 0}
 
-        def _flaky_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
+        def _flaky_rename(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> None:
             calls["n"] += 1
             if calls["n"] <= 2:
                 raise PermissionError("Simulated Defender lock")
-            real_replace(src, dst)
+            real_rename(src, dst)
 
-        monkeypatch.setattr(os, "replace", _flaky_replace)
+        monkeypatch.setattr(os, rename_attr, _flaky_rename)
         clk.advance(10)
-        svc.save_diary("2026-12-17", "retried ok")
+        res = svc.save_diary(
+            "2026-12-17",
+            "retried ok",
+            expected=svc.get_diary_snapshot("2026-12-17").to_expected_version(),
+        )
+        assert res.mirror.status == "synced"
         assert calls["n"] == 3
         assert file_store.read(LocalDate("2026-12-17")).content_md == "retried ok"
 
@@ -497,34 +518,52 @@ def test_future_file_mtime_cannot_poison_hlc(tmp_path: Path) -> None:
         assert parse_utc_us(saved.updated_at) <= t0 + MAX_EXTERNAL_MTIME_FUTURE_SKEW
 
 
-def test_conflict_db_wins_permission_error_rolls_back_atomically_and_retries_cleanly(
+def test_conflict_db_wins_phase1_db_failure_rolls_back_and_phase2_io_failure_retries_idempotently(
     tmp_path: Path,
 ) -> None:
-    """If write_atomic fails in conflict_db_wins, DB tx rolls back with zero VV/sync_seq leak."""
+    """Outbox semantics (ADR B):
+    1. Phase 1 DB commit failure rolls back conflict copy, VV, and outbox atomically (zero disk touch).
+    2. Phase 2 disk PermissionError preserves committed Phase 1 conflict copy + 1 VV bump, and retry
+       converges cleanly with zero duplicate conflict copies or extra VV/sync_seq increments.
+    """
     t0 = datetime(2026, 12, 8, 10, 0, 0, tzinfo=UTC)
     clk = _MutableClock(t0)
+
+    class _FailOnceOutboxRepo(SqliteDiaryMirrorOutboxRepository):
+        def __init__(self, db: Database) -> None:
+            super().__init__(db)
+            self.fail_next_save = False
+
+        @override
+        def save(self, task: MirrorOutboxTask) -> None:
+            if self.fail_next_save:
+                self.fail_next_save = False
+                raise RuntimeError("Simulated Phase 1 DB failure")
+            super().save(task)
 
     class _FailOnceFileStore(LocalDiaryFileStore):
         def __init__(self, diary_dir: Path) -> None:
             super().__init__(diary_dir, retry_sleep=lambda _: None)
-            self.fail_next_write = False
+            self.fail_next_capture = False
 
         @override
-        def write_atomic(self, diary_date: LocalDate, content_md: str) -> DiskFileStat:
-            if self.fail_next_write:
-                self.fail_next_write = False
+        def capture_target_to_backup(self, diary_date: LocalDate, backup_filename: str) -> bool:
+            if self.fail_next_capture:
+                self.fail_next_capture = False
                 raise PermissionError("Locked by external editor")
-            return super().write_atomic(diary_date, content_md)
+            return super().capture_target_to_backup(diary_date, backup_filename)
 
     with Database(tmp_path / "rollback.db", device_prefix="win", clock=clk) as db:
         diary_repo = SqliteDiaryRepository(db)
         conflict_repo = SqliteDiaryConflictRepository(db)
         mirror_state_repo = SqliteDiaryMirrorStateRepository(db)
+        outbox_repo = _FailOnceOutboxRepo(db)
         file_store = _FailOnceFileStore(tmp_path / "diary")
         mirror = DiaryMirrorService(
             diary_repo=diary_repo,
             conflict_repo=conflict_repo,
             mirror_state_repo=mirror_state_repo,
+            outbox_repo=outbox_repo,
             file_store=file_store,
             uow=db,
             clock=db.clock,
@@ -540,7 +579,9 @@ def test_conflict_db_wins_permission_error_rolls_back_atomically_and_retries_cle
         )
 
         d = LocalDate("2026-12-08")
-        svc.save_diary(str(d), "base")
+        svc.save_diary(
+            str(d), "base", expected=svc.get_diary_snapshot(str(d)).to_expected_version()
+        )
         p = file_store.path_for_date(d)
         older_ext_time = clk.now_utc() + timedelta(seconds=10)
         clk.advance(60)
@@ -555,24 +596,42 @@ def test_conflict_db_wins_permission_error_rolls_back_atomically_and_retries_cle
 
         vv_before = dict(db_v2.vv)
         seq_before = db.current_sync_seq()
-        file_store.fail_next_write = True
 
-        with pytest.raises(PermissionError):
+        # Part 1: Phase 1 DB failure rolls back conflict copy, VV, and outbox atomically
+        outbox_repo.fail_next_save = True
+        with pytest.raises(RuntimeError, match="Phase 1 DB failure"):
             mirror.reconcile_date(str(d))
-
-        # Full rollback: VV, conflicts, and mirror state unchanged
-        after_fail = diary_repo.get(d)
-        assert after_fail is not None
-        assert dict(after_fail.vv) == vv_before
+        after_p1_fail = diary_repo.get(d)
+        assert after_p1_fail is not None
+        assert dict(after_p1_fail.vv) == vv_before
         assert svc.list_conflicts(diary_date=str(d)) == []
         assert db.current_sync_seq() == seq_before
+        assert outbox_repo.get(d) is None
+        assert file_store.read(d).content_md == "ext-older"
 
-        # Retry succeeds once lock clears -> exactly 1 VV bump and 1 conflict copy
-        assert mirror.reconcile_date(str(d)) == "conflict_db_wins"
+        # Part 2: Phase 2 PermissionError keeps committed Phase 1 conflict copy + 1 VV bump
+        file_store.fail_next_capture = True
+        with pytest.raises(PermissionError):
+            mirror.reconcile_date(str(d))
+        after_p2_fail = diary_repo.get(d)
+        assert after_p2_fail is not None
+        assert after_p2_fail.vv[str(db.instance_id)] == vv_before[str(db.instance_id)] + 1
+        assert [c.content_md for c in svc.list_conflicts(diary_date=str(d))] == ["ext-older"]
+        seq_after_p1 = db.current_sync_seq()
+        pending = outbox_repo.get(d)
+        assert pending is not None
+        assert pending.phase == "PREPARED"
+        assert pending.last_error_code == "MIRROR_FILE_LOCKED"
+
+        # Retry succeeds once lock clears -> ZERO extra VV bump, ZERO extra sync_seq, still 1 conflict copy!
+        assert mirror.reconcile_date(str(d)) == "noop"
         after_retry = diary_repo.get(d)
         assert after_retry is not None
         assert after_retry.vv[str(db.instance_id)] == vv_before[str(db.instance_id)] + 1
-        assert len(svc.list_conflicts(diary_date=str(d))) == 1
+        assert db.current_sync_seq() == seq_after_p1
+        assert [c.content_md for c in svc.list_conflicts(diary_date=str(d))] == ["ext-older"]
+        assert file_store.read(d).content_md == "db-v2"
+        assert outbox_repo.get(d) is None
         assert mirror.reconcile_date(str(d)) == "noop"
 
 
@@ -605,11 +664,13 @@ def test_reconcile_date_toctou_barrier_never_erases_concurrent_remote_sync_vv(
         diary_repo = SqliteDiaryRepository(db)
         conflict_repo = SqliteDiaryConflictRepository(db)
         mirror_state_repo = SqliteDiaryMirrorStateRepository(db)
+        outbox_repo = SqliteDiaryMirrorOutboxRepository(db)
         file_store = _BarrierFileStore(tmp_path / "diary")
         mirror = DiaryMirrorService(
             diary_repo=diary_repo,
             conflict_repo=conflict_repo,
             mirror_state_repo=mirror_state_repo,
+            outbox_repo=outbox_repo,
             file_store=file_store,
             uow=db,
             clock=db.clock,
@@ -625,7 +686,9 @@ def test_reconcile_date_toctou_barrier_never_erases_concurrent_remote_sync_vv(
         )
 
         d = LocalDate("2026-12-08")
-        svc.save_diary(str(d), "v1-base")
+        svc.save_diary(
+            str(d), "v1-base", expected=svc.get_diary_snapshot(str(d)).to_expected_version()
+        )
 
         # External editor writes V2 on disk
         clk.advance(10)
@@ -704,18 +767,22 @@ class _DiaryMirrorStateMachine(RuleBasedStateMachine):
     @rule(crlf=st.booleans(), same_as_current=st.booleans())
     def app_save(self, crlf: bool, same_as_current: bool) -> None:
         self._clk.advance(5)
-        cur = self._svc.get_diary(str(self._date))
-        if same_as_current and cur is not None:
-            raw = cur.content_md.replace("\n", "\r\n") if crlf else cur.content_md
-            self._svc.save_diary(str(self._date), raw)
+        snap = self._svc.get_diary_snapshot(str(self._date))
+        expected = snap.to_expected_version()
+        if same_as_current and snap.entry is not None:
+            raw = snap.entry.content_md.replace("\n", "\r\n") if crlf else snap.entry.content_md
+            self._svc.save_diary(str(self._date), raw, expected=expected)
         else:
-            self._svc.save_diary(str(self._date), self._next_text("app", crlf=crlf))
+            self._svc.save_diary(
+                str(self._date), self._next_text("app", crlf=crlf), expected=expected
+            )
 
     @rule()
     def app_delete(self) -> None:
         self._clk.advance(5)
-        deleted = self._svc.delete_diary(str(self._date))
-        if deleted:
+        expected = self._svc.get_diary_snapshot(str(self._date)).to_expected_version()
+        res = self._svc.delete_diary(str(self._date), expected=expected)
+        if res.deleted:
             assert self._svc.get_diary(str(self._date)) is None
 
     @rule()

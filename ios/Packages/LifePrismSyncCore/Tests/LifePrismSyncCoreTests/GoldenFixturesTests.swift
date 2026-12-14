@@ -170,8 +170,94 @@ private struct DiaryEmojiWireCase: Decodable {
     }
 }
 
+private struct PaginationConstantsSpec: Decodable {
+    let defaultChangesPageBytes: Int
+    let minChangesPageBytes: Int
+    let maxChangesPageBytes: Int
+    let maxChangesPayloadBytes: Int
+    let maxPullPagesPerRound: Int
+    let maxPushPagesPerRound: Int
+    let protocolHeaderName: String
+
+    enum CodingKeys: String, CodingKey {
+        case defaultChangesPageBytes = "default_changes_page_bytes"
+        case minChangesPageBytes = "min_changes_page_bytes"
+        case maxChangesPageBytes = "max_changes_page_bytes"
+        case maxChangesPayloadBytes = "max_changes_payload_bytes"
+        case maxPullPagesPerRound = "max_pull_pages_per_round"
+        case maxPushPagesPerRound = "max_push_pages_per_round"
+        case protocolHeaderName = "protocol_header_name"
+    }
+}
+
+private struct PaginationPullCase: Decodable {
+    let name: String
+    let expectValid: Bool
+    let sinceSeq: Int64?
+    let expectedUpperSeq: Int64?
+    let wire: SyncChangesPageWire
+    let expectedErrorCode: String?
+    let expectedRowCount: Int?
+    let expectedHasMore: Bool?
+    let expectedMaxSeq: Int64?
+    let expectedUpperSeqOut: Int64?
+    let expectedCurrentSeqOut: Int64?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case expectValid = "expect_valid"
+        case sinceSeq = "since_seq"
+        case expectedUpperSeq = "expected_upper_seq"
+        case wire
+        case expectedErrorCode = "expected_error_code"
+        case expectedRowCount = "expected_row_count"
+        case expectedHasMore = "expected_has_more"
+        case expectedMaxSeq = "expected_max_seq"
+        case expectedUpperSeqOut = "expected_upper_seq_out"
+        case expectedCurrentSeqOut = "expected_current_seq_out"
+    }
+}
+
+private struct PaginationPushAckCase: Decodable {
+    let name: String
+    let prevPushedSeq: Int64
+    let sentMaxSeq: Int64
+    let hostSeqFloor: Int64
+    let ack: PushAckWire
+    let expectValid: Bool
+    let expectedNeedRepull: Bool?
+    let expectedErrorCode: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case prevPushedSeq = "prev_pushed_seq"
+        case sentMaxSeq = "sent_max_seq"
+        case hostSeqFloor = "host_seq_floor"
+        case ack
+        case expectValid = "expect_valid"
+        case expectedNeedRepull = "expected_need_repull"
+        case expectedErrorCode = "expected_error_code"
+    }
+}
+
+private struct PaginationGoldenFixtureFile: Decodable {
+    let schemaVersion: Int
+    let protocolVersion: Int64
+    let constants: PaginationConstantsSpec
+    let pullPageWireCases: [PaginationPullCase]
+    let pushAckValidationCases: [PaginationPushAckCase]
+
+    enum CodingKeys: String, CodingKey {
+        case schemaVersion = "schema_version"
+        case protocolVersion = "protocol_version"
+        case constants
+        case pullPageWireCases = "pull_page_wire_cases"
+        case pushAckValidationCases = "push_ack_validation_cases"
+    }
+}
+
 final class GoldenFixturesTests: XCTestCase {
-    private func loadGoldenFixture() throws -> GoldenFixtureFile {
+    private func fixturesDirURL() -> URL {
         // #filePath = <repo>/ios/Packages/LifePrismSyncCore/Tests/LifePrismSyncCoreTests/GoldenFixturesTests.swift
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // LifePrismSyncCoreTests
@@ -180,18 +266,39 @@ final class GoldenFixturesTests: XCTestCase {
             .deletingLastPathComponent() // Packages
             .deletingLastPathComponent() // ios
             .deletingLastPathComponent() // <repo>
-        let fixtureURL = repoRoot
+        return repoRoot
             .appendingPathComponent("contracts", isDirectory: true)
             .appendingPathComponent("fixtures", isDirectory: true)
-            .appendingPathComponent("sync_canonical_v1.json", isDirectory: false)
+    }
+
+    private func loadGoldenFixture(filename: String) throws -> GoldenFixtureFile {
+        let fixtureURL = fixturesDirURL().appendingPathComponent(filename, isDirectory: false)
         let data = try Data(contentsOf: fixtureURL)
         return try JSONDecoder().decode(GoldenFixtureFile.self, from: data)
     }
 
+    private func loadPaginationFixture() throws -> PaginationGoldenFixtureFile {
+        let fixtureURL = fixturesDirURL().appendingPathComponent("sync_pagination_v2.json", isDirectory: false)
+        let data = try Data(contentsOf: fixtureURL)
+        return try JSONDecoder().decode(PaginationGoldenFixtureFile.self, from: data)
+    }
+
     func testCrossLanguageGoldenFixturesMatchByteForByte() throws {
-        let fixture = try loadGoldenFixture()
+        // Frozen v1 canonical fixture stays untouched as regression anchor.
+        let v1Fixture = try loadGoldenFixture(filename: "sync_canonical_v1.json")
+        XCTAssertEqual(v1Fixture.schemaVersion, 2)
+        XCTAssertEqual(v1Fixture.protocolVersion, 1)
+
+        // Active v2 canonical fixture matches current SyncProtocolConstants.protocolVersion == 2.
+        let fixture = try loadGoldenFixture(filename: "sync_canonical_v2.json")
         XCTAssertEqual(fixture.schemaVersion, 2)
         XCTAssertEqual(fixture.protocolVersion, SyncProtocolConstants.protocolVersion)
+
+        // Ensure canonical row hashes stay identical between frozen v1 and active v2.
+        XCTAssertEqual(v1Fixture.canonicalRowCases.count, fixture.canonicalRowCases.count)
+        for (v1Item, v2Item) in zip(v1Fixture.canonicalRowCases, fixture.canonicalRowCases) {
+            XCTAssertEqual(v1Item.expectedCanonicalHash, v2Item.expectedCanonicalHash)
+        }
 
         // 1. RFC 8785 (JCS) canonical JSON & SHA-256 hash vectors (including floats, Int64 > 2^53, NFC vs NFD)
         for item in fixture.canonicalRowCases {
@@ -315,5 +422,70 @@ final class GoldenFixturesTests: XCTestCase {
         let decodedOnIOS = try DiaryEntry.fromSyncRow(wireFromPython)
         XCTAssertEqual(decodedOnIOS.wordCount, emojiCase.swiftGraphemeWordCount)
         XCTAssertEqual(decodedOnIOS.contentHash, emojiCase.contentHash)
+    }
+
+    func testCrossLanguageSyncPaginationV2GoldenFixture() throws {
+        let fixture = try loadPaginationFixture()
+        XCTAssertEqual(fixture.schemaVersion, 1)
+        XCTAssertEqual(fixture.protocolVersion, SyncProtocolConstants.protocolVersion)
+
+        let c = fixture.constants
+        XCTAssertEqual(c.defaultChangesPageBytes, SyncProtocolConstants.defaultChangesPageBytes)
+        XCTAssertEqual(c.minChangesPageBytes, SyncProtocolConstants.minChangesPageBytes)
+        XCTAssertEqual(c.maxChangesPageBytes, SyncProtocolConstants.maxChangesPageBytes)
+        XCTAssertEqual(c.maxChangesPayloadBytes, SyncProtocolConstants.maxChangesPayloadBytes)
+        XCTAssertEqual(c.maxPullPagesPerRound, SyncProtocolConstants.maxPullPagesPerRound)
+        XCTAssertEqual(c.maxPushPagesPerRound, SyncProtocolConstants.maxPushPagesPerRound)
+        XCTAssertEqual(c.protocolHeaderName, SyncProtocolConstants.protocolHeaderName)
+
+        for item in fixture.pullPageWireCases {
+            if item.expectValid {
+                let page = try item.wire.toDomain()
+                let settledUpper = try validatePullPageInContext(
+                    page,
+                    peerId: page.batch.fromInstanceId,
+                    sinceSeq: item.sinceSeq ?? 0,
+                    expectedUpperSeq: item.expectedUpperSeq,
+                    observedHostSeqFloor: 0
+                )
+                XCTAssertEqual(settledUpper, item.expectedUpperSeqOut, item.name)
+                XCTAssertEqual(page.batch.rowCount, item.expectedRowCount, item.name)
+                XCTAssertEqual(page.hasMore, item.expectedHasMore, item.name)
+                XCTAssertEqual(page.batch.maxSeq, item.expectedMaxSeq, item.name)
+                XCTAssertEqual(page.upperSeq, item.expectedUpperSeqOut, item.name)
+                XCTAssertEqual(page.currentSeq, item.expectedCurrentSeqOut, item.name)
+            } else {
+                XCTAssertThrowsError(try item.wire.toDomain(), item.name) { err in
+                    XCTAssertEqual((err as? SyncCoreError)?.code, item.expectedErrorCode, item.name)
+                }
+            }
+        }
+
+        for item in fixture.pushAckValidationCases {
+            let ack = try item.ack.toDomain()
+            if item.expectValid {
+                let needRepull = try validatePushAck(
+                    ack,
+                    peerId: ack.hostInstanceId,
+                    prevPushedSeq: item.prevPushedSeq,
+                    sentMaxSeq: item.sentMaxSeq,
+                    hostSeqFloor: item.hostSeqFloor
+                )
+                XCTAssertEqual(needRepull, item.expectedNeedRepull, item.name)
+            } else {
+                XCTAssertThrowsError(
+                    try validatePushAck(
+                        ack,
+                        peerId: ack.hostInstanceId,
+                        prevPushedSeq: item.prevPushedSeq,
+                        sentMaxSeq: item.sentMaxSeq,
+                        hostSeqFloor: item.hostSeqFloor
+                    ),
+                    item.name
+                ) { err in
+                    XCTAssertEqual((err as? SyncCoreError)?.code, item.expectedErrorCode, item.name)
+                }
+            }
+        }
     }
 }

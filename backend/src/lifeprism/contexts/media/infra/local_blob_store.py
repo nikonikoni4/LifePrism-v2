@@ -1,16 +1,19 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import stat as stat_mod
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BufferedReader, BufferedWriter
 from pathlib import Path
+from typing import Literal
 
 from lifeprism.shared import (
     DataIntegrityError,
@@ -21,9 +24,36 @@ from lifeprism.shared import (
     validate_sha256,
 )
 
+_LOGGER = logging.getLogger(__name__)
+
+DEFAULT_VERIFY_BLOCK_BYTES = 1024 * 1024  # 1 MiB fixed verification block size
+DEFAULT_MAX_BLOCK_CACHE_ENTRIES = 256
+DEFAULT_MAX_BLOCK_CACHE_DIGEST_BYTES = 4 * 1024 * 1024  # 4 MiB (~128 GiB of blobs)
+_MAX_CORRUPT_LOG_ENTRIES = 1024
+_SHA256_DIGEST_BYTES = 32
+_VerifyStatus = Literal["ok", "missing", "corrupt"]
+
+
+def _read_exact_up_to(fp: BufferedReader, count: int) -> bytes:
+    """Read up to `count` bytes, looping past short reads until EOF or `count` reached."""
+    if count <= 0:
+        return b""
+    first = fp.read(count)
+    if not first or len(first) == count:
+        return first
+    chunks = [first]
+    remaining = count - len(first)
+    while remaining > 0:
+        piece = fp.read(remaining)
+        if not piece:
+            break
+        chunks.append(piece)
+        remaining -= len(piece)
+    return b"".join(chunks)
+
 
 @dataclass(slots=True)
-class _PartialLockEntry:
+class _KeyLockEntry:
     lock: threading.Lock
     waiters: int = 0
 
@@ -157,26 +187,52 @@ class LocalBlobStore:
         replace_retries: int = 4,
         retry_base_delay_s: float = 0.02,
         retry_sleep: Callable[[float], None] = time.sleep,
+        verify_block_bytes: int = DEFAULT_VERIFY_BLOCK_BYTES,
+        max_block_cache_entries: int = DEFAULT_MAX_BLOCK_CACHE_ENTRIES,
+        max_block_cache_digest_bytes: int = DEFAULT_MAX_BLOCK_CACHE_DIGEST_BYTES,
     ) -> None:
         if isinstance(replace_retries, bool) or replace_retries < 1:
             raise ValueError("replace_retries must be an int >= 1 (not bool)")
         if isinstance(retry_base_delay_s, bool) or retry_base_delay_s < 0:
             raise ValueError("retry_base_delay_s must be >= 0")
+        if isinstance(verify_block_bytes, bool) or verify_block_bytes < 1:
+            raise ValueError("verify_block_bytes must be an int >= 1 (not bool)")
+        if isinstance(max_block_cache_entries, bool) or max_block_cache_entries < 1:
+            raise ValueError("max_block_cache_entries must be an int >= 1 (not bool)")
+        if isinstance(max_block_cache_digest_bytes, bool) or max_block_cache_digest_bytes < 32:
+            raise ValueError("max_block_cache_digest_bytes must be an int >= 32 (not bool)")
         self._root = root_dir.expanduser().resolve()
         self._root.mkdir(parents=True, exist_ok=True)
         self._replace_retries = replace_retries
         self._retry_base_delay_s = retry_base_delay_s
         self._retry_sleep = retry_sleep
-        self._partial_locks_guard = threading.Lock()
-        self._partial_locks: dict[Sha256Hex, _PartialLockEntry] = {}
+        self._verify_block_bytes = verify_block_bytes
+        self._max_cache_entries = max_block_cache_entries
+        self._max_cache_digest_bytes = max_block_cache_digest_bytes
+        self._blob_locks_guard = threading.Lock()
+        self._blob_locks: dict[Sha256Hex, _KeyLockEntry] = {}
+        self._verify_locks_guard = threading.Lock()
+        self._verify_locks: dict[Sha256Hex, _KeyLockEntry] = {}
+        self._cache_lock = threading.Lock()
+        self._block_cache: OrderedDict[tuple[Sha256Hex, int, int], tuple[bytes, ...]] = (
+            OrderedDict()
+        )
+        self._cache_digest_bytes = 0
+        self._logged_corrupt: set[Sha256Hex] = set()
+        self._verified_hash_bytes_total = 0
 
     @contextmanager
-    def _lock_partial(self, sha256: Sha256Hex) -> Generator[None]:
-        with self._partial_locks_guard:
-            entry = self._partial_locks.get(sha256)
+    def _acquire_keyed_lock(
+        self,
+        guard: threading.Lock,
+        table: dict[Sha256Hex, _KeyLockEntry],
+        sha256: Sha256Hex,
+    ) -> Generator[None]:
+        with guard:
+            entry = table.get(sha256)
             if entry is None:
-                entry = _PartialLockEntry(lock=threading.Lock(), waiters=1)
-                self._partial_locks[sha256] = entry
+                entry = _KeyLockEntry(lock=threading.Lock(), waiters=1)
+                table[sha256] = entry
             else:
                 entry.waiters += 1
         entry.lock.acquire()
@@ -184,14 +240,81 @@ class LocalBlobStore:
             yield
         finally:
             entry.lock.release()
-            with self._partial_locks_guard:
+            with guard:
                 entry.waiters -= 1
                 if entry.waiters == 0:
-                    del self._partial_locks[sha256]
+                    del table[sha256]
+
+    @contextmanager
+    def _lock_blob(self, sha256: Sha256Hex) -> Generator[None]:
+        with self._acquire_keyed_lock(self._blob_locks_guard, self._blob_locks, sha256):
+            yield
+
+    @contextmanager
+    def _lock_verify_build(self, sha256: Sha256Hex) -> Generator[None]:
+        with self._acquire_keyed_lock(self._verify_locks_guard, self._verify_locks, sha256):
+            yield
 
     @property
     def root_dir(self) -> Path:
         return self._root
+
+    @property
+    def verified_hash_bytes_total(self) -> int:
+        """Total bytes hashed by integrity verification paths (for telemetry & O(N) tests)."""
+        with self._cache_lock:
+            return self._verified_hash_bytes_total
+
+    def _record_hashed_bytes(self, count: int) -> None:
+        if count > 0:
+            with self._cache_lock:
+                self._verified_hash_bytes_total += count
+
+    def _log_corruption_once(self, sha256: Sha256Hex, reason: str) -> None:
+        should_log = False
+        with self._cache_lock:
+            if sha256 not in self._logged_corrupt:
+                if len(self._logged_corrupt) >= _MAX_CORRUPT_LOG_ENTRIES:
+                    self._logged_corrupt.clear()
+                self._logged_corrupt.add(sha256)
+                should_log = True
+        if should_log:
+            _LOGGER.warning("Blob integrity failure [BLOB_CORRUPTED] for %s: %s", sha256, reason)
+
+    def _clear_corruption_log(self, sha256: Sha256Hex) -> None:
+        with self._cache_lock:
+            self._logged_corrupt.discard(sha256)
+
+    def _cache_get(self, key: tuple[Sha256Hex, int, int]) -> tuple[bytes, ...] | None:
+        with self._cache_lock:
+            val = self._block_cache.get(key)
+            if val is not None:
+                self._block_cache.move_to_end(key)
+            return val
+
+    def _cache_put(self, key: tuple[Sha256Hex, int, int], digests: tuple[bytes, ...]) -> None:
+        entry_bytes = len(digests) * _SHA256_DIGEST_BYTES
+        if entry_bytes > self._max_cache_digest_bytes:
+            return
+        with self._cache_lock:
+            prev = self._block_cache.pop(key, None)
+            if prev is not None:
+                self._cache_digest_bytes -= len(prev) * _SHA256_DIGEST_BYTES
+            self._block_cache[key] = digests
+            self._cache_digest_bytes += entry_bytes
+            while (
+                len(self._block_cache) > self._max_cache_entries
+                or self._cache_digest_bytes > self._max_cache_digest_bytes
+            ):
+                _old_key, old_val = self._block_cache.popitem(last=False)
+                self._cache_digest_bytes -= len(old_val) * _SHA256_DIGEST_BYTES
+
+    def _cache_invalidate(self, sha256: Sha256Hex) -> None:
+        with self._cache_lock:
+            stale_keys = [k for k in self._block_cache if k[0] == sha256]
+            for k in stale_keys:
+                old_val = self._block_cache.pop(k)
+                self._cache_digest_bytes -= len(old_val) * _SHA256_DIGEST_BYTES
 
     def _run_with_permission_retry(self, op: Callable[[], None]) -> None:
         for attempt in range(self._replace_retries):
@@ -229,16 +352,69 @@ class LocalBlobStore:
         raw = partial_dir / f"{checked}.part"
         return self._verify_canonical_child(partial_dir, raw)
 
-    def _existing_matches_digest(self, path: Path, expected: Sha256Hex) -> bool:
-        """Stream-hash an existing blob file without loading its entire payload into RAM."""
+    def _verify_file_and_build_blocks(
+        self,
+        path: Path,
+        expected: Sha256Hex,
+        *,
+        expected_size: int | None = None,
+        capture_range: tuple[int, int] | None = None,
+    ) -> tuple[_VerifyStatus, tuple[bytes, ...] | None, bytes]:
+        """Stream-verify a regular blob file on disk (O(N) IO, O(block_size + range) RAM).
+
+        Populates the bounded fixed-block digest cache on success; logs corruption (deduped)
+        and invalidates cache on mismatch without deleting the on-disk file.
+        """
+        block_size = self._verify_block_bytes
         try:
             with path.open("rb") as fp:
                 st = os.fstat(fp.fileno())
                 if not stat_mod.S_ISREG(st.st_mode):
-                    return False
-                digest = hashlib.file_digest(fp, "sha256").hexdigest()
-        except (FileNotFoundError, IsADirectoryError):
-            return False
+                    raise DataIntegrityError(
+                        f"Expected regular blob file: {path}",
+                        code="BLOB_NOT_REGULAR",
+                    )
+                actual_size = int(st.st_size)
+                if expected_size is not None and actual_size != expected_size:
+                    self._cache_invalidate(expected)
+                    self._log_corruption_once(
+                        expected,
+                        f"size mismatch (on_disk={actual_size}, expected={expected_size})",
+                    )
+                    return "corrupt", None, b""
+
+                overall = hashlib.sha256()
+                digests: list[bytes] = []
+                captured_parts: list[bytes] = []
+                cap_start, cap_end = capture_range if capture_range is not None else (0, 0)
+                total_read = 0
+
+                while True:
+                    block = _read_exact_up_to(fp, block_size)
+                    if not block:
+                        break
+                    block_start = total_read
+                    block_len = len(block)
+                    total_read += block_len
+                    overall.update(block)
+                    digests.append(hashlib.sha256(block).digest())
+                    self._record_hashed_bytes(block_len)
+
+                    if capture_range is not None:
+                        ov_start = max(cap_start, block_start)
+                        ov_end = min(cap_end, block_start + block_len)
+                        if ov_start < ov_end:
+                            captured_parts.append(
+                                block[ov_start - block_start : ov_end - block_start]
+                            )
+        except FileNotFoundError:
+            self._cache_invalidate(expected)
+            return "missing", None, b""
+        except IsADirectoryError:
+            raise DataIntegrityError(
+                f"Expected regular blob file but found directory: {path}",
+                code="BLOB_IS_DIRECTORY",
+            ) from None
         except PermissionError:
             if path.is_dir():
                 raise DataIntegrityError(
@@ -246,10 +422,69 @@ class LocalBlobStore:
                     code="BLOB_IS_DIRECTORY",
                 ) from None
             raise
-        return digest == str(expected)
+
+        if total_read != actual_size or (expected_size is not None and total_read != expected_size):
+            self._cache_invalidate(expected)
+            self._log_corruption_once(
+                expected,
+                f"file changed during verification (read={total_read}, stat={actual_size})",
+            )
+            return "corrupt", None, b""
+
+        actual_digest = overall.hexdigest()
+        if actual_digest != str(expected):
+            self._cache_invalidate(expected)
+            self._log_corruption_once(
+                expected,
+                f"SHA-256 mismatch (actual={actual_digest[:16]}...)",
+            )
+            return "corrupt", None, b""
+
+        frozen_digests = tuple(digests)
+        self._clear_corruption_log(expected)
+        self._cache_put((expected, total_read, block_size), frozen_digests)
+        return "ok", frozen_digests, b"".join(captured_parts)
+
+    def _existing_matches_digest(
+        self,
+        path: Path,
+        expected: Sha256Hex,
+        *,
+        expected_size: int | None = None,
+    ) -> bool:
+        """Stream-hash an existing blob file without loading its entire payload into RAM."""
+        status, _, _ = self._verify_file_and_build_blocks(
+            path,
+            expected,
+            expected_size=expected_size,
+        )
+        return status == "ok"
 
     def has(self, sha256: Sha256Hex) -> bool:
+        """Fast O(1) metadata check: returns True iff a regular file exists at the blob path."""
         return self.stat_size(sha256) is not None
+
+    def has_verified(
+        self,
+        sha256: Sha256Hex,
+        *,
+        expected_size: int | None = None,
+    ) -> bool:
+        """Full O(N) integrity check: regular file exists, matches optional size and SHA-256."""
+        checked = validate_sha256(str(sha256))
+        checked_size: int | None = None
+        if expected_size is not None:
+            try:
+                checked_size = require_sqlite_non_neg_int(expected_size, "expected_size")
+            except ValueError as exc:
+                raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+        path = self.path_for(checked)
+        status, _, _ = self._verify_file_and_build_blocks(
+            path,
+            checked,
+            expected_size=checked_size,
+        )
+        return status == "ok"
 
     def stat_size(self, sha256: Sha256Hex) -> int | None:
         path = self.path_for(sha256)
@@ -260,6 +495,165 @@ class LocalBlobStore:
         if not stat_mod.S_ISREG(st.st_mode):
             return None
         return int(st.st_size)
+
+    def read_verified_chunk(
+        self,
+        sha256: Sha256Hex,
+        *,
+        offset: int,
+        length: int,
+        expected_size: int,
+    ) -> bytes | None:
+        """Read an integrity-verified byte slice `[offset, offset + length)` using fixed-block digests.
+
+        - Never trusts mtime/stat to skip content verification: every returned byte is covered
+          by a SHA-256 verification of its enclosing fixed block(s) against digests derived from
+          a verified full-file SHA-256 pass.
+        - Avoids O(N^2) per-chunk full-file re-hashing on sequential downloads.
+        - Returns None if the blob is missing or confirmed corrupted on disk (never deletes it).
+        """
+        checked = validate_sha256(str(sha256))
+        try:
+            checked_offset = require_sqlite_non_neg_int(offset, "offset")
+            checked_length = require_sqlite_non_neg_int(length, "length")
+            checked_expected = require_sqlite_non_neg_int(expected_size, "expected_size")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+        if checked_length < 1:
+            raise ValidationError(
+                f"Chunk length must be >= 1, got {length!r}",
+                code="INVALID_CHUNK_RANGE",
+            )
+        if checked_offset > checked_expected:
+            raise ValidationError(
+                f"Chunk offset {checked_offset} exceeds blob size {checked_expected}",
+                code="BLOB_OFFSET_OUT_OF_RANGE",
+            )
+
+        path = self.path_for(checked)
+        if checked_expected == 0:
+            status, _, _ = self._verify_file_and_build_blocks(
+                path,
+                checked,
+                expected_size=0,
+            )
+            return b"" if status == "ok" else None
+
+        block_size = self._verify_block_bytes
+        cache_key = (checked, checked_expected, block_size)
+
+        if checked_offset == checked_expected:
+            cached = self._cache_get(cache_key)
+            if cached is None:
+                with self._lock_verify_build(checked):
+                    cached = self._cache_get(cache_key)
+                    if cached is None:
+                        status, _, _ = self._verify_file_and_build_blocks(
+                            path,
+                            checked,
+                            expected_size=checked_expected,
+                        )
+                        return b"" if status == "ok" else None
+            try:
+                st = path.lstat()
+            except FileNotFoundError:
+                self._cache_invalidate(checked)
+                return None
+            if not stat_mod.S_ISREG(st.st_mode):
+                if path.is_dir():
+                    raise DataIntegrityError(
+                        f"Expected regular blob file but found directory: {path}",
+                        code="BLOB_IS_DIRECTORY",
+                    )
+                raise DataIntegrityError(
+                    f"Expected regular blob file: {path}",
+                    code="BLOB_NOT_REGULAR",
+                )
+            if int(st.st_size) != checked_expected:
+                self._cache_invalidate(checked)
+                self._log_corruption_once(
+                    checked,
+                    f"size mismatch at EOF (on_disk={st.st_size}, expected={checked_expected})",
+                )
+                return None
+            return b""
+
+        end = min(checked_expected, checked_offset + checked_length)
+        cached = self._cache_get(cache_key)
+        if cached is None:
+            with self._lock_verify_build(checked):
+                cached = self._cache_get(cache_key)
+                if cached is None:
+                    status, _, captured = self._verify_file_and_build_blocks(
+                        path,
+                        checked,
+                        expected_size=checked_expected,
+                        capture_range=(checked_offset, end),
+                    )
+                    if status != "ok":
+                        return None
+                    return captured
+
+        first_block = checked_offset // block_size
+        last_block = (end - 1) // block_size
+        if last_block >= len(cached):
+            self._cache_invalidate(checked)
+            return None
+
+        out_parts: list[bytes] = []
+        try:
+            with path.open("rb") as fp:
+                st = os.fstat(fp.fileno())
+                if not stat_mod.S_ISREG(st.st_mode):
+                    raise DataIntegrityError(
+                        f"Expected regular blob file: {path}",
+                        code="BLOB_NOT_REGULAR",
+                    )
+                if int(st.st_size) != checked_expected:
+                    self._cache_invalidate(checked)
+                    self._log_corruption_once(
+                        checked,
+                        f"size mismatch during chunk read (on_disk={st.st_size}, "
+                        f"expected={checked_expected})",
+                    )
+                    return None
+                fp.seek(first_block * block_size)
+                for block_idx in range(first_block, last_block + 1):
+                    block_start = block_idx * block_size
+                    expected_block_len = min(block_size, checked_expected - block_start)
+                    block_bytes = _read_exact_up_to(fp, expected_block_len)
+                    self._record_hashed_bytes(len(block_bytes))
+                    if (
+                        len(block_bytes) != expected_block_len
+                        or hashlib.sha256(block_bytes).digest() != cached[block_idx]
+                    ):
+                        self._cache_invalidate(checked)
+                        self._log_corruption_once(
+                            checked,
+                            f"block {block_idx} digest mismatch at offset {block_start}",
+                        )
+                        return None
+                    ov_start = max(checked_offset, block_start)
+                    ov_end = min(end, block_start + expected_block_len)
+                    if ov_start < ov_end:
+                        out_parts.append(block_bytes[ov_start - block_start : ov_end - block_start])
+        except FileNotFoundError:
+            self._cache_invalidate(checked)
+            return None
+        except IsADirectoryError:
+            raise DataIntegrityError(
+                f"Expected regular blob file but found directory: {path}",
+                code="BLOB_IS_DIRECTORY",
+            ) from None
+        except PermissionError:
+            if path.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular blob file but found directory: {path}",
+                    code="BLOB_IS_DIRECTORY",
+                ) from None
+            raise
+
+        return b"".join(out_parts)
 
     def read_chunk(
         self,
@@ -323,18 +717,49 @@ class LocalBlobStore:
             fp.close()
             raise
 
-    def _commit_ingest_temp(self, tmp: Path, actual: Sha256Hex) -> Sha256Hex:
-        target = self.path_for(actual)
-        if target.is_dir():
-            raise DataIntegrityError(
-                f"Expected regular blob file but found directory: {target}",
-                code="BLOB_IS_DIRECTORY",
-            )
-        if self._existing_matches_digest(target, actual):
-            return actual
+    def _write_atomic_bytes_unlocked(
+        self,
+        target: Path,
+        data: bytes,
+        actual: Sha256Hex,
+    ) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
-        self._run_with_permission_retry(lambda: os.replace(tmp, target))
-        return actual
+        tmp = target.parent / f".{actual}.{uuid.uuid4().hex[:8]}.tmp"
+        try:
+            with tmp.open("wb") as fp:
+                fp.write(data)
+                fp.flush()
+            self._run_with_permission_retry(lambda: os.replace(tmp, target))
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+
+    def _cleanup_stale_partial_unlocked(self, sha256: Sha256Hex) -> None:
+        part = self.partial_path_for(sha256)
+        try:
+            st = part.lstat()
+        except FileNotFoundError:
+            return
+        if stat_mod.S_ISREG(st.st_mode):
+            part.unlink(missing_ok=True)
+
+    def _commit_ingest_temp(self, tmp: Path, actual: Sha256Hex) -> Sha256Hex:
+        with self._lock_blob(actual):
+            target = self.path_for(actual)
+            if target.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular blob file but found directory: {target}",
+                    code="BLOB_IS_DIRECTORY",
+                )
+            if self._existing_matches_digest(target, actual):
+                self._cleanup_stale_partial_unlocked(actual)
+                return actual
+            target.parent.mkdir(parents=True, exist_ok=True)
+            self._run_with_permission_retry(lambda: os.replace(tmp, target))
+            self._cleanup_stale_partial_unlocked(actual)
+            self._cache_invalidate(actual)
+            self._clear_corruption_log(actual)
+            return actual
 
     def _partial_size_unlocked(self, part: Path) -> int:
         try:
@@ -351,9 +776,29 @@ class LocalBlobStore:
     def partial_size(self, sha256: Sha256Hex) -> int:
         """Return committed staged byte offset in `.partial/<sha>.part` (0 if absent)."""
         checked = validate_sha256(str(sha256))
-        with self._lock_partial(checked):
+        with self._lock_blob(checked):
             part = self.partial_path_for(checked)
             return self._partial_size_unlocked(part)
+
+    def reset_partial_if_oversized(
+        self,
+        sha256: Sha256Hex,
+        *,
+        expected_size: int,
+    ) -> int:
+        """Atomically inspect `.partial/<sha>.part` under lock, resetting to 0 if > expected_size."""
+        checked = validate_sha256(str(sha256))
+        try:
+            checked_expected = require_sqlite_non_neg_int(expected_size, "expected_size")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+        with self._lock_blob(checked):
+            part = self.partial_path_for(checked)
+            staged = self._partial_size_unlocked(part)
+            if staged > checked_expected:
+                part.unlink(missing_ok=True)
+                return 0
+            return staged
 
     def write_chunk(
         self,
@@ -380,7 +825,7 @@ class LocalBlobStore:
                 code="BLOB_CHUNK_EMPTY",
             )
 
-        with self._lock_partial(checked):
+        with self._lock_blob(checked):
             part = self.partial_path_for(checked)
             if checked_total is not None and checked_offset + len(data) > checked_total:
                 raise DataIntegrityError(
@@ -423,7 +868,7 @@ class LocalBlobStore:
     def abort_partial(self, sha256: Sha256Hex) -> None:
         """Remove any staged `.partial/<sha>.part` file safely."""
         checked = validate_sha256(str(sha256))
-        with self._lock_partial(checked):
+        with self._lock_blob(checked):
             part = self.partial_path_for(checked)
             if part.is_dir():
                 raise DataIntegrityError(
@@ -438,9 +883,14 @@ class LocalBlobStore:
         *,
         expected_total_size: int,
     ) -> Sha256Hex:
-        """Stream-verify `.partial/<sha>.part` size + SHA-256, then atomically commit to `.bin`.
+        """Atomically ensure a verified blob exists at `.bin`, healing corrupt targets from `.part`.
 
-        Cleans up corrupt/mismatched `.part` files automatically so subsequent retries start fresh.
+        Under a single per-SHA lock:
+        - If `.bin` already passes full size + SHA-256 verification: cleans up any redundant
+          regular `.part` and returns idempotently.
+        - Otherwise (missing or corrupt `.bin`): stream-verifies `.part` size & SHA-256,
+          atomically replaces `.bin` (retaining healthy `.part` if `os.replace` raises
+          PermissionError), and verifies the final on-disk `.bin` before reporting success.
         """
         checked = validate_sha256(str(sha256))
         try:
@@ -448,7 +898,7 @@ class LocalBlobStore:
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
 
-        with self._lock_partial(checked):
+        with self._lock_blob(checked):
             target = self.path_for(checked)
             if target.is_dir():
                 raise DataIntegrityError(
@@ -457,13 +907,44 @@ class LocalBlobStore:
                 )
 
             part = self.partial_path_for(checked)
+            if part.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular partial blob file but found directory: {part}",
+                    code="BLOB_PARTIAL_INVALID",
+                )
+
+            # Healthy-target priority: idempotent duplicate finalize succeeds & drops stale .part.
+            existing_status, _, _ = self._verify_file_and_build_blocks(
+                target,
+                checked,
+                expected_size=checked_total,
+            )
+            if existing_status == "ok":
+                part.unlink(missing_ok=True)
+                return checked
+
+            was_corrupt = existing_status == "corrupt"
+
             if checked_total == 0 and not part.exists():
                 if sha256_bytes(b"") != checked:
                     raise DataIntegrityError(
                         f"Blob SHA-256 mismatch for empty payload: expected {checked}",
                         code="BLOB_HASH_MISMATCH",
                     )
-                return self.put(b"", expected_sha256=checked)
+                self._write_atomic_bytes_unlocked(target, b"", checked)
+                post_status, _, _ = self._verify_file_and_build_blocks(
+                    target,
+                    checked,
+                    expected_size=0,
+                )
+                if post_status != "ok":
+                    raise DataIntegrityError(
+                        f"Finalized empty blob {checked} failed post-commit verification",
+                        code="BLOB_CORRUPTED",
+                    )
+                if was_corrupt:
+                    _LOGGER.info("Repaired corrupted empty blob %s atomically", checked)
+                return checked
 
             actual_size: int
             actual_digest: str
@@ -503,12 +984,28 @@ class LocalBlobStore:
                     code="BLOB_HASH_MISMATCH",
                 )
 
-            if self._existing_matches_digest(target, checked):
-                part.unlink(missing_ok=True)
-                return checked
-
             target.parent.mkdir(parents=True, exist_ok=True)
+            # Keep verified `.part` intact if os.replace fails due to transient file lock so
+            # the next finalize attempt can retry without re-uploading all chunks.
             self._run_with_permission_retry(lambda: os.replace(part, target))
+            self._cache_invalidate(checked)
+
+            post_status, _, _ = self._verify_file_and_build_blocks(
+                target,
+                checked,
+                expected_size=checked_total,
+            )
+            if post_status != "ok":
+                raise DataIntegrityError(
+                    f"Finalized blob {checked} failed post-commit verification",
+                    code="BLOB_CORRUPTED",
+                )
+            if was_corrupt:
+                _LOGGER.info(
+                    "Repaired corrupted blob %s atomically (%d bytes)",
+                    checked,
+                    checked_total,
+                )
             return checked
 
     def get(self, sha256: Sha256Hex, *, verify: bool = True) -> bytes | None:
@@ -545,28 +1042,24 @@ class LocalBlobStore:
                     f"Blob SHA-256 mismatch: expected {expected}, got {actual}",
                     code="BLOB_HASH_MISMATCH",
                 )
-        target = self.path_for(actual)
-        if target.is_dir():
-            raise DataIntegrityError(
-                f"Expected regular blob file but found directory: {target}",
-                code="BLOB_IS_DIRECTORY",
-            )
-        # Skip rewrite if an intact verified copy already exists (streaming hash, zero 2x RAM);
-        # heal automatically if bitrot altered the on-disk file.
-        if self._existing_matches_digest(target, actual):
-            return actual
+        with self._lock_blob(actual):
+            target = self.path_for(actual)
+            if target.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular blob file but found directory: {target}",
+                    code="BLOB_IS_DIRECTORY",
+                )
+            # Skip rewrite if an intact verified copy already exists (streaming hash, zero 2x RAM);
+            # heal automatically if bitrot altered the on-disk file.
+            if self._existing_matches_digest(target, actual, expected_size=len(data)):
+                self._cleanup_stale_partial_unlocked(actual)
+                return actual
 
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.parent / f".{actual}.{uuid.uuid4().hex[:8]}.tmp"
-        try:
-            with tmp.open("wb") as fp:
-                fp.write(data)
-                fp.flush()
-            self._run_with_permission_retry(lambda: os.replace(tmp, target))
-        finally:
-            if tmp.exists():
-                tmp.unlink(missing_ok=True)
-        return actual
+            self._write_atomic_bytes_unlocked(target, data, actual)
+            self._cleanup_stale_partial_unlocked(actual)
+            self._cache_invalidate(actual)
+            self._clear_corruption_log(actual)
+            return actual
 
     def begin_ingest(
         self,

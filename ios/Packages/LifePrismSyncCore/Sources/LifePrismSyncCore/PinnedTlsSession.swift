@@ -311,11 +311,11 @@ private func makeWireEncoder() -> JSONEncoder {
     return encoder
 }
 
-private func decodeErrorEnvelope(data: Data, statusCode: Int) -> (code: String, detail: String) {
+private func decodeErrorEnvelope(data: Data, statusCode: Int) -> (code: String, detail: String, envelope: ErrorEnvelopeWire?) {
     if let env = try? JSONDecoder().decode(ErrorEnvelopeWire.self, from: data) {
         let code = env.code ?? "HTTP_\(statusCode)"
         let detail = env.detail ?? "HTTP \(statusCode)"
-        return (code, detail)
+        return (code, detail, env)
     }
     if let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
         let code = (obj["code"] as? String) ?? "HTTP_\(statusCode)"
@@ -331,16 +331,25 @@ private func decodeErrorEnvelope(data: Data, statusCode: Int) -> (code: String, 
         } else {
             detail = "HTTP \(statusCode)"
         }
-        return (code, detail)
+        return (code, detail, nil)
     }
     let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
-    return ("HTTP_\(statusCode)", (text?.isEmpty == false ? text! : "HTTP \(statusCode)"))
+    return ("HTTP_\(statusCode)", (text?.isEmpty == false ? text! : "HTTP \(statusCode)"), nil)
 }
 
 private func mapHttpStatusError(statusCode: Int, data: Data) -> SyncCoreError {
-    let (code, detail) = decodeErrorEnvelope(data: data, statusCode: statusCode)
+    let (code, detail, env) = decodeErrorEnvelope(data: data, statusCode: statusCode)
     switch statusCode {
-    case 400, 401, 403, 413, 422, 429:
+    case 413:
+        return .payloadTooLarge(
+            code: code,
+            detail: detail,
+            table: env?.table,
+            pk: env?.pk,
+            syncSeq: env?.syncSeq,
+            limitBytes: env?.limitBytes
+        )
+    case 400, 401, 403, 422, 429:
         return .validation(code: code, detail: detail)
     case 404:
         return .notFound(code: code, detail: detail)
@@ -420,7 +429,7 @@ public func claimPairingCode(
     guard decoded.protocolVersion == SyncProtocolConstants.protocolVersion else {
         throw SyncCoreError.validation(
             code: "UNSUPPORTED_SYNC_PROTOCOL",
-            detail: "Host returned unsupported protocol_version=\(decoded.protocolVersion)"
+            detail: "Host returned unsupported protocol_version=\(decoded.protocolVersion) (local requires v\(SyncProtocolConstants.protocolVersion)); please upgrade both Windows and iOS clients"
         )
     }
     if let expectedHost = expectedHostInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -477,6 +486,7 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         path: String,
         method: String,
         queryItems: [URLQueryItem] = [],
+        additionalHeaders: [String: String] = [:],
         contentType: String? = nil,
         body: Data? = nil
     ) throws -> URLRequest {
@@ -492,6 +502,9 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue(bearerHeader, forHTTPHeaderField: "Authorization")
+        for (name, value) in additionalHeaders {
+            req.setValue(value, forHTTPHeaderField: name)
+        }
         if let contentType = contentType {
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
@@ -519,13 +532,28 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         }
     }
 
-    public func pullChanges(clientInstanceId: String, sinceSeq: Int64) async throws -> SyncChangesBatch {
+    public func pullChanges(
+        clientInstanceId: String,
+        sinceSeq: Int64,
+        upperSeq: Int64? = nil,
+        maxBytes: Int? = nil
+    ) async throws -> SyncChangesPage {
+        var queryItems: [URLQueryItem] = [
+            URLQueryItem(name: "client_instance_id", value: clientInstanceId),
+            URLQueryItem(name: "since_seq", value: String(sinceSeq)),
+        ]
+        if let upperSeq = upperSeq {
+            queryItems.append(URLQueryItem(name: "upper_seq", value: String(upperSeq)))
+        }
+        if let maxBytes = maxBytes {
+            queryItems.append(URLQueryItem(name: "max_bytes", value: String(maxBytes)))
+        }
         let req = try buildRequest(
             path: "sync/v1/changes",
             method: "GET",
-            queryItems: [
-                URLQueryItem(name: "client_instance_id", value: clientInstanceId),
-                URLQueryItem(name: "since_seq", value: String(sinceSeq)),
+            queryItems: queryItems,
+            additionalHeaders: [
+                SyncProtocolConstants.protocolHeaderName: String(SyncProtocolConstants.protocolVersion)
             ]
         )
         let (data, httpResp) = try await performPinnedRequest(
@@ -538,19 +566,34 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
         do {
-            return try JSONDecoder().decode(SyncChangesBatchWire.self, from: data).toDomain()
+            return try JSONDecoder().decode(SyncChangesPageWire.self, from: data).toDomain()
         } catch let err as SyncCoreError {
             throw err
         } catch {
-            throw SyncCoreError.validation(code: "INVALID_WIRE", detail: "Invalid pull batch wire: \(error)")
+            throw SyncCoreError.validation(code: "INVALID_WIRE", detail: "Invalid pull page wire: \(error)")
         }
     }
 
     public func pushChanges(_ batch: SyncChangesBatch) async throws -> PushAck {
-        let wireBody = try makeWireEncoder().encode(SyncChangesBatchWire(from: batch, hasMore: false))
+        let wireBody: Data
+        if let preEncoded = batch.encodedWireData {
+            wireBody = preEncoded
+        } else {
+            wireBody = try makeWireEncoder().encode(SyncChangesBatchWire(from: batch, hasMore: false))
+        }
+        guard wireBody.count <= SyncProtocolConstants.maxChangesPayloadBytes else {
+            throw SyncCoreError.payloadTooLarge(
+                code: "PAYLOAD_TOO_LARGE",
+                detail: "Push batch encoded size (\(wireBody.count) bytes) exceeds \(SyncProtocolConstants.maxChangesPayloadBytes)-byte ceiling",
+                limitBytes: SyncProtocolConstants.maxChangesPayloadBytes
+            )
+        }
         let req = try buildRequest(
             path: "sync/v1/changes",
             method: "POST",
+            additionalHeaders: [
+                SyncProtocolConstants.protocolHeaderName: String(SyncProtocolConstants.protocolVersion)
+            ],
             contentType: "application/json",
             body: wireBody
         )
@@ -617,7 +660,7 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             maxResponseBytes: max(maxAllowed, 64 * 1024)
         )
         if httpResp.statusCode == 404 {
-            let (code, _) = decodeErrorEnvelope(data: data, statusCode: 404)
+            let (code, _, _) = decodeErrorEnvelope(data: data, statusCode: 404)
             if code == "BLOB_NOT_FOUND" {
                 return nil
             }

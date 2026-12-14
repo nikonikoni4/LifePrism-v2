@@ -1,17 +1,20 @@
 from __future__ import annotations
 
+import json
+
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from lifeprism.contexts.sync.domain import (
+    MAX_MISSING_BLOBS_BATCH,
     ClaimedPairing,
     PushAck,
     SyncChangesBatch,
+    SyncChangesPage,
     SyncHello,
 )
 from lifeprism.shared import InstanceId, SyncRow, SyncScalar, UtcTimestamp, ValidationError
 
 StrictWireScalar = StrictBool | StrictInt | StrictFloat | StrictStr | None
-MAX_MISSING_BLOBS_BATCH = 10_000
 
 _STRICT_WIRE_CONFIG = ConfigDict(extra="forbid", allow_inf_nan=False)
 
@@ -77,6 +80,17 @@ class SyncChangesBatchWire(BaseModel):
 
     from_instance_id: StrictStr
     max_seq: StrictInt
+    tables: dict[StrictStr, list[SyncRowWire]]
+    has_more: StrictBool = False
+
+
+class SyncChangesPageWire(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    from_instance_id: StrictStr
+    max_seq: StrictInt
+    upper_seq: StrictInt
+    current_seq: StrictInt
     tables: dict[StrictStr, list[SyncRowWire]]
     has_more: StrictBool = False
 
@@ -197,7 +211,7 @@ def batch_to_wire(batch: SyncChangesBatch, *, has_more: bool = False) -> SyncCha
 def wire_to_batch(wire: SyncChangesBatchWire) -> SyncChangesBatch:
     if wire.has_more:
         raise ValidationError(
-            "Paginated sync batches (has_more=true) are not supported by this client yet",
+            "Paginated push batches (has_more=true) are not allowed on push endpoints",
             code="UNSUPPORTED_PAGINATION",
         )
     try:
@@ -211,6 +225,63 @@ def wire_to_batch(wire: SyncChangesBatchWire) -> SyncChangesBatch:
         )
     except ValueError as exc:
         raise ValidationError(str(exc), code="INVALID_SYNC_BATCH") from exc
+
+
+def page_to_wire(page: SyncChangesPage) -> SyncChangesPageWire:
+    return SyncChangesPageWire(
+        from_instance_id=str(page.batch.from_instance_id),
+        max_seq=page.batch.max_seq,
+        upper_seq=page.upper_seq,
+        current_seq=page.current_seq,
+        tables={
+            table_name: [row_to_wire(r) for r in rows]
+            for table_name, rows in page.batch.tables.items()
+        },
+        has_more=page.has_more,
+    )
+
+
+def wire_to_page(wire: SyncChangesPageWire) -> SyncChangesPage:
+    try:
+        batch = SyncChangesBatch(
+            from_instance_id=InstanceId(wire.from_instance_id),
+            max_seq=wire.max_seq,
+            tables={
+                table_name: tuple(wire_to_row(r) for r in rows)
+                for table_name, rows in wire.tables.items()
+            },
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_BATCH") from exc
+    try:
+        return SyncChangesPage(
+            batch=batch,
+            upper_seq=wire.upper_seq,
+            current_seq=wire.current_seq,
+            has_more=wire.has_more,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_PAGE") from exc
+
+
+def encode_page_wire_bytes(page: SyncChangesPage) -> bytes:
+    """Serialize a SyncChangesPage to compact UTF-8 JSON matching SqliteSyncStore byte sizing."""
+    if page.encoded_wire_bytes is not None:
+        return page.encoded_wire_bytes
+    return json.dumps(
+        page_to_wire(page).model_dump(),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def encode_push_batch_wire_bytes(batch: SyncChangesBatch) -> bytes:
+    """Serialize a push SyncChangesBatch to compact UTF-8 JSON without double encoding."""
+    return json.dumps(
+        batch_to_wire(batch, has_more=False).model_dump(),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
 
 
 def ack_to_wire(ack: PushAck) -> PushAckWire:

@@ -4,10 +4,12 @@ from collections.abc import Sequence
 from typing import Protocol
 
 from lifeprism.contexts.sync.domain.models import (
+    DEFAULT_CHANGES_PAGE_BYTES,
     BatchApplyResult,
     BlobChunk,
     PushAck,
     SyncChangesBatch,
+    SyncChangesPage,
     SyncCursor,
     SyncHello,
 )
@@ -16,15 +18,27 @@ from lifeprism.shared import (
     PostSyncHookPort,
     PreSyncHookPort,
     Sha256Hex,
+    SyncRow,
 )
 
 __all__ = [
     "PostSyncHookPort",
     "PreSyncHookPort",
     "SyncBlobPort",
+    "SyncChangesWireEncoderPort",
     "SyncStorePort",
     "SyncTransportPort",
 ]
+
+
+class SyncChangesWireEncoderPort(Protocol):
+    """Port for exact wire JSON UTF-8 byte sizing and single-pass page encoding (DI from adapters)."""
+
+    def encode_row_bytes(self, row: SyncRow) -> int: ...
+
+    def encode_page(self, page: SyncChangesPage) -> bytes: ...
+
+    def encode_push_batch(self, batch: SyncChangesBatch) -> bytes: ...
 
 
 class SyncStorePort(Protocol):
@@ -48,6 +62,16 @@ class SyncStorePort(Protocol):
         target_peer_id: InstanceId,
     ) -> SyncChangesBatch: ...
 
+    def get_changes_page(
+        self,
+        since_seq: int,
+        target_peer_id: InstanceId,
+        *,
+        upper_seq: int | None = None,
+        max_bytes: int = DEFAULT_CHANGES_PAGE_BYTES,
+        for_push: bool = False,
+    ) -> SyncChangesPage: ...
+
     def apply_batch(
         self,
         batch: SyncChangesBatch,
@@ -61,21 +85,32 @@ class SyncStorePort(Protocol):
 
 
 class SyncBlobPort(Protocol):
-    """Streaming, resumable content-addressed blob port (satisfied by LocalBlobStore)."""
+    """Integrity-verified streaming, resumable content-addressed blob port for sync."""
 
-    def has(self, sha256: Sha256Hex) -> bool: ...
+    def has_verified(
+        self,
+        sha256: Sha256Hex,
+        *,
+        expected_size: int | None = None,
+    ) -> bool: ...
 
-    def stat_size(self, sha256: Sha256Hex) -> int | None: ...
-
-    def read_chunk(
+    def read_verified_chunk(
         self,
         sha256: Sha256Hex,
         *,
         offset: int,
         length: int,
+        expected_size: int,
     ) -> bytes | None: ...
 
     def partial_size(self, sha256: Sha256Hex) -> int: ...
+
+    def reset_partial_if_oversized(
+        self,
+        sha256: Sha256Hex,
+        *,
+        expected_size: int,
+    ) -> int: ...
 
     def write_chunk(
         self,
@@ -95,8 +130,6 @@ class SyncBlobPort(Protocol):
 
     def abort_partial(self, sha256: Sha256Hex) -> None: ...
 
-    def missing_from(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]: ...
-
 
 class SyncTransportPort(Protocol):
     """Abstract peer transport implemented by top-layer adapters/sync/ (LAN HTTP, relay, etc.)."""
@@ -107,7 +140,10 @@ class SyncTransportPort(Protocol):
         self,
         client_instance_id: InstanceId,
         since_seq: int,
-    ) -> SyncChangesBatch: ...
+        *,
+        upper_seq: int | None = None,
+        max_bytes: int | None = None,
+    ) -> SyncChangesPage: ...
 
     def push_changes(self, batch: SyncChangesBatch) -> PushAck: ...
 

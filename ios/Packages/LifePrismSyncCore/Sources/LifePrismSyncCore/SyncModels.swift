@@ -67,12 +67,18 @@ public struct SyncChangesBatch: Sendable, Equatable {
     public let fromInstanceId: String
     public let maxSeq: Int64
     public let tables: [String: [SyncRow]]
+    public let encodedWireData: Data?
 
     public var rowCount: Int {
         tables.values.reduce(0) { $0 + $1.count }
     }
 
-    public init(fromInstanceId: String, maxSeq: Int64, tables: [String: [SyncRow]]) throws {
+    public init(
+        fromInstanceId: String,
+        maxSeq: Int64,
+        tables: [String: [SyncRow]],
+        encodedWireData: Data? = nil
+    ) throws {
         self.fromInstanceId = try requireIdentifier(fromInstanceId, label: "from_instance_id")
         guard maxSeq >= 0 else {
             throw SyncCoreError.validation(code: "INVALID_SYNC_BATCH", detail: "max_seq must be >= 0")
@@ -102,6 +108,75 @@ public struct SyncChangesBatch: Sendable, Equatable {
             }
         }
         self.tables = tables
+        self.encodedWireData = encodedWireData
+    }
+
+    public static func == (lhs: SyncChangesBatch, rhs: SyncChangesBatch) -> Bool {
+        utf8Equal(lhs.fromInstanceId, rhs.fromInstanceId)
+            && lhs.maxSeq == rhs.maxSeq
+            && lhs.tables == rhs.tables
+    }
+}
+
+public struct SyncChangesPage: Sendable, Equatable {
+    public let batch: SyncChangesBatch
+    public let upperSeq: Int64
+    public let currentSeq: Int64
+    public let hasMore: Bool
+    public let encodedWireData: Data?
+
+    public init(
+        batch: SyncChangesBatch,
+        upperSeq: Int64,
+        currentSeq: Int64,
+        hasMore: Bool,
+        encodedWireData: Data? = nil
+    ) throws {
+        guard upperSeq >= 0, currentSeq >= 0 else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "SyncChangesPage upper_seq (\(upperSeq)) and current_seq (\(currentSeq)) must be >= 0"
+            )
+        }
+        guard batch.maxSeq <= upperSeq else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "SyncChangesPage max_seq (\(batch.maxSeq)) exceeds upper_seq (\(upperSeq))"
+            )
+        }
+        guard upperSeq <= currentSeq else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "SyncChangesPage upper_seq (\(upperSeq)) exceeds current_seq (\(currentSeq))"
+            )
+        }
+        if hasMore {
+            guard batch.rowCount > 0 else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_SYNC_PAGE",
+                    detail: "SyncChangesPage with has_more=true must contain at least one row"
+                )
+            }
+        } else {
+            guard batch.maxSeq == upperSeq else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_SYNC_PAGE",
+                    detail: "Final SyncChangesPage (has_more=false) must advance max_seq (\(batch.maxSeq)) to upper_seq (\(upperSeq))"
+                )
+            }
+        }
+        self.batch = batch
+        self.upperSeq = upperSeq
+        self.currentSeq = currentSeq
+        self.hasMore = hasMore
+        self.encodedWireData = encodedWireData
+    }
+
+    public static func == (lhs: SyncChangesPage, rhs: SyncChangesPage) -> Bool {
+        lhs.batch == rhs.batch
+            && lhs.upperSeq == rhs.upperSeq
+            && lhs.currentSeq == rhs.currentSeq
+            && lhs.hasMore == rhs.hasMore
     }
 }
 
@@ -177,6 +252,9 @@ public struct SyncSummary: Sendable, Equatable {
     public let bytesDownloaded: Int64
     public let bytesUploaded: Int64
     public let blobsSkippedMissing: Int
+    public let pullPages: Int
+    public let pushPages: Int
+    public let stopReason: SyncStopReason
     public let converged: Bool
 
     public init(
@@ -191,6 +269,9 @@ public struct SyncSummary: Sendable, Equatable {
         bytesDownloaded: Int64,
         bytesUploaded: Int64,
         blobsSkippedMissing: Int = 0,
+        pullPages: Int = 0,
+        pushPages: Int = 0,
+        stopReason: SyncStopReason = .converged,
         converged: Bool
     ) {
         self.peerInstanceId = peerInstanceId
@@ -204,6 +285,9 @@ public struct SyncSummary: Sendable, Equatable {
         self.bytesDownloaded = bytesDownloaded
         self.bytesUploaded = bytesUploaded
         self.blobsSkippedMissing = blobsSkippedMissing
+        self.pullPages = pullPages
+        self.pushPages = pushPages
+        self.stopReason = stopReason
         self.converged = converged
     }
 }
@@ -387,7 +471,7 @@ public struct SyncChangesBatchWire: Sendable, Codable {
         if hasMore {
             throw SyncCoreError.validation(
                 code: "UNSUPPORTED_PAGINATION",
-                detail: "Paginated sync batches (has_more=true) are not supported by this client yet"
+                detail: "Push batches MUST set has_more=false; use SyncChangesPageWire for paginated pull responses"
             )
         }
         var domainTables: [String: [SyncRow]] = [:]
@@ -399,6 +483,62 @@ public struct SyncChangesBatchWire: Sendable, Codable {
             fromInstanceId: fromInstanceId,
             maxSeq: maxSeq,
             tables: domainTables
+        )
+    }
+}
+
+public struct SyncChangesPageWire: Sendable, Codable {
+    public let fromInstanceId: String
+    public let maxSeq: Int64
+    public let upperSeq: Int64
+    public let currentSeq: Int64
+    public let tables: [String: [SyncRowWire]]
+    public let hasMore: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case fromInstanceId = "from_instance_id"
+        case maxSeq = "max_seq"
+        case upperSeq = "upper_seq"
+        case currentSeq = "current_seq"
+        case tables
+        case hasMore = "has_more"
+    }
+
+    public init(from page: SyncChangesPage) {
+        self.fromInstanceId = page.batch.fromInstanceId
+        self.maxSeq = page.batch.maxSeq
+        self.upperSeq = page.upperSeq
+        self.currentSeq = page.currentSeq
+        self.tables = page.batch.tables.mapValues { $0.map { SyncRowWire(from: $0) } }
+        self.hasMore = page.hasMore
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.fromInstanceId = try c.decode(String.self, forKey: .fromInstanceId)
+        self.maxSeq = try c.decode(Int64.self, forKey: .maxSeq)
+        self.upperSeq = try c.decode(Int64.self, forKey: .upperSeq)
+        self.currentSeq = try c.decode(Int64.self, forKey: .currentSeq)
+        self.tables = try c.decode([String: [SyncRowWire]].self, forKey: .tables)
+        self.hasMore = try c.decode(Bool.self, forKey: .hasMore)
+    }
+
+    public func toDomain() throws -> SyncChangesPage {
+        var domainTables: [String: [SyncRow]] = [:]
+        domainTables.reserveCapacity(tables.count)
+        for (tbl, wireRows) in tables {
+            domainTables[tbl] = try wireRows.map { try $0.toDomain() }
+        }
+        let batch = try SyncChangesBatch(
+            fromInstanceId: fromInstanceId,
+            maxSeq: maxSeq,
+            tables: domainTables
+        )
+        return try SyncChangesPage(
+            batch: batch,
+            upperSeq: upperSeq,
+            currentSeq: currentSeq,
+            hasMore: hasMore
         )
     }
 }
@@ -481,4 +621,17 @@ public struct BlobFinalizeResponseWire: Sendable, Codable {
 public struct ErrorEnvelopeWire: Sendable, Codable {
     public let code: String?
     public let detail: String?
+    public let table: String?
+    public let pk: String?
+    public let syncSeq: Int64?
+    public let limitBytes: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case code
+        case detail
+        case table
+        case pk
+        case syncSeq = "sync_seq"
+        case limitBytes = "limit_bytes"
+    }
 }

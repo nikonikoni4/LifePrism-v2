@@ -6,6 +6,7 @@ from lifeprism.shared.errors import (
     DomainError,
     InvalidTransitionError,
     NotFoundError,
+    PayloadTooLargeError,
     ValidationError,
 )
 from lifeprism.shared.ids import (
@@ -18,6 +19,16 @@ from lifeprism.shared.ids import (
     sha256_bytes,
     sha256_text,
     validate_sha256,
+)
+from lifeprism.shared.occ import (
+    VALID_RESOURCE_STATES,
+    ExpectedVersion,
+    ResourceNotFoundError,
+    ResourceState,
+    StaleVersionCode,
+    StaleVersionError,
+    VersionSnapshot,
+    verify_expected_version,
 )
 from lifeprism.shared.sync_contract import (
     LwwExtraRankFn,
@@ -64,19 +75,26 @@ from lifeprism.shared.versioning import (
 
 __all__ = [
     "SQLITE_INT64_MAX",
+    "VALID_RESOURCE_STATES",
     "ClockPort",
     "ConflictError",
     "DataIntegrityError",
     "DomainError",
+    "ExpectedVersion",
     "InstanceId",
     "InvalidTransitionError",
     "LocalDate",
     "LwwExtraRankFn",
     "LwwExtraRankKey",
     "NotFoundError",
+    "PayloadTooLargeError",
     "PostSyncHookPort",
     "PreSyncHookPort",
+    "ResourceNotFoundError",
+    "ResourceState",
     "Sha256Hex",
+    "StaleVersionCode",
+    "StaleVersionError",
     "SyncRow",
     "SyncScalar",
     "SystemClock",
@@ -84,6 +102,7 @@ __all__ = [
     "UnitOfWork",
     "UtcTimestamp",
     "ValidationError",
+    "VersionSnapshot",
     "VersionVector",
     "canonical_vv",
     "dot_seen",
@@ -106,6 +125,7 @@ __all__ = [
     "sha256_text",
     "utc_abs_diff_exceeds",
     "validate_sha256",
+    "verify_expected_version",
     "vv_eq",
     "vv_get",
     "vv_inc",

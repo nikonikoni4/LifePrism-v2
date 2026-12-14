@@ -4,14 +4,27 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from lifeprism.contexts.diary.domain.entities import (
+    BackupFileSnapshot,
     DiaryConflictCopy,
     DiaryEntry,
     DiaryMirrorState,
     DiskDiaryFile,
     DiskFileStat,
+    MirrorHealthSnapshot,
+    MirrorOutboxTask,
+    MirrorOutcome,
 )
 from lifeprism.contexts.diary.domain.mirror_policy import MirrorAction
-from lifeprism.shared import LocalDate
+from lifeprism.shared import LocalDate, UtcTimestamp
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorReconcileResult:
+    """Structured per-date mirror result separating sync-visible DB mutations from disk status."""
+
+    action: MirrorAction
+    mutated_sync_data: bool
+    mirror: MirrorOutcome
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,15 +40,31 @@ class MirrorReconcileReport:
 
 
 class DiaryMirrorPort(Protocol):
-    """Narrow port allowing DiaryService to trigger mirror reconciliation without concrete coupling."""
+    """Narrow port allowing DiaryService to enqueue durable intents and drain mirrors post-commit."""
+
+    def enqueue_reconcile(self, diary_date: str, diary_sync_seq: int) -> None: ...
+
+    def drain_date(self, diary_date: str) -> MirrorReconcileResult: ...
+
+    def get_date_status(self, diary_date: str) -> MirrorOutcome: ...
 
     def reconcile_date(self, diary_date: str, *, force: bool = False) -> MirrorAction: ...
 
 
 class DiaryMirrorReconcilerPort(DiaryMirrorPort, Protocol):
-    """Extended mirror port for pre/post sync bridges needing both batch and per-date reconcile."""
+    """Extended mirror port for pre/post sync bridges, HTTP admin, and runtime recovery."""
+
+    def reconcile_date_detailed(
+        self, diary_date: str, *, force: bool = False
+    ) -> MirrorReconcileResult: ...
 
     def reconcile_all(self, *, force: bool = False) -> MirrorReconcileReport: ...
+
+    def recover_pending(self) -> MirrorReconcileReport: ...
+
+    def retry_due(self) -> MirrorReconcileReport: ...
+
+    def health_snapshot(self) -> MirrorHealthSnapshot: ...
 
 
 class DiaryRepository(Protocol):
@@ -80,15 +109,63 @@ class DiaryMirrorStateRepository(Protocol):
     def save(self, state: DiaryMirrorState) -> None: ...
 
 
+class DiaryMirrorOutboxRepository(Protocol):
+    """Outbound persistence port for Windows local-only diary_mirror_outbox."""
+
+    def get(self, diary_date: LocalDate) -> MirrorOutboxTask | None: ...
+
+    def list_all(self) -> list[MirrorOutboxTask]: ...
+
+    def list_due(self, now_utc: UtcTimestamp) -> list[MirrorOutboxTask]: ...
+
+    def enqueue_reconcile(
+        self,
+        diary_date: LocalDate,
+        diary_sync_seq: int,
+        now_utc: UtcTimestamp,
+    ) -> None: ...
+
+    def save(self, task: MirrorOutboxTask) -> None: ...
+
+    def finish_or_requeue(
+        self,
+        diary_date: LocalDate,
+        *,
+        op_id: str | None,
+        processed_desired_seq: int,
+        now_utc: UtcTimestamp,
+    ) -> bool:
+        """Delete completed row (return False) or reset to RECONCILE if newer seq arrived (return True)."""
+        ...
+
+
 class DiaryFileStore(Protocol):
-    """Outbound filesystem port for Windows local .md diary files."""
+    """Outbound filesystem port for Windows local .md diary files (M2+ capture & no-overwrite)."""
 
     def stat(self, diary_date: LocalDate) -> DiskFileStat | None: ...
 
     def read(self, diary_date: LocalDate) -> DiskDiaryFile: ...
 
-    def write_atomic(self, diary_date: LocalDate, content_md: str) -> DiskFileStat: ...
+    def write_staged_temp(
+        self, diary_date: LocalDate, content_md: str
+    ) -> tuple[str, DiskFileStat]: ...
 
-    def remove_if_exists(self, diary_date: LocalDate) -> None: ...
+    def cleanup_staged_temp(self, diary_date: LocalDate, staged_name: str) -> None: ...
+
+    def capture_target_to_backup(self, diary_date: LocalDate, backup_filename: str) -> bool: ...
+
+    def publish_staged_no_replace(
+        self, diary_date: LocalDate, staged_name: str
+    ) -> DiskFileStat: ...
+
+    def restore_backup_no_replace(
+        self, diary_date: LocalDate, backup_filename: str
+    ) -> DiskFileStat: ...
+
+    def read_backup(self, backup_filename: str) -> BackupFileSnapshot: ...
+
+    def delete_backup(self, backup_filename: str) -> None: ...
+
+    def list_backups(self) -> list[str]: ...
 
     def list_dates(self) -> list[LocalDate]: ...

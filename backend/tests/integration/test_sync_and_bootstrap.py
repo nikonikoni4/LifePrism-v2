@@ -6,7 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +18,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
 
 from lifeprism.bootstrap import AppContainer
-from lifeprism.contexts.diary.domain import normalize_diary_content
+from lifeprism.contexts.diary.domain import MirrorInvalidTargetError, normalize_diary_content
 from lifeprism.contexts.media.domain import MediaAttachment, MediaRepository
 from lifeprism.contexts.media.infra import LocalBlobStore, SqliteMediaRepository
 from lifeprism.contexts.sync.application import SyncEngine
@@ -28,6 +28,7 @@ from lifeprism.contexts.sync.domain import (
     BlobChunk,
     PushAck,
     SyncChangesBatch,
+    SyncChangesPage,
     SyncHello,
 )
 from lifeprism.contexts.sync.infra import SqliteSyncStore
@@ -146,21 +147,42 @@ class InMemorySyncTransport:
         self,
         client_instance_id: InstanceId,
         since_seq: int,
-    ) -> SyncChangesBatch:
+        *,
+        upper_seq: int | None = None,
+        max_bytes: int | None = None,
+    ) -> SyncChangesPage:
         self.pull_calls += 1
-        batch = self._host.handle_pull(client_instance_id, since_seq)
+        page = self._host.handle_pull(
+            client_instance_id,
+            since_seq,
+            upper_seq=upper_seq,
+            max_bytes=max_bytes,
+        )
         if self.after_pull_hook is not None:
             hook = self.after_pull_hook
             self.after_pull_hook = None
             hook()
+        batch = page.batch
         if self.override_pull_from_id is not None:
             batch = replace(batch, from_instance_id=self.override_pull_from_id)
-        if self.override_pull_max_seq is not None:
-            batch = SyncChangesBatch(
-                from_instance_id=batch.from_instance_id,
-                max_seq=self.override_pull_max_seq,
+            page = SyncChangesPage(
+                batch=batch,
+                upper_seq=page.upper_seq,
+                current_seq=page.current_seq,
+                has_more=page.has_more,
             )
-        return batch
+        if self.override_pull_max_seq is not None:
+            override_seq = self.override_pull_max_seq
+            page = SyncChangesPage(
+                batch=SyncChangesBatch(
+                    from_instance_id=batch.from_instance_id,
+                    max_seq=override_seq,
+                ),
+                upper_seq=override_seq,
+                current_seq=max(override_seq, page.current_seq),
+                has_more=False,
+            )
+        return page
 
     def push_changes(self, batch: SyncChangesBatch) -> PushAck:
         self.push_calls += 1
@@ -569,7 +591,7 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     good_sha = str(sha256_bytes(b"ok"))
 
     with _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as app:
-        assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3, 4]
+        assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3, 4, 5]
 
         bad_rows = [
             ("x1", "diary", "2026-12-08", good_sha, "exe", "png", "image/png", 1, "win#1", None),
@@ -654,7 +676,8 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
         assert app.diary_files is not None
         dir_md = app.diary_files.path_for_date(LocalDate("2026-11-11"))
         dir_md.mkdir(parents=True, exist_ok=True)
-        assert not app.diary_files.read(LocalDate("2026-11-11")).exists
+        with pytest.raises(MirrorInvalidTargetError):
+            app.diary_files.read(LocalDate("2026-11-11"))
 
         with app.db.read(), pytest.raises(RuntimeError, match="Cannot close Database"):
             app.close()
@@ -727,6 +750,36 @@ class _SyntheticMoodSyncAdapter:
             (checked_since, peer_str),
         ).fetchall()
         return tuple(self._sqlite_to_row(r) for r in rows)
+
+    def iter_changes(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        since_seq: int,
+        upper_seq: int,
+        target_peer_id: InstanceId,
+    ) -> Iterator[SyncRow]:
+        checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
+        checked_upper = require_sqlite_non_neg_int(upper_seq, "upper_seq")
+        peer_str = require_identifier(str(target_peer_id), "target_peer_id")
+        cur = conn.execute(
+            """
+            SELECT * FROM mood_entries
+            WHERE sync_seq > ?
+              AND sync_seq <= ?
+              AND (received_from_peer IS NULL OR received_from_peer != ?)
+            ORDER BY sync_seq ASC
+            """,
+            (checked_since, checked_upper, peer_str),
+        )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield self._sqlite_to_row(r)
+        finally:
+            cur.close()
 
     def validate_row(self, row: SyncRow) -> None:
         if row.table != "mood_entries" or frozenset(row.payload.keys()) != frozenset(
@@ -1192,7 +1245,11 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         assert not t_err
 
         # 2. Host backup rollback (seq regression with SAME instance_id) rejected + zero empty push
-        win.diary_service.save_diary("2026-12-07", "win baseline")
+        win.diary_service.save_diary(
+            "2026-12-07",
+            "win baseline",
+            expected=win.diary_service.get_diary_snapshot("2026-12-07").to_expected_version(),
+        )
         pull_only_tx = InMemorySyncTransport(win.sync_engine)
         pull_sum = ios.sync_engine.sync_with(pull_only_tx)
         assert pull_sum.pulled_rows == 1
@@ -1209,7 +1266,11 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
 
         # 3. Push host epoch change & inflated ack seq guards
         clk.advance(5)
-        ios.diary_service.save_diary("2026-12-08", "v1 from ios")
+        ios.diary_service.save_diary(
+            "2026-12-08",
+            "v1 from ios",
+            expected=ios.diary_service.get_diary_snapshot("2026-12-08").to_expected_version(),
+        )
         with pytest.raises(ConflictError, match="during push"):
             ios.sync_engine.sync_with(
                 InMemorySyncTransport(
@@ -1223,7 +1284,11 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
 
         # 4. Quint Catch #1: Push Ack drop + subsequent host edit -> ZERO false conflict!
         clk.advance(5)
-        ios.diary_service.save_diary("2026-12-08", "v2 from ios")
+        ios.diary_service.save_diary(
+            "2026-12-08",
+            "v2 from ios",
+            expected=ios.diary_service.get_diary_snapshot("2026-12-08").to_expected_version(),
+        )
         with pytest.raises(_DroppedAckError):
             ios.sync_engine.sync_with(
                 InMemorySyncTransport(win.sync_engine, drop_next_push_ack=True)
@@ -1232,7 +1297,11 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         assert win.diary_files.read(LocalDate("2026-12-08")).content_md == "v2 from ios"
 
         clk.advance(10)
-        win.diary_service.save_diary("2026-12-08", "v3 edited on win")
+        win.diary_service.save_diary(
+            "2026-12-08",
+            "v3 edited on win",
+            expected=win.diary_service.get_diary_snapshot("2026-12-08").to_expected_version(),
+        )
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert ios.diary_service.list_conflicts(diary_date="2026-12-08") == []
         assert win.diary_service.list_conflicts(diary_date="2026-12-08") == []
@@ -1254,7 +1323,11 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
 
         # 6. Host mid-push mirror conflict surfaces via hook return + repull in same session
         clk.advance(10)
-        ios.diary_service.save_diary("2026-12-12", "ios older edit")
+        ios.diary_service.save_diary(
+            "2026-12-12",
+            "ios older edit",
+            expected=ios.diary_service.get_diary_snapshot("2026-12-12").to_expected_version(),
+        )
         p_12 = win.diary_files.path_for_date(LocalDate("2026-12-12"))
 
         def _drop_external_md_mid_sync() -> None:
@@ -1273,7 +1346,11 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
 
         # 7. Windows as initiator: pulled edit conflicts with external .md -> pushed same session
         clk.advance(10)
-        ios.diary_service.save_diary("2026-12-12", "ios newer while win offline")
+        ios.diary_service.save_diary(
+            "2026-12-12",
+            "ios newer while win offline",
+            expected=ios.diary_service.get_diary_snapshot("2026-12-12").to_expected_version(),
+        )
         clk.advance(20)
         p_12.write_text("win initiator external", encoding="utf-8")
         _set_mtime(p_12, clk.now_utc())
@@ -1283,11 +1360,19 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
 
         # 8. max_rounds=1 exhaustion reports converged=False cleanly
         clk.advance(10)
-        ios.diary_service.save_diary("2026-12-13", "ios race 1")
+        ios.diary_service.save_diary(
+            "2026-12-13",
+            "ios race 1",
+            expected=ios.diary_service.get_diary_snapshot("2026-12-13").to_expected_version(),
+        )
 
         def _win_race() -> None:
             clk.advance(20)
-            win.diary_service.save_diary("2026-12-13", "win race 1")
+            win.diary_service.save_diary(
+                "2026-12-13",
+                "win race 1",
+                expected=win.diary_service.get_diary_snapshot("2026-12-13").to_expected_version(),
+            )
 
         unconv = ios.sync_engine.sync_with(
             InMemorySyncTransport(win.sync_engine, after_pull_hook=_win_race),
@@ -1397,12 +1482,20 @@ def test_sync_protocol_security_regressions_mirror_hooks_and_concurrency(
         bad_path.write_bytes(b"\xff\xfe\x80\x81")
 
         clk.advance(10)
-        ios.diary_service.save_diary(str(bad_date), "synced to corrupt date")
+        ios.diary_service.save_diary(
+            str(bad_date),
+            "synced to corrupt date",
+            expected=ios.diary_service.get_diary_snapshot(str(bad_date)).to_expected_version(),
+        )
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert bad_date in win.last_mirror_hook_errors
 
         clk.advance(10)
-        ios.diary_service.save_diary(str(good_date), "synced to healthy date")
+        ios.diary_service.save_diary(
+            str(good_date),
+            "synced to healthy date",
+            expected=ios.diary_service.get_diary_snapshot(str(good_date)).to_expected_version(),
+        )
         ios.sync_engine.sync_with(InMemorySyncTransport(win.sync_engine))
         assert bad_date in win.last_mirror_hook_errors
         assert win.diary_files.read(good_date).content_md == "synced to healthy date"
@@ -1534,11 +1627,13 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
     @rule(node=st.sampled_from(["win", "ios", "ipad"]), crlf=st.booleans())
     def edit_diary(self, node: str, crlf: bool) -> None:
         app = self._nodes[node]
-        prev = app.diary_service.get_diary(str(self._date))
-        if prev is not None:
-            self._superseded.add(prev.content_md)
+        snap = app.diary_service.get_diary_snapshot(str(self._date))
+        if snap.entry is not None:
+            self._superseded.add(snap.entry.content_md)
         raw, norm = self._next_text(node, crlf=crlf)
-        saved = app.diary_service.save_diary(str(self._date), raw)
+        saved = app.diary_service.save_diary(
+            str(self._date), raw, expected=snap.to_expected_version()
+        ).entry
         self._all_written.add(norm)
         if saved.content_md == norm:
             self._edit_vv[norm] = dict(saved.vv)
@@ -1546,10 +1641,10 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
     @rule(node=st.sampled_from(["win", "ios", "ipad"]))
     def delete_diary(self, node: str) -> None:
         app = self._nodes[node]
-        prev = app.diary_service.get_diary(str(self._date))
-        if prev is not None:
-            self._superseded.add(prev.content_md)
-        app.diary_service.delete_diary(str(self._date))
+        snap = app.diary_service.get_diary_snapshot(str(self._date))
+        if snap.entry is not None:
+            self._superseded.add(snap.entry.content_md)
+        app.diary_service.delete_diary(str(self._date), expected=snap.to_expected_version())
 
     @rule(crlf=st.booleans(), skew_sec=st.integers(min_value=-15, max_value=15))
     def win_external_md_edit(self, crlf: bool, skew_sec: int) -> None:
@@ -1656,11 +1751,11 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
 
         def _inject_host_edit() -> None:
             host = self._nodes[dst]
-            prev = host.diary_service.get_diary(str(self._date))
-            if prev is not None:
-                self._superseded.add(prev.content_md)
+            snap = host.diary_service.get_diary_snapshot(str(self._date))
+            if snap.entry is not None:
+                self._superseded.add(snap.entry.content_md)
             raw, norm = self._next_text(f"race-{dst}")
-            host.diary_service.save_diary(str(self._date), raw)
+            host.diary_service.save_diary(str(self._date), raw, expected=snap.to_expected_version())
             self._all_written.add(norm)
 
         tx = InMemorySyncTransport(

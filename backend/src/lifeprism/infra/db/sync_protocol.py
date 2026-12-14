@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Protocol
 
 from lifeprism.shared import InstanceId, Sha256Hex, SyncRow, TableApplyOutcome
@@ -26,6 +26,15 @@ class SqliteSyncTableAdapter(Protocol):
         since_seq: int,
         target_peer_id: InstanceId,
     ) -> tuple[SyncRow, ...]: ...
+
+    def iter_changes(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        since_seq: int,
+        upper_seq: int,
+        target_peer_id: InstanceId,
+    ) -> Iterator[SyncRow]: ...
 
     def validate_row(self, row: SyncRow) -> None: ...
 

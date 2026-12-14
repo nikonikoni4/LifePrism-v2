@@ -26,12 +26,19 @@ from lifeprism.adapters.sync.wire import (
     SyncChangesBatchWire,
     SyncHelloWire,
     ack_to_wire,
-    batch_to_wire,
+    encode_page_wire_bytes,
     hello_to_wire,
     wire_to_batch,
 )
 from lifeprism.bootstrap import AppContainer
-from lifeprism.contexts.sync.domain import PairedPeer
+from lifeprism.contexts.sync.domain import (
+    MAX_CHANGES_PAGE_BYTES,
+    MAX_CHANGES_PAYLOAD_BYTES,
+    MIN_CHANGES_PAGE_BYTES,
+    SYNC_PROTOCOL_HEADER,
+    SYNC_PROTOCOL_VERSION,
+    PairedPeer,
+)
 from lifeprism.shared import (
     ClockPort,
     ConflictError,
@@ -40,6 +47,7 @@ from lifeprism.shared import (
     InstanceId,
     InvalidTransitionError,
     NotFoundError,
+    PayloadTooLargeError,
     Sha256Hex,
     ValidationError,
 )
@@ -49,7 +57,7 @@ _CONTENT_LEN_RE = re.compile(r"^[0-9]{1,20}$")
 
 _PAIR_CLAIM_MAX_BYTES = 4 * 1024  # 4 KiB
 _MISSING_BLOBS_MAX_BYTES = 1 * 1024 * 1024  # 1 MiB
-_CHANGES_PUSH_MAX_BYTES = 16 * 1024 * 1024  # 16 MiB
+_CHANGES_PUSH_MAX_BYTES = MAX_CHANGES_PAYLOAD_BYTES  # 16 MiB
 _DEFAULT_JSON_MAX_BYTES = 1 * 1024 * 1024  # 1 MiB
 
 
@@ -249,6 +257,23 @@ def _require_paired_peer(
 AuthPeerDep = Annotated[PairedPeer, Depends(_require_paired_peer)]
 
 
+def _require_sync_protocol_header(
+    x_lifeprism_sync_protocol: Annotated[str | None, Header(alias=SYNC_PROTOCOL_HEADER)] = None,
+) -> None:
+    expected = str(SYNC_PROTOCOL_VERSION)
+    if x_lifeprism_sync_protocol is None or x_lifeprism_sync_protocol.strip() != expected:
+        raise _SyncHttpError(
+            409,
+            f"Unsupported or missing {SYNC_PROTOCOL_HEADER} header "
+            f"(expected {expected!r}, got {x_lifeprism_sync_protocol!r}); "
+            "please upgrade both Windows and iOS clients",
+            code="UNSUPPORTED_SYNC_PROTOCOL",
+        )
+
+
+ProtocolHeaderDep = Annotated[None, Depends(_require_sync_protocol_header)]
+
+
 def create_sync_app(
     container: AppContainer,
     *,
@@ -300,9 +325,19 @@ def create_sync_app(
             detail = "Internal storage integrity error"
         else:
             detail = str(exc)
+        content: dict[str, object] = {"code": exc.code, "detail": detail}
+        if isinstance(exc, PayloadTooLargeError):
+            if exc.table is not None:
+                content["table"] = exc.table
+            if exc.pk is not None:
+                content["pk"] = exc.pk
+            if exc.sync_seq is not None:
+                content["sync_seq"] = exc.sync_seq
+            if exc.limit_bytes is not None:
+                content["limit_bytes"] = exc.limit_bytes
         return JSONResponse(
             status_code=status,
-            content={"code": exc.code, "detail": detail},
+            content=content,
             headers=headers,
         )
 
@@ -358,28 +393,50 @@ def create_sync_app(
     ) -> SyncHelloWire:
         return hello_to_wire(app_container.sync_engine.hello())
 
-    @app.get("/sync/v1/changes", response_model=SyncChangesBatchWire)
+    @app.get("/sync/v1/changes")
     def pull_changes(
         peer: AuthPeerDep,
+        _proto: ProtocolHeaderDep,
         app_container: ContainerDep,
         client_instance_id: Annotated[str, Query()],
         since_seq: Annotated[int, Query()],
-    ) -> SyncChangesBatchWire:
+        upper_seq: Annotated[int | None, Query()] = None,
+        max_bytes: Annotated[int | None, Query()] = None,
+    ) -> Response:
         if client_instance_id != str(peer.peer_instance_id):
             raise _SyncHttpError(
                 403,
                 "client_instance_id does not match the paired device bound to this token",
                 code="PEER_INSTANCE_MISMATCH",
             )
-        batch = app_container.sync_engine.handle_pull(
+        clamped_max_bytes: int | None = None
+        if max_bytes is not None:
+            if max_bytes < 1:
+                raise ValidationError(
+                    f"max_bytes must be a positive integer, got {max_bytes}",
+                    code="INVALID_PAGE_LIMIT",
+                )
+            clamped_max_bytes = max(
+                MIN_CHANGES_PAGE_BYTES,
+                min(max_bytes, MAX_CHANGES_PAGE_BYTES),
+            )
+        page = app_container.sync_engine.handle_pull(
             InstanceId(client_instance_id),
             since_seq,
+            upper_seq=upper_seq,
+            max_bytes=clamped_max_bytes,
         )
-        return batch_to_wire(batch, has_more=False)
+        raw_bytes = encode_page_wire_bytes(page)
+        return Response(
+            content=raw_bytes,
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/sync/v1/changes", response_model=PushAckWire)
     def push_changes(
         peer: AuthPeerDep,
+        _proto: ProtocolHeaderDep,
         body: SyncChangesBatchWire,
         app_container: ContainerDep,
     ) -> PushAckWire:

@@ -1,0 +1,119 @@
+name: CI Verification (Backend & iOS)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-windows:
+    name: Backend Lint, Typecheck & Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: uv --directory backend sync --frozen
+
+      - name: Ruff lint
+        run: uv --directory backend run ruff check .
+
+      - name: Ruff format check
+        run: uv --directory backend run ruff format --check .
+
+      - name: Pyright strict typecheck
+        run: uv --directory backend run pyright
+
+      - name: Pytest suite
+        run: uv --directory backend run pytest -v
+
+  ios-verify-macos:
+    name: Swift Package Tests & Unsigned iOS Build (macOS)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select and verify Xcode 16 toolchain
+        run: |
+          set -euo pipefail
+          XCODE16=$(ls -d /Applications/Xcode_16*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$XCODE16" ]; then
+            echo "ERROR: No Xcode 16.x installation found under /Applications" >&2
+            ls -la /Applications >&2
+            exit 1
+          fi
+          DEV_DIR="${XCODE16}/Contents/Developer"
+          sudo xcode-select -s "$DEV_DIR"
+          echo "DEVELOPER_DIR=$DEV_DIR" >> "$GITHUB_ENV"
+          export DEVELOPER_DIR="$DEV_DIR"
+          XCODE_VER="$(xcodebuild -version)"
+          printf '%s\n' "$XCODE_VER"
+          if [[ "$XCODE_VER" != Xcode\ 16.* ]]; then
+            echo "ERROR: Expected Xcode 16.x, got: $XCODE_VER" >&2
+            exit 1
+          fi
+          swift --version
+
+      - name: Run LifePrismSyncCore Swift Package tests
+        working-directory: ios/Packages/LifePrismSyncCore
+        run: swift test --verbose
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned iOS app (Debug arm64 iphoneos)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project LifePrism.xcodeproj \
+            -scheme LifePrism \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Verify bundled Info.plist required keys
+        run: |
+          set -euo pipefail
+          APP_PATH="ios/build/DerivedData/Build/Products/Debug-iphoneos/LifePrism.app"
+          test -d "$APP_PATH"
+          PLIST="$APP_PATH/Info.plist"
+          test -f "$PLIST"
+
+          PB="/usr/libexec/PlistBuddy"
+          test "$($PB -c 'Print :CFBundleExecutable' "$PLIST")" = "LifePrism"
+          test "$($PB -c 'Print :CFBundleIdentifier' "$PLIST")" = "com.lifeprism.app"
+          test -n "$($PB -c 'Print :NSLocalNetworkUsageDescription' "$PLIST")"
+          test "$($PB -c 'Print :NSBonjourServices:0' "$PLIST")" = "_lifeprism-sync._tcp"
+          test -n "$($PB -c 'Print :NSCameraUsageDescription' "$PLIST")"
+          test "$($PB -c 'Print :NSAppTransportSecurity:NSAllowsLocalNetworking' "$PLIST")" = "true"

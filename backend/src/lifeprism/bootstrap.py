@@ -12,11 +12,13 @@ from lifeprism.contexts.diary.application import (
     DiaryMirrorSyncBridge,
     DiaryService,
 )
+from lifeprism.contexts.diary.domain import MirrorHealthSnapshot
 from lifeprism.contexts.diary.infra import (
     DiaryConflictSyncAdapter,
     DiarySyncAdapter,
     LocalDiaryFileStore,
     SqliteDiaryConflictRepository,
+    SqliteDiaryMirrorOutboxRepository,
     SqliteDiaryMirrorStateRepository,
     SqliteDiaryRepository,
 )
@@ -29,8 +31,12 @@ from lifeprism.contexts.media.infra import (
 from lifeprism.contexts.sync.application import PairingService, SyncEngine
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
+    DEFAULT_CHANGES_PAGE_BYTES,
     DEFAULT_MAX_BLOB_BYTES,
     DEFAULT_MAX_CLOCK_SKEW_SECONDS,
+    MAX_CHANGES_PAYLOAD_BYTES,
+    MAX_PULL_PAGES_PER_ROUND,
+    MAX_PUSH_PAGES_PER_ROUND,
 )
 from lifeprism.contexts.sync.infra import SqlitePairedPeerRepository, SqliteSyncStore
 from lifeprism.infra.config import Settings
@@ -61,10 +67,14 @@ class AppContainer:
         return self.db.instance_id
 
     @property
+    def mirror_health_snapshot(self) -> MirrorHealthSnapshot:
+        if self.diary_mirror is None:
+            return MirrorHealthSnapshot(pending_count=0, review_count=0, errors={})
+        return self.diary_mirror.health_snapshot()
+
+    @property
     def last_mirror_hook_errors(self) -> dict[LocalDate, str]:
-        if self._mirror_bridge is None:
-            return {}
-        return self._mirror_bridge.snapshot_errors()
+        return dict(self.mirror_health_snapshot.errors)
 
     @classmethod
     def build(
@@ -77,6 +87,11 @@ class AppContainer:
         max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES,
         blob_chunk_bytes: int = DEFAULT_BLOB_CHUNK_BYTES,
         max_clock_skew_seconds: int | None = DEFAULT_MAX_CLOCK_SKEW_SECONDS,
+        pull_page_max_bytes: int = DEFAULT_CHANGES_PAGE_BYTES,
+        push_batch_max_bytes: int = DEFAULT_CHANGES_PAGE_BYTES,
+        max_pull_pages_per_round: int = MAX_PULL_PAGES_PER_ROUND,
+        max_push_pages_per_round: int = MAX_PUSH_PAGES_PER_ROUND,
+        hard_payload_limit_bytes: int = MAX_CHANGES_PAYLOAD_BYTES,
         retry_sleep: Callable[[float], None] = time.sleep,
     ) -> AppContainer:
         """Assemble all repositories, services, sync plugins, and ports cleanly from Settings."""
@@ -96,14 +111,17 @@ class AppContainer:
             mirror_bridge: DiaryMirrorSyncBridge | None = None
             if enable_diary_mirror:
                 mirror_state_repo = SqliteDiaryMirrorStateRepository(db)
+                mirror_outbox_repo = SqliteDiaryMirrorOutboxRepository(db)
                 diary_files = LocalDiaryFileStore(
                     settings.paths.diary_dir,
+                    backup_dir=settings.paths.mirror_recovery_dir,
                     retry_sleep=retry_sleep,
                 )
                 diary_mirror = DiaryMirrorService(
                     diary_repo=diary_repo,
                     conflict_repo=conflict_repo,
                     mirror_state_repo=mirror_state_repo,
+                    outbox_repo=mirror_outbox_repo,
                     file_store=diary_files,
                     uow=db,
                     clock=db.clock,
@@ -139,11 +157,15 @@ class AppContainer:
             sync_store = SqliteSyncStore(
                 db,
                 adapters=(
-                    DiarySyncAdapter(),
+                    DiarySyncAdapter(
+                        enable_mirror_outbox=enable_diary_mirror,
+                        clock=db.clock,
+                    ),
                     DiaryConflictSyncAdapter(),
                     media_sync_adapter,
                 ),
                 blob_providers=(media_sync_adapter,),
+                hard_payload_limit_bytes=hard_payload_limit_bytes,
             )
             sync_engine = SyncEngine(
                 store=sync_store,
@@ -159,6 +181,10 @@ class AppContainer:
                 max_blob_bytes=max_blob_bytes,
                 blob_chunk_bytes=blob_chunk_bytes,
                 max_clock_skew_seconds=max_clock_skew_seconds,
+                pull_page_max_bytes=pull_page_max_bytes,
+                push_batch_max_bytes=push_batch_max_bytes,
+                max_pull_pages_per_round=max_pull_pages_per_round,
+                max_push_pages_per_round=max_push_pages_per_round,
             )
             pairing_repo = SqlitePairedPeerRepository(db)
             pairing_service = PairingService(

@@ -5,9 +5,13 @@ from collections.abc import Mapping, Sequence
 
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
+    DEFAULT_CHANGES_PAGE_BYTES,
     DEFAULT_MAX_BLOB_BYTES,
     DEFAULT_MAX_CLOCK_SKEW_SECONDS,
     MAX_BLOB_CHUNK_BYTES,
+    MAX_MISSING_BLOBS_BATCH,
+    MAX_PULL_PAGES_PER_ROUND,
+    MAX_PUSH_PAGES_PER_ROUND,
     MAX_SYNC_ROUNDS,
     SYNC_PROTOCOL_VERSION,
     BlobChunk,
@@ -17,12 +21,15 @@ from lifeprism.contexts.sync.domain import (
     PushAck,
     SyncBlobPort,
     SyncChangesBatch,
+    SyncChangesPage,
     SyncHello,
+    SyncStopReason,
     SyncStorePort,
     SyncSummary,
     SyncTransportPort,
 )
 from lifeprism.shared import (
+    SQLITE_INT64_MAX,
     ClockPort,
     ConflictError,
     DataIntegrityError,
@@ -36,6 +43,8 @@ from lifeprism.shared import (
     utc_abs_diff_exceeds,
     validate_sha256,
 )
+
+_POST_HOOK_FLUSH_KEY_THRESHOLD = 1000
 
 
 def _validate_peer_id(raw: InstanceId, local_id: InstanceId, *, label: str) -> InstanceId:
@@ -88,6 +97,160 @@ def _freeze_changed_map(raw: dict[str, set[str]]) -> dict[str, frozenset[str]]:
     return {tbl: frozenset(keys) for tbl, keys in raw.items() if keys}
 
 
+def validate_pull_page_in_context(
+    page: SyncChangesPage,
+    *,
+    peer_id: InstanceId,
+    since_seq: int,
+    expected_upper_seq: int | None,
+    observed_host_seq_floor: int = 0,
+) -> int:
+    """Validate a received pull page against round cursor/upper/floor context before apply.
+
+    Returns the settled `upper_seq` for the current round. Enforces:
+    - peer identity & monotonic `max_seq`, `upper_seq`, and `current_seq >= observed_host_seq_floor`
+    - every row satisfies `since_seq < row.sync_seq <= max_seq` with unique global `sync_seq`
+    - intermediate page (`has_more=True`): `max(row.sync_seq) == max_seq < upper_seq`
+    - final page (`has_more=False`): `max_seq == upper_seq` (echo/gap tail permitted)
+    """
+    batch = page.batch
+    if batch.from_instance_id != peer_id:
+        raise ConflictError(
+            f"Peer instance_id changed mid-sync: expected {peer_id!r}, "
+            f"got {batch.from_instance_id!r}",
+            code="PEER_EPOCH_CHANGED",
+        )
+    if batch.max_seq < since_seq:
+        raise ConflictError(
+            f"Peer {peer_id} pull max_seq ({batch.max_seq}) regressed below since_seq ({since_seq})",
+            code="PEER_SEQ_REGRESSED",
+        )
+    if page.current_seq < observed_host_seq_floor:
+        raise ConflictError(
+            f"Peer {peer_id} current_seq ({page.current_seq}) regressed below "
+            f"observed floor ({observed_host_seq_floor})",
+            code="PEER_SEQ_REGRESSED",
+        )
+    if expected_upper_seq is None:
+        if page.upper_seq < since_seq:
+            raise ConflictError(
+                f"Peer {peer_id} upper_seq ({page.upper_seq}) regressed below "
+                f"since_seq ({since_seq})",
+                code="PEER_SEQ_REGRESSED",
+            )
+        settled_upper = page.upper_seq
+    else:
+        if page.upper_seq != expected_upper_seq:
+            raise ValidationError(
+                f"Peer {peer_id} changed upper_seq mid-round from {expected_upper_seq} "
+                f"to {page.upper_seq}",
+                code="INVALID_SYNC_PAGE",
+            )
+        settled_upper = expected_upper_seq
+
+    seen_seqs: set[int] = set()
+    max_row_seq = -1
+    for rows in batch.tables.values():
+        for row in rows:
+            if row.sync_seq <= since_seq or row.sync_seq > batch.max_seq:
+                raise ValidationError(
+                    f"Peer {peer_id} returned row ({row.table}, {row.pk}) with out-of-range "
+                    f"sync_seq={row.sync_seq} for window ({since_seq}, {batch.max_seq}]",
+                    code="INVALID_SYNC_PAGE",
+                )
+            if row.sync_seq in seen_seqs:
+                raise ValidationError(
+                    f"Peer {peer_id} returned duplicate global sync_seq={row.sync_seq} in page",
+                    code="INVALID_SYNC_PAGE",
+                )
+            seen_seqs.add(row.sync_seq)
+            if row.sync_seq > max_row_seq:
+                max_row_seq = row.sync_seq
+
+    if page.has_more:
+        if batch.row_count == 0 or batch.max_seq <= since_seq:
+            raise ValidationError(
+                f"Peer {peer_id} returned has_more=true without forward progress "
+                f"(since_seq={since_seq}, max_seq={batch.max_seq}, rows={batch.row_count})",
+                code="INVALID_SYNC_PAGE",
+            )
+        if max_row_seq != batch.max_seq:
+            raise ValidationError(
+                f"Peer {peer_id} intermediate page max_seq ({batch.max_seq}) != "
+                f"max row sync_seq ({max_row_seq})",
+                code="INVALID_SYNC_PAGE",
+            )
+        if batch.max_seq >= settled_upper:
+            raise ValidationError(
+                f"Peer {peer_id} intermediate page (has_more=true) must have "
+                f"max_seq ({batch.max_seq}) < upper_seq ({settled_upper})",
+                code="INVALID_SYNC_PAGE",
+            )
+    elif batch.max_seq != settled_upper:
+        raise ValidationError(
+            f"Peer {peer_id} final pull page max_seq ({batch.max_seq}) != "
+            f"upper_seq ({settled_upper})",
+            code="INVALID_SYNC_PAGE",
+        )
+
+    return settled_upper
+
+
+def validate_push_ack(
+    ack: PushAck,
+    *,
+    peer_id: InstanceId,
+    prev_pushed_seq: int,
+    sent_max_seq: int,
+    host_seq_floor: int,
+) -> bool:
+    """Validate a PushAck strictly against sent batch bounds and monotonic host sequence floor.
+
+    Returns True if the ack implies the client must run another pull round (`need_repull`).
+    """
+    if ack.host_instance_id != peer_id:
+        raise ConflictError(
+            f"Peer instance_id changed during push: expected {peer_id!r}, "
+            f"got {ack.host_instance_id!r}",
+            code="PEER_EPOCH_CHANGED",
+        )
+    if ack.acked_client_seq > sent_max_seq:
+        raise ValidationError(
+            f"Peer acknowledged future client seq {ack.acked_client_seq} > sent {sent_max_seq}",
+            code="INVALID_PUSH_ACK",
+        )
+    if ack.acked_client_seq < sent_max_seq:
+        raise ValidationError(
+            f"Peer partially acknowledged client seq {ack.acked_client_seq} < sent {sent_max_seq}",
+            code="INVALID_PUSH_ACK",
+        )
+    if ack.acked_client_seq <= prev_pushed_seq:
+        raise ValidationError(
+            f"Peer acknowledged non-advancing client seq {ack.acked_client_seq} "
+            f"<= last_pushed_seq {prev_pushed_seq}",
+            code="INVALID_PUSH_ACK",
+        )
+    if ack.host_current_seq < host_seq_floor:
+        raise ConflictError(
+            f"Peer {peer_id} host_current_seq ({ack.host_current_seq}) regressed "
+            f"below floor ({host_seq_floor})",
+            code="PEER_SEQ_REGRESSED",
+        )
+    expected_host_seq = host_seq_floor + ack.mutated
+    if expected_host_seq > SQLITE_INT64_MAX:
+        raise ValidationError(
+            "Host seq arithmetic overflow in PushAck",
+            code="INVALID_PUSH_ACK",
+        )
+    if ack.host_current_seq < expected_host_seq:
+        raise ValidationError(
+            f"Peer {peer_id} host_current_seq ({ack.host_current_seq}) < "
+            f"expected floor + mutated ({expected_host_seq})",
+            code="INVALID_PUSH_ACK",
+        )
+    return ack.requires_repull or ack.host_current_seq > expected_host_seq
+
+
 class SyncEngine:
     """Table-agnostic application coordinator for peer-to-peer incremental & chunked blob sync.
 
@@ -109,6 +272,10 @@ class SyncEngine:
         blob_chunk_bytes: int = DEFAULT_BLOB_CHUNK_BYTES,
         max_chunk_bytes: int = MAX_BLOB_CHUNK_BYTES,
         max_clock_skew_seconds: int | None = DEFAULT_MAX_CLOCK_SKEW_SECONDS,
+        pull_page_max_bytes: int = DEFAULT_CHANGES_PAGE_BYTES,
+        push_batch_max_bytes: int = DEFAULT_CHANGES_PAGE_BYTES,
+        max_pull_pages_per_round: int = MAX_PULL_PAGES_PER_ROUND,
+        max_push_pages_per_round: int = MAX_PUSH_PAGES_PER_ROUND,
     ) -> None:
         if isinstance(max_blob_bytes, bool) or max_blob_bytes < 1:
             raise ValueError(f"max_blob_bytes must be int >= 1, got {max_blob_bytes!r}")
@@ -128,6 +295,18 @@ class SyncEngine:
             raise ValueError(
                 f"max_clock_skew_seconds must be int >= 0 or None, got {max_clock_skew_seconds!r}"
             )
+        if isinstance(pull_page_max_bytes, bool) or pull_page_max_bytes < 1:
+            raise ValueError(f"pull_page_max_bytes must be int >= 1, got {pull_page_max_bytes!r}")
+        if isinstance(push_batch_max_bytes, bool) or push_batch_max_bytes < 1:
+            raise ValueError(f"push_batch_max_bytes must be int >= 1, got {push_batch_max_bytes!r}")
+        if isinstance(max_pull_pages_per_round, bool) or max_pull_pages_per_round < 1:
+            raise ValueError(
+                f"max_pull_pages_per_round must be int >= 1, got {max_pull_pages_per_round!r}"
+            )
+        if isinstance(max_push_pages_per_round, bool) or max_push_pages_per_round < 1:
+            raise ValueError(
+                f"max_push_pages_per_round must be int >= 1, got {max_push_pages_per_round!r}"
+            )
         self._store = store
         self._uow = uow
         self._clock = clock
@@ -138,6 +317,10 @@ class SyncEngine:
         self._blob_chunk_bytes = blob_chunk_bytes
         self._max_chunk_bytes = max_chunk_bytes
         self._max_clock_skew_seconds = max_clock_skew_seconds
+        self._pull_page_max_bytes = pull_page_max_bytes
+        self._push_batch_max_bytes = push_batch_max_bytes
+        self._max_pull_pages_per_round = max_pull_pages_per_round
+        self._max_push_pages_per_round = max_push_pages_per_round
         self._sync_lock = threading.Lock()
 
     @property
@@ -200,15 +383,39 @@ class SyncEngine:
             registered_tables=tuple(sorted(self._store.registered_tables)),
         )
 
-    def handle_pull(self, peer_instance_id: InstanceId, since_seq: int) -> SyncChangesBatch:
+    def handle_pull(
+        self,
+        peer_instance_id: InstanceId,
+        since_seq: int,
+        *,
+        upper_seq: int | None = None,
+        max_bytes: int | None = None,
+    ) -> SyncChangesPage:
         checked_peer = _validate_peer_id(
             peer_instance_id,
             self._store.instance_id,
             label="peer_instance_id",
         )
         checked_seq = _validate_seq(since_seq, "since_seq")
-        self._run_pre_sync_hooks()
-        return self._store.get_changes_since(checked_seq, checked_peer)
+        checked_upper: int | None = None
+        if upper_seq is not None:
+            checked_upper = _validate_seq(upper_seq, "upper_seq")
+        effective_max_bytes = self._pull_page_max_bytes if max_bytes is None else max_bytes
+        if isinstance(effective_max_bytes, bool) or effective_max_bytes < 1:
+            raise ValidationError(
+                f"max_bytes must be a positive int, got {effective_max_bytes!r}",
+                code="INVALID_PAGE_LIMIT",
+            )
+        # Run pre-sync hooks once per round (when upper_seq is absent on the opening pull page);
+        # continuation pages carry the fixed upper_seq and skip redundant full-vault rescans.
+        if checked_upper is None:
+            self._run_pre_sync_hooks()
+        return self._store.get_changes_page(
+            checked_seq,
+            checked_peer,
+            upper_seq=checked_upper,
+            max_bytes=effective_max_bytes,
+        )
 
     def handle_push(self, batch: SyncChangesBatch) -> PushAck:
         _validate_peer_id(
@@ -232,14 +439,21 @@ class SyncEngine:
 
     def missing_blobs(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]:
         try:
-            checked = [validate_sha256(str(s)) for s in sha256_list]
+            checked = sorted({validate_sha256(str(s)) for s in sha256_list})
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_SHA256") from exc
         if self._blobs is None:
             return []
         active = self._store.active_blob_sizes()
-        referenced = [s for s in checked if s in active]
-        return self._blobs.missing_from(referenced)
+        missing: list[Sha256Hex] = []
+        for sha in checked:
+            expected_sizes = active.get(sha)
+            if expected_sizes is None:
+                continue
+            expected_size = _resolve_expected_blob_size(sha, expected_sizes, self._max_blob_bytes)
+            if not self._blobs.has_verified(sha, expected_size=expected_size):
+                missing.append(sha)
+        return missing
 
     def read_blob_chunk(
         self,
@@ -248,7 +462,7 @@ class SyncEngine:
         offset: int,
         length: int,
     ) -> BlobChunk | None:
-        """Serve a verified byte slice ONLY if actively referenced (never expose deleted blobs)."""
+        """Serve an integrity-verified byte slice ONLY if actively referenced and verified intact."""
         try:
             checked = validate_sha256(str(sha256))
         except ValueError as exc:
@@ -267,50 +481,39 @@ class SyncEngine:
         if expected_sizes is None:
             return None
         expected_size = _resolve_expected_blob_size(checked, expected_sizes, self._max_blob_bytes)
-        actual_size = self._blobs.stat_size(checked)
-        if actual_size is None:
-            return None
-        if actual_size != expected_size:
-            raise DataIntegrityError(
-                f"Blob {checked} size on disk ({actual_size}) != active metadata ({expected_size})",
-                code="BLOB_SIZE_MISMATCH",
-            )
-        if checked_offset > actual_size:
+        if checked_offset > expected_size:
             raise ValidationError(
-                f"Chunk offset {checked_offset} exceeds blob size {actual_size}",
+                f"Chunk offset {checked_offset} exceeds blob size {expected_size}",
                 code="BLOB_OFFSET_OUT_OF_RANGE",
             )
-        if actual_size == 0:
-            return BlobChunk(sha256=checked, offset=0, total_size=0, data=b"", eof=True)
-
-        data = self._blobs.read_chunk(checked, offset=checked_offset, length=checked_length)
+        data = self._blobs.read_verified_chunk(
+            checked,
+            offset=checked_offset,
+            length=checked_length,
+            expected_size=expected_size,
+        )
         if data is None:
             return None
-        eof = checked_offset + len(data) == actual_size
+        eof = checked_offset + len(data) == expected_size
         return BlobChunk(
             sha256=checked,
             offset=checked_offset,
-            total_size=actual_size,
+            total_size=expected_size,
             data=data,
             eof=eof,
         )
 
     def blob_upload_offset(self, sha256: Sha256Hex) -> int:
-        """Return resumable upload byte offset on host for an actively referenced blob."""
+        """Return resumable upload byte offset on host for an actively referenced blob.
+
+        Returns `expected_size` ONLY when the on-disk target passes full size + SHA-256
+        verification; missing, truncated, or same-length corrupted targets fall through to
+        `.partial/` so a healthy peer can upload and atomically heal the blob.
+        """
         blobs, checked, expected_size = self._require_active_blob_size(sha256)
-        actual_size = blobs.stat_size(checked)
-        if actual_size is not None:
-            if actual_size != expected_size:
-                raise DataIntegrityError(
-                    f"Existing blob {checked} size {actual_size} != expected {expected_size}",
-                    code="BLOB_SIZE_MISMATCH",
-                )
+        if blobs.has_verified(checked, expected_size=expected_size):
             return expected_size
-        staged = blobs.partial_size(checked)
-        if staged > expected_size:
-            blobs.abort_partial(checked)
-            return 0
-        return staged
+        return blobs.reset_partial_if_oversized(checked, expected_size=expected_size)
 
     def prepare_blob_chunk_upload(
         self,
@@ -376,17 +579,8 @@ class SyncEngine:
         )
 
     def finalize_blob_upload(self, sha256: Sha256Hex) -> Sha256Hex:
-        """Verify full staged SHA-256 and atomically commit an uploaded blob on host."""
+        """Delegate atomic verification and self-healing commit to the blob store."""
         blobs, checked, expected_size = self._require_active_blob_size(sha256)
-        actual_size = blobs.stat_size(checked)
-        if actual_size is not None:
-            if actual_size != expected_size:
-                raise DataIntegrityError(
-                    f"Existing blob {checked} size {actual_size} != expected {expected_size}",
-                    code="BLOB_SIZE_MISMATCH",
-                )
-            blobs.abort_partial(checked)
-            return checked
         return blobs.finalize_partial(checked, expected_total_size=expected_size)
 
     # ---- Initiator-side bidirectional Pull -> Merge -> Hooks -> Push -> Resumable Blobs ----
@@ -444,7 +638,7 @@ class SyncEngine:
         if peer_hello.protocol_version != SYNC_PROTOCOL_VERSION:
             raise ValidationError(
                 f"Unsupported peer sync protocol_version={peer_hello.protocol_version} "
-                f"(expected {SYNC_PROTOCOL_VERSION})",
+                f"(expected {SYNC_PROTOCOL_VERSION}); please upgrade both Windows and iOS clients",
                 code="UNSUPPORTED_SYNC_PROTOCOL",
             )
         peer_id = _validate_peer_id(
@@ -487,6 +681,8 @@ class SyncEngine:
         self._run_pre_sync_hooks()
 
         rounds = 0
+        pull_pages = 0
+        push_pages = 0
         pulled_rows = 0
         local_mutated = 0
         pushed_rows = 0
@@ -494,93 +690,131 @@ class SyncEngine:
         all_changed: dict[str, set[str]] = {}
         pending_changed: dict[str, set[str]] = {}
         converged = False
+        stop_reason: SyncStopReason = "round_limit"
+        observed_host_seq_floor = peer_hello.current_sync_seq
+
+        def _flush_pending_post_hooks() -> None:
+            if pending_changed:
+                snapshot = _freeze_changed_map(pending_changed)
+                pending_changed.clear()
+                self._run_post_sync_hooks(snapshot)
 
         try:
             for _ in range(max_rounds):
                 rounds += 1
-                cursor = self._store.get_cursor(peer_id)
-                pull_batch = transport.pull_changes(
-                    self._store.instance_id,
-                    cursor.last_pulled_seq,
-                )
-                if pull_batch.from_instance_id != peer_id:
-                    raise ConflictError(
-                        f"Peer instance_id changed mid-sync: expected {peer_id!r}, "
-                        f"got {pull_batch.from_instance_id!r}",
-                        code="PEER_EPOCH_CHANGED",
+                round_upper_seq: int | None = None
+                pull_finished = False
+
+                for _ in range(self._max_pull_pages_per_round):
+                    cursor = self._store.get_cursor(peer_id)
+                    page = transport.pull_changes(
+                        self._store.instance_id,
+                        cursor.last_pulled_seq,
+                        upper_seq=round_upper_seq,
+                        max_bytes=self._pull_page_max_bytes,
                     )
-                if pull_batch.max_seq < cursor.last_pulled_seq:
-                    raise ConflictError(
-                        f"Peer {peer_id} pull max_seq ({pull_batch.max_seq}) regressed below "
-                        f"last_pulled_seq ({cursor.last_pulled_seq})",
-                        code="PEER_SEQ_REGRESSED",
+                    round_upper_seq = validate_pull_page_in_context(
+                        page,
+                        peer_id=peer_id,
+                        since_seq=cursor.last_pulled_seq,
+                        expected_upper_seq=round_upper_seq,
+                        observed_host_seq_floor=observed_host_seq_floor,
                     )
+                    batch = page.batch
+                    pull_pages += 1
+                    pulled_rows += batch.row_count
+                    observed_host_seq_floor = page.current_seq
+                    apply_res = self._store.apply_batch(batch, advance_pull_cursor=True)
+                    local_mutated += apply_res.mutated
+                    _merge_changed_keys(all_changed, apply_res.changed_keys_by_table)
+                    _merge_changed_keys(pending_changed, apply_res.changed_keys_by_table)
 
-                pulled_rows += pull_batch.row_count
-                apply_res = self._store.apply_batch(pull_batch, advance_pull_cursor=True)
-                local_mutated += apply_res.mutated
-                _merge_changed_keys(all_changed, apply_res.changed_keys_by_table)
-                _merge_changed_keys(pending_changed, apply_res.changed_keys_by_table)
+                    if (
+                        sum(len(keys) for keys in pending_changed.values())
+                        >= _POST_HOOK_FLUSH_KEY_THRESHOLD
+                    ):
+                        _flush_pending_post_hooks()
 
-                # Run post-sync hooks BEFORE constructing push_batch so any hook-generated
-                # local DB mutations are pushed back to the peer in the same round.
-                if pending_changed:
-                    snapshot = _freeze_changed_map(pending_changed)
-                    pending_changed.clear()
-                    self._run_post_sync_hooks(snapshot)
+                    if not page.has_more:
+                        pull_finished = True
+                        break
 
-                cursor_after_pull = self._store.get_cursor(peer_id)
-                push_batch = self._store.get_changes_since(
-                    cursor_after_pull.last_pushed_seq,
-                    peer_id,
-                )
-                if push_batch.row_count == 0:
-                    # Safe under BEGIN DEFERRED WAL snapshot: all rows up to max_seq came
-                    # from peer_id itself, so advance last_pushed_seq locally with zero empty RPC.
-                    if push_batch.max_seq > cursor_after_pull.last_pushed_seq:
-                        with self._uow.transaction():
-                            self._store.advance_pushed_seq(peer_id, push_batch.max_seq)
-                    converged = True
+                # Flush post-sync hooks BEFORE exiting on page limit or constructing Push batches.
+                _flush_pending_post_hooks()
+
+                if not pull_finished or round_upper_seq is None:
+                    converged = False
+                    stop_reason = "pull_page_limit"
                     break
 
-                pushed_rows += push_batch.row_count
-                ack = transport.push_changes(push_batch)
-                if ack.host_instance_id != peer_id:
-                    raise ConflictError(
-                        f"Peer instance_id changed during push: expected {peer_id!r}, "
-                        f"got {ack.host_instance_id!r}",
-                        code="PEER_EPOCH_CHANGED",
-                    )
-                if ack.acked_client_seq > push_batch.max_seq:
-                    raise ValidationError(
-                        f"Peer acknowledged future client seq {ack.acked_client_seq} "
-                        f"> sent {push_batch.max_seq}",
-                        code="INVALID_PUSH_ACK",
-                    )
-                if ack.host_current_seq < pull_batch.max_seq:
-                    raise ConflictError(
-                        f"Peer {peer_id} host_current_seq ({ack.host_current_seq}) regressed "
-                        f"below pull max_seq ({pull_batch.max_seq})",
-                        code="PEER_SEQ_REGRESSED",
-                    )
-                remote_mutated += ack.mutated
-                with self._uow.transaction():
-                    self._store.advance_pushed_seq(peer_id, ack.acked_client_seq)
+                host_seq_floor = observed_host_seq_floor
+                need_repull = observed_host_seq_floor > round_upper_seq
+                local_upper_seq = self._store.current_sync_seq()
+                push_finished = False
 
-                # CRITICAL (Quint-verified invariant): NEVER optimistically advance
-                # last_pulled_seq from push ack; only pull_changes advances it so
-                # host-generated concurrent merges and hook mutations are never skipped.
-                expected_host_seq = pull_batch.max_seq + ack.mutated
-                if ack.requires_repull or ack.host_current_seq > expected_host_seq:
+                for _ in range(self._max_push_pages_per_round):
+                    push_cursor = self._store.get_cursor(peer_id)
+                    push_page = self._store.get_changes_page(
+                        push_cursor.last_pushed_seq,
+                        peer_id,
+                        upper_seq=local_upper_seq,
+                        max_bytes=self._push_batch_max_bytes,
+                        for_push=True,
+                    )
+                    push_batch = push_page.batch
+                    if push_batch.row_count == 0:
+                        if push_batch.max_seq > push_cursor.last_pushed_seq:
+                            with self._uow.transaction():
+                                self._store.advance_pushed_seq(peer_id, push_batch.max_seq)
+                        push_finished = True
+                        break
+
+                    push_pages += 1
+                    pushed_rows += push_batch.row_count
+                    ack = transport.push_changes(push_batch)
+                    ack_needs_repull = validate_push_ack(
+                        ack,
+                        peer_id=peer_id,
+                        prev_pushed_seq=push_cursor.last_pushed_seq,
+                        sent_max_seq=push_batch.max_seq,
+                        host_seq_floor=host_seq_floor,
+                    )
+
+                    remote_mutated += ack.mutated
+                    with self._uow.transaction():
+                        self._store.advance_pushed_seq(peer_id, ack.acked_client_seq)
+
+                    # CRITICAL (Quint-verified invariant): NEVER optimistically advance
+                    # last_pulled_seq from push ack; only pull_changes advances it.
+                    if ack_needs_repull:
+                        need_repull = True
+                    host_seq_floor = ack.host_current_seq
+                    observed_host_seq_floor = ack.host_current_seq
+
+                    if not push_page.has_more:
+                        push_finished = True
+                        break
+
+                if not push_finished:
                     converged = False
+                    stop_reason = "push_page_limit"
+                    break
+
+                if self._store.current_sync_seq() > local_upper_seq:
+                    need_repull = True
+
+                if need_repull:
+                    converged = False
+                    stop_reason = "round_limit"
                     continue
                 converged = True
+                stop_reason = "converged"
                 break
         finally:
-            if pending_changed:
-                self._run_post_sync_hooks(_freeze_changed_map(pending_changed))
+            _flush_pending_post_hooks()
 
-        blob_summary = self._sync_blobs_locked(transport) if sync_blobs else BlobSyncSummary()
+        run_blobs = sync_blobs and stop_reason not in {"pull_page_limit", "push_page_limit"}
+        blob_summary = self._sync_blobs_locked(transport) if run_blobs else BlobSyncSummary()
         return SyncSummary(
             peer_instance_id=peer_id,
             rounds=rounds,
@@ -592,6 +826,10 @@ class SyncEngine:
             blobs_uploaded=blob_summary.blobs_uploaded,
             bytes_downloaded=blob_summary.bytes_downloaded,
             bytes_uploaded=blob_summary.bytes_uploaded,
+            blobs_skipped_missing=blob_summary.blobs_skipped_missing,
+            pull_pages=pull_pages,
+            push_pages=push_pages,
+            stop_reason=stop_reason,
             changed_keys_by_table=_freeze_changed_map(all_changed),
             converged=converged,
         )
@@ -603,76 +841,89 @@ class SyncEngine:
         sha: Sha256Hex,
         expected_size: int,
     ) -> tuple[bool, int]:
-        offset = blobs.partial_size(sha)
-        if offset > expected_size:
-            blobs.abort_partial(sha)
-            offset = 0
-
         bytes_downloaded = 0
-        if expected_size == 0:
-            chunk = transport.download_blob_chunk(
-                sha,
-                offset=0,
-                length=self._blob_chunk_bytes,
-            )
-            if chunk is None:
-                return False, 0
-            if (
-                chunk.sha256 != sha
-                or chunk.offset != 0
-                or chunk.total_size != 0
-                or chunk.data != b""
-            ):
-                blobs.abort_partial(sha)
-                raise DataIntegrityError(
-                    f"Peer sent invalid empty-blob chunk for {sha}",
-                    code="BLOB_SIZE_MISMATCH",
-                )
-            blobs.finalize_partial(sha, expected_total_size=0)
-            return True, 0
+        for attempt in range(2):
+            offset = blobs.reset_partial_if_oversized(sha, expected_size=expected_size)
+            started_resumed = offset > 0
 
-        while offset < expected_size:
-            chunk = transport.download_blob_chunk(
-                sha,
-                offset=offset,
-                length=self._blob_chunk_bytes,
-            )
-            if chunk is None:
-                return False, bytes_downloaded
-            if (
-                chunk.sha256 != sha
-                or chunk.offset != offset
-                or chunk.total_size != expected_size
-                or len(chunk.data) > self._max_chunk_bytes
-                or not chunk.data
-            ):
-                blobs.abort_partial(sha)
-                raise DataIntegrityError(
-                    f"Invalid blob chunk from peer for {sha} at offset={offset} "
-                    f"(got offset={chunk.offset}, total={chunk.total_size}, len={len(chunk.data)})",
-                    code="BLOB_CHUNK_INVALID",
+            if expected_size == 0:
+                chunk = transport.download_blob_chunk(
+                    sha,
+                    offset=0,
+                    length=self._blob_chunk_bytes,
                 )
-            try:
-                new_offset = blobs.write_chunk(
+                if chunk is None:
+                    return False, bytes_downloaded
+                if (
+                    chunk.sha256 != sha
+                    or chunk.offset != 0
+                    or chunk.total_size != 0
+                    or chunk.data != b""
+                ):
+                    blobs.abort_partial(sha)
+                    raise DataIntegrityError(
+                        f"Peer sent invalid empty-blob chunk for {sha}",
+                        code="BLOB_SIZE_MISMATCH",
+                    )
+                blobs.finalize_partial(sha, expected_total_size=0)
+                return True, bytes_downloaded
+
+            while offset < expected_size:
+                chunk = transport.download_blob_chunk(
                     sha,
                     offset=offset,
-                    data=chunk.data,
-                    expected_total_size=expected_size,
+                    length=self._blob_chunk_bytes,
                 )
-            except DataIntegrityError:
-                blobs.abort_partial(sha)
-                raise
-            bytes_downloaded += len(chunk.data)
-            offset = new_offset
-            if chunk.eof and offset != expected_size:
-                blobs.abort_partial(sha)
-                raise DataIntegrityError(
-                    f"Premature EOF for blob {sha}: received {offset} != {expected_size}",
-                    code="BLOB_SIZE_MISMATCH",
-                )
+                if chunk is None:
+                    return False, bytes_downloaded
+                if (
+                    chunk.sha256 != sha
+                    or chunk.offset != offset
+                    or chunk.total_size != expected_size
+                    or len(chunk.data) > self._max_chunk_bytes
+                    or not chunk.data
+                ):
+                    blobs.abort_partial(sha)
+                    raise DataIntegrityError(
+                        f"Invalid blob chunk from peer for {sha} at offset={offset} "
+                        f"(got offset={chunk.offset}, total={chunk.total_size}, "
+                        f"len={len(chunk.data)})",
+                        code="BLOB_CHUNK_INVALID",
+                    )
+                try:
+                    new_offset = blobs.write_chunk(
+                        sha,
+                        offset=offset,
+                        data=chunk.data,
+                        expected_total_size=expected_size,
+                    )
+                except DataIntegrityError:
+                    blobs.abort_partial(sha)
+                    raise
+                bytes_downloaded += len(chunk.data)
+                offset = new_offset
+                if chunk.eof and offset != expected_size:
+                    blobs.abort_partial(sha)
+                    raise DataIntegrityError(
+                        f"Premature EOF for blob {sha}: received {offset} != {expected_size}",
+                        code="BLOB_SIZE_MISMATCH",
+                    )
 
-        blobs.finalize_partial(sha, expected_total_size=expected_size)
-        return True, bytes_downloaded
+            try:
+                blobs.finalize_partial(sha, expected_total_size=expected_size)
+                return True, bytes_downloaded
+            except DataIntegrityError as exc:
+                # If a stale/corrupt pre-existing .part prefix poisoned a resumed download,
+                # finalize_partial has cleaned `.part`; retry ONCE from offset 0.
+                if (
+                    attempt == 0
+                    and started_resumed
+                    and exc.code in {"BLOB_HASH_MISMATCH", "BLOB_SIZE_MISMATCH"}
+                ):
+                    continue
+                raise
+
+        return False, bytes_downloaded  # pragma: no cover
 
     def _upload_blob_resumable(
         self,
@@ -681,47 +932,56 @@ class SyncEngine:
         sha: Sha256Hex,
         expected_size: int,
     ) -> tuple[bool, int]:
-        actual_size = blobs.stat_size(sha)
-        if actual_size is None:
-            return False, 0
-        if actual_size != expected_size:
-            raise DataIntegrityError(
-                f"Local blob {sha} size {actual_size} != active metadata {expected_size}",
-                code="BLOB_SIZE_MISMATCH",
-            )
-
-        remote_offset = transport.blob_upload_offset(sha)
-        if isinstance(remote_offset, bool) or remote_offset < 0 or remote_offset > expected_size:
-            raise DataIntegrityError(
-                f"Peer returned invalid upload offset {remote_offset} for {sha} "
-                f"(expected 0..{expected_size})",
-                code="BLOB_OFFSET_OUT_OF_RANGE",
-            )
-
         bytes_uploaded = 0
-        while remote_offset < expected_size:
-            data = blobs.read_chunk(
-                sha,
-                offset=remote_offset,
-                length=self._blob_chunk_bytes,
-            )
-            if data is None or not data:
+        for attempt in range(2):
+            remote_offset = transport.blob_upload_offset(sha)
+            if (
+                isinstance(remote_offset, bool)
+                or remote_offset < 0
+                or remote_offset > expected_size
+            ):
                 raise DataIntegrityError(
-                    f"Local blob {sha} truncated during upload at offset {remote_offset}",
-                    code="BLOB_SIZE_MISMATCH",
+                    f"Peer returned invalid upload offset {remote_offset} for {sha} "
+                    f"(expected 0..{expected_size})",
+                    code="BLOB_OFFSET_OUT_OF_RANGE",
                 )
-            acked_offset = transport.upload_blob_chunk(sha, offset=remote_offset, data=data)
-            expected_next = remote_offset + len(data)
-            if acked_offset != expected_next:
-                raise DataIntegrityError(
-                    f"Peer acknowledged offset {acked_offset} != expected {expected_next} for {sha}",
-                    code="BLOB_OFFSET_MISMATCH",
-                )
-            bytes_uploaded += len(data)
-            remote_offset = acked_offset
+            started_resumed = remote_offset > 0
 
-        transport.finalize_blob_upload(sha)
-        return True, bytes_uploaded
+            while remote_offset < expected_size:
+                data = blobs.read_verified_chunk(
+                    sha,
+                    offset=remote_offset,
+                    length=self._blob_chunk_bytes,
+                    expected_size=expected_size,
+                )
+                if data is None or not data:
+                    return False, bytes_uploaded
+                acked_offset = transport.upload_blob_chunk(sha, offset=remote_offset, data=data)
+                expected_next = remote_offset + len(data)
+                if acked_offset != expected_next:
+                    raise DataIntegrityError(
+                        f"Peer acknowledged offset {acked_offset} != expected {expected_next} "
+                        f"for {sha}",
+                        code="BLOB_OFFSET_MISMATCH",
+                    )
+                bytes_uploaded += len(data)
+                remote_offset = acked_offset
+
+            try:
+                transport.finalize_blob_upload(sha)
+                return True, bytes_uploaded
+            except DataIntegrityError as exc:
+                # If host had a corrupt pre-existing .part prefix, host cleaned it on finalize;
+                # retry ONCE from offset 0 before surfacing the error.
+                if (
+                    attempt == 0
+                    and started_resumed
+                    and exc.code in {"BLOB_HASH_MISMATCH", "BLOB_SIZE_MISMATCH"}
+                ):
+                    continue
+                raise
+
+        return False, bytes_uploaded  # pragma: no cover
 
     def _sync_blobs_locked(self, transport: SyncTransportPort) -> BlobSyncSummary:
         blobs = self._blobs
@@ -730,24 +990,41 @@ class SyncEngine:
 
         active_sizes = self._store.active_blob_sizes()
         active_hashes = sorted(active_sizes.keys())
-        needed = blobs.missing_from(active_hashes)
+        expected_by_sha: dict[Sha256Hex, int] = {}
+        needed: list[tuple[Sha256Hex, int]] = []
+        verified_local: set[Sha256Hex] = set()
 
-        blobs_downloaded = 0
-        bytes_downloaded = 0
-        for sha in needed:
+        for sha in active_hashes:
             expected_size = _resolve_expected_blob_size(
                 sha,
                 active_sizes[sha],
                 self._max_blob_bytes,
             )
+            expected_by_sha[sha] = expected_size
+            if blobs.has_verified(sha, expected_size=expected_size):
+                verified_local.add(sha)
+            else:
+                needed.append((sha, expected_size))
+
+        blobs_downloaded = 0
+        blobs_skipped_missing = 0
+        bytes_downloaded = 0
+        for sha, expected_size in needed:
             completed, count = self._download_blob_resumable(blobs, transport, sha, expected_size)
             bytes_downloaded += count
             if completed:
                 blobs_downloaded += 1
+                verified_local.add(sha)
+            else:
+                blobs_skipped_missing += 1
 
-        local_present = [h for h in active_hashes if blobs.has(h)]
-        offered = set(local_present)
-        raw_missing = transport.missing_blobs(local_present) if local_present else []
+        local_present = sorted(verified_local)
+        offered = verified_local
+        raw_missing: list[Sha256Hex] = []
+        for idx in range(0, len(local_present), MAX_MISSING_BLOBS_BATCH):
+            batch = local_present[idx : idx + MAX_MISSING_BLOBS_BATCH]
+            raw_missing.extend(transport.missing_blobs(batch))
+
         validated_missing: set[Sha256Hex] = set()
         for raw_sha in raw_missing:
             try:
@@ -764,11 +1041,7 @@ class SyncEngine:
         blobs_uploaded = 0
         bytes_uploaded = 0
         for sha in sorted(validated_missing):
-            expected_size = _resolve_expected_blob_size(
-                sha,
-                active_sizes[sha],
-                self._max_blob_bytes,
-            )
+            expected_size = expected_by_sha[sha]
             completed, count = self._upload_blob_resumable(blobs, transport, sha, expected_size)
             bytes_uploaded += count
             if completed:
@@ -779,4 +1052,5 @@ class SyncEngine:
             blobs_uploaded=blobs_uploaded,
             bytes_downloaded=bytes_downloaded,
             bytes_uploaded=bytes_uploaded,
+            blobs_skipped_missing=blobs_skipped_missing,
         )

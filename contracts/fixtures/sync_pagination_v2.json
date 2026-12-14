@@ -1,0 +1,263 @@
+{
+  "schema_version": 1,
+  "protocol_version": 2,
+  "constants": {
+    "default_changes_page_bytes": 8388608,
+    "min_changes_page_bytes": 65536,
+    "max_changes_page_bytes": 8388608,
+    "max_changes_payload_bytes": 16777216,
+    "max_pull_pages_per_round": 256,
+    "max_push_pages_per_round": 256,
+    "protocol_header_name": "X-LifePrism-Sync-Protocol"
+  },
+  "pull_page_wire_cases": [
+    {
+      "name": "valid_intermediate_page_with_cross_table_rows",
+      "expect_valid": true,
+      "since_seq": 100,
+      "expected_upper_seq": null,
+      "wire": {
+        "from_instance_id": "win#host001",
+        "max_seq": 103,
+        "upper_seq": 106,
+        "current_seq": 108,
+        "has_more": true,
+        "tables": {
+          "diary": [
+            {
+              "table": "diary",
+              "pk": "2026-12-14",
+              "payload": {
+                "content_md": "Page 1 diary",
+                "content_hash": "994f8d8b1f8745e7b6572b186b22a5828218c5267aabdaf7317bf742f8cfc39e",
+                "word_count": 10,
+                "dot_actor": "win#host001",
+                "dot_seq": 1,
+                "version_json": "{\"win#host001\":1}"
+              },
+              "created_at": "2026-12-14T10:00:00.000000Z",
+              "updated_at": "2026-12-14T10:00:00.000000Z",
+              "updated_by": "win#host001",
+              "deleted_at": null,
+              "received_from_peer": null,
+              "sync_seq": 101
+            }
+          ],
+          "media_attachments": [
+            {
+              "table": "media_attachments",
+              "pk": "att-103",
+              "payload": {
+                "owner_type": "diary",
+                "owner_id": "2026-12-14",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "media_kind": "image",
+                "ext": "jpg",
+                "mime_type": "image/jpeg",
+                "size_bytes": 1024,
+                "sort_order": 0,
+                "transcript_text": null
+              },
+              "created_at": "2026-12-14T10:00:01.000000Z",
+              "updated_at": "2026-12-14T10:00:01.000000Z",
+              "updated_by": "win#host001",
+              "deleted_at": null,
+              "received_from_peer": null,
+              "sync_seq": 103
+            }
+          ]
+        }
+      },
+      "expected_row_count": 2,
+      "expected_has_more": true,
+      "expected_max_seq": 103,
+      "expected_upper_seq_out": 106,
+      "expected_current_seq_out": 108
+    },
+    {
+      "name": "valid_final_empty_echo_tail_advances_to_upper_seq",
+      "expect_valid": true,
+      "since_seq": 103,
+      "expected_upper_seq": 106,
+      "wire": {
+        "from_instance_id": "win#host001",
+        "max_seq": 106,
+        "upper_seq": 106,
+        "current_seq": 106,
+        "has_more": false,
+        "tables": {}
+      },
+      "expected_row_count": 0,
+      "expected_has_more": false,
+      "expected_max_seq": 106,
+      "expected_upper_seq_out": 106,
+      "expected_current_seq_out": 106
+    },
+    {
+      "name": "reject_has_more_true_with_empty_rows",
+      "expect_valid": false,
+      "expected_error_code": "INVALID_SYNC_PAGE",
+      "wire": {
+        "from_instance_id": "win#host001",
+        "max_seq": 105,
+        "upper_seq": 110,
+        "current_seq": 110,
+        "has_more": true,
+        "tables": {}
+      }
+    },
+    {
+      "name": "reject_max_seq_exceeds_upper_seq",
+      "expect_valid": false,
+      "expected_error_code": "INVALID_SYNC_PAGE",
+      "wire": {
+        "from_instance_id": "win#host001",
+        "max_seq": 111,
+        "upper_seq": 110,
+        "current_seq": 115,
+        "has_more": false,
+        "tables": {}
+      }
+    },
+    {
+      "name": "reject_upper_seq_exceeds_current_seq",
+      "expect_valid": false,
+      "expected_error_code": "INVALID_SYNC_PAGE",
+      "wire": {
+        "from_instance_id": "win#host001",
+        "max_seq": 100,
+        "upper_seq": 120,
+        "current_seq": 115,
+        "has_more": false,
+        "tables": {}
+      }
+    },
+    {
+      "name": "reject_final_page_not_reaching_upper_seq",
+      "expect_valid": false,
+      "expected_error_code": "INVALID_SYNC_PAGE",
+      "wire": {
+        "from_instance_id": "win#host001",
+        "max_seq": 105,
+        "upper_seq": 110,
+        "current_seq": 110,
+        "has_more": false,
+        "tables": {}
+      }
+    },
+    {
+      "name": "reject_row_seq_above_max_seq",
+      "expect_valid": false,
+      "expected_error_code": "INVALID_SYNC_BATCH",
+      "wire": {
+        "from_instance_id": "win#host001",
+        "max_seq": 100,
+        "upper_seq": 100,
+        "current_seq": 100,
+        "has_more": false,
+        "tables": {
+          "media_attachments": [
+            {
+              "table": "media_attachments",
+              "pk": "att-bad",
+              "payload": {
+                "owner_type": "diary",
+                "owner_id": "2026-12-14",
+                "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "media_kind": "image",
+                "ext": "jpg",
+                "mime_type": "image/jpeg",
+                "size_bytes": 1024,
+                "sort_order": 0,
+                "transcript_text": null
+              },
+              "created_at": "2026-12-14T10:00:01.000000Z",
+              "updated_at": "2026-12-14T10:00:01.000000Z",
+              "updated_by": "win#host001",
+              "deleted_at": null,
+              "received_from_peer": null,
+              "sync_seq": 101
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "push_ack_validation_cases": [
+    {
+      "name": "exact_ack_no_concurrent_host_writes",
+      "prev_pushed_seq": 10,
+      "sent_max_seq": 20,
+      "host_seq_floor": 100,
+      "ack": {
+        "host_instance_id": "win#host001",
+        "acked_client_seq": 20,
+        "mutated": 5,
+        "host_current_seq": 105,
+        "requires_repull": false
+      },
+      "expect_valid": true,
+      "expected_need_repull": false
+    },
+    {
+      "name": "exact_ack_with_extra_host_concurrent_writes_triggers_repull",
+      "prev_pushed_seq": 10,
+      "sent_max_seq": 20,
+      "host_seq_floor": 100,
+      "ack": {
+        "host_instance_id": "win#host001",
+        "acked_client_seq": 20,
+        "mutated": 3,
+        "host_current_seq": 105,
+        "requires_repull": false
+      },
+      "expect_valid": true,
+      "expected_need_repull": true
+    },
+    {
+      "name": "reject_partial_ack_below_sent_max_seq",
+      "prev_pushed_seq": 10,
+      "sent_max_seq": 20,
+      "host_seq_floor": 100,
+      "ack": {
+        "host_instance_id": "win#host001",
+        "acked_client_seq": 15,
+        "mutated": 3,
+        "host_current_seq": 103,
+        "requires_repull": false
+      },
+      "expect_valid": false,
+      "expected_error_code": "INVALID_PUSH_ACK"
+    },
+    {
+      "name": "reject_future_ack_above_sent_max_seq",
+      "prev_pushed_seq": 10,
+      "sent_max_seq": 20,
+      "host_seq_floor": 100,
+      "ack": {
+        "host_instance_id": "win#host001",
+        "acked_client_seq": 25,
+        "mutated": 3,
+        "host_current_seq": 103,
+        "requires_repull": false
+      },
+      "expect_valid": false,
+      "expected_error_code": "INVALID_PUSH_ACK"
+    },
+    {
+      "name": "reject_host_seq_below_floor_plus_mutated",
+      "prev_pushed_seq": 10,
+      "sent_max_seq": 20,
+      "host_seq_floor": 100,
+      "ack": {
+        "host_instance_id": "win#host001",
+        "acked_client_seq": 20,
+        "mutated": 5,
+        "host_current_seq": 104,
+        "requires_repull": false
+      },
+      "expect_valid": false,
+      "expected_error_code": "INVALID_PUSH_ACK"
+    }
+  ]
+}

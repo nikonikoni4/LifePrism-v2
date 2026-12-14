@@ -1,4 +1,8 @@
-from lifeprism.infra.db.database import Database
+from lifeprism.infra.db.database import (
+    Database,
+    DatabaseConnectionInvalidatedError,
+    TransactionAbortedError,
+)
 from lifeprism.infra.db.migrator import (
     AppliedMigration,
     MigrationChecksumError,
@@ -14,10 +18,12 @@ from lifeprism.infra.db.sync_protocol import (
 __all__ = [
     "AppliedMigration",
     "Database",
+    "DatabaseConnectionInvalidatedError",
     "MigrationChecksumError",
     "MigrationFormatError",
     "SqliteBlobReferenceProvider",
     "SqliteSyncTableAdapter",
+    "TransactionAbortedError",
     "apply_migrations",
     "default_migrations_dir",
 ]

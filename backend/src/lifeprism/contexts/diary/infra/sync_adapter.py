@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 
 from lifeprism.contexts.diary.domain import (
@@ -11,14 +11,18 @@ from lifeprism.contexts.diary.domain import (
     diary_conflict_extra_rank,
     merge_diary,
 )
+from lifeprism.contexts.diary.infra.sqlite_diary_repo import enqueue_mirror_reconcile_on_conn
 from lifeprism.shared import (
+    ClockPort,
     InstanceId,
     LocalDate,
     SyncRow,
+    SystemClock,
     TableApplyOutcome,
     UtcTimestamp,
     ValidationError,
     dumps_vv,
+    format_utc_us,
     loads_vv,
     merge_lww_row,
     require_identifier,
@@ -313,6 +317,15 @@ def _upsert_conflict(conn: sqlite3.Connection, row: DiaryConflictCopy) -> None:
 class DiarySyncAdapter:
     """Explicit-SQL DVV sync adapter for `diary` (special-case DVV + conflict copy creation)."""
 
+    def __init__(
+        self,
+        *,
+        enable_mirror_outbox: bool = False,
+        clock: ClockPort | None = None,
+    ) -> None:
+        self._enable_mirror_outbox = enable_mirror_outbox
+        self._clock: ClockPort = clock or SystemClock()
+
     @property
     def table_name(self) -> str:
         return "diary"
@@ -339,6 +352,36 @@ class DiarySyncAdapter:
             (checked_since, peer_str),
         ).fetchall()
         return tuple(_entry_to_sync_row(_sqlite_row_to_entry(r)) for r in rows)
+
+    def iter_changes(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        since_seq: int,
+        upper_seq: int,
+        target_peer_id: InstanceId,
+    ) -> Iterator[SyncRow]:
+        checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
+        checked_upper = require_sqlite_non_neg_int(upper_seq, "upper_seq")
+        peer_str = require_identifier(str(target_peer_id), "target_peer_id")
+        cur = conn.execute(
+            """
+            SELECT * FROM diary
+            WHERE sync_seq > ?
+              AND sync_seq <= ?
+              AND (received_from_peer IS NULL OR received_from_peer != ?)
+            ORDER BY sync_seq ASC
+            """,
+            (checked_since, checked_upper, peer_str),
+        )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _entry_to_sync_row(_sqlite_row_to_entry(r))
+        finally:
+            cur.close()
 
     def validate_row(self, row: SyncRow) -> None:
         _sync_row_to_entry(row)
@@ -367,6 +410,13 @@ class DiarySyncAdapter:
         if outcome.changed:
             seq = next_sync_seq()
             _upsert_diary(conn, replace(outcome.row, sync_seq=seq))
+            if self._enable_mirror_outbox:
+                enqueue_mirror_reconcile_on_conn(
+                    conn,
+                    remote.date,
+                    seq,
+                    format_utc_us(self._clock.now_utc()),
+                )
             mutated += 1
             changed_diary.add(str(remote.date))
             if outcome.row.received_from_peer is None:
@@ -428,6 +478,36 @@ class DiaryConflictSyncAdapter:
             (checked_since, peer_str),
         ).fetchall()
         return tuple(_conflict_to_sync_row(_sqlite_row_to_conflict(r)) for r in rows)
+
+    def iter_changes(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        since_seq: int,
+        upper_seq: int,
+        target_peer_id: InstanceId,
+    ) -> Iterator[SyncRow]:
+        checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
+        checked_upper = require_sqlite_non_neg_int(upper_seq, "upper_seq")
+        peer_str = require_identifier(str(target_peer_id), "target_peer_id")
+        cur = conn.execute(
+            """
+            SELECT * FROM diary_conflict_copies
+            WHERE sync_seq > ?
+              AND sync_seq <= ?
+              AND (received_from_peer IS NULL OR received_from_peer != ?)
+            ORDER BY sync_seq ASC
+            """,
+            (checked_since, checked_upper, peer_str),
+        )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _conflict_to_sync_row(_sqlite_row_to_conflict(r))
+        finally:
+            cur.close()
 
     def validate_row(self, row: SyncRow) -> None:
         _sync_row_to_conflict(row)

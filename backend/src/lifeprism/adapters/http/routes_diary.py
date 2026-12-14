@@ -9,11 +9,13 @@ from lifeprism.adapters.http.schemas import (
     DiaryDeleteResponse,
     DiaryResponse,
     DiarySaveRequest,
+    DiarySaveResponse,
     MirrorReconcileRequest,
     MirrorReconcileResponse,
+    OccBaselineQuery,
 )
 from lifeprism.bootstrap import AppContainer
-from lifeprism.shared import NotFoundError, ValidationError
+from lifeprism.shared import ResourceNotFoundError, ValidationError
 
 
 def _get_container(request: Request) -> AppContainer:
@@ -38,7 +40,8 @@ def list_diaries(
         end_date=end_date,
         keyword=keyword,
     )
-    return [DiaryResponse.from_entity(e) for e in entries]
+    local_instance_id = container.diary_service.instance_id
+    return [DiaryResponse.from_entity(e, instance_id=local_instance_id) for e in entries]
 
 
 @router.get("/conflicts", response_model=list[DiaryConflictResponse])
@@ -75,14 +78,13 @@ def reconcile_mirror(
             code="MIRROR_DISABLED",
         )
     if body.date is not None:
-        try:
-            action = mirror.reconcile_date(body.date, force=body.force)
-        except (OSError, UnicodeDecodeError) as exc:
-            return MirrorReconcileResponse(
-                actions={},
-                errors={body.date: f"{type(exc).__name__}: {exc}"},
-            )
-        return MirrorReconcileResponse(actions={body.date: action}, errors={})
+        res = mirror.reconcile_date_detailed(body.date, force=body.force)
+        if res.mirror.status == "synced":
+            return MirrorReconcileResponse(actions={body.date: res.action}, errors={})
+        return MirrorReconcileResponse(
+            actions={},
+            errors={body.date: res.mirror.error or res.mirror.error_code or res.mirror.status},
+        )
     report = mirror.reconcile_all(force=body.force)
     return MirrorReconcileResponse(
         actions={str(d): a for d, a in report.actions.items()},
@@ -92,23 +94,37 @@ def reconcile_mirror(
 
 @router.get("/{diary_date}", response_model=DiaryResponse)
 def get_diary(diary_date: str, container: ContainerDep) -> DiaryResponse:
-    entry = container.diary_service.get_diary(diary_date)
-    if entry is None:
-        raise NotFoundError(f"Diary entry not found: {diary_date}")
-    return DiaryResponse.from_entity(entry)
+    snapshot = container.diary_service.get_diary_snapshot(diary_date)
+    if snapshot.entry is None:
+        raise ResourceNotFoundError(
+            f"Diary entry not found: {diary_date}",
+            snapshot=snapshot.to_version_snapshot(),
+        )
+    return DiaryResponse.from_entity(snapshot.entry, instance_id=snapshot.instance_id)
 
 
-@router.put("/{diary_date}", response_model=DiaryResponse)
+@router.put("/{diary_date}", response_model=DiarySaveResponse)
 def save_diary(
     diary_date: str,
     body: DiarySaveRequest,
     container: ContainerDep,
-) -> DiaryResponse:
-    saved = container.diary_service.save_diary(diary_date, body.content_md)
-    return DiaryResponse.from_entity(saved)
+) -> DiarySaveResponse:
+    result = container.diary_service.save_diary(
+        diary_date,
+        body.content_md,
+        expected=body.to_expected_version(),
+    )
+    return DiarySaveResponse.from_result(result, instance_id=container.diary_service.instance_id)
 
 
 @router.delete("/{diary_date}", response_model=DiaryDeleteResponse)
-def delete_diary(diary_date: str, container: ContainerDep) -> DiaryDeleteResponse:
-    deleted = container.diary_service.delete_diary(diary_date)
-    return DiaryDeleteResponse(date=diary_date, deleted=deleted)
+def delete_diary(
+    diary_date: str,
+    occ: Annotated[OccBaselineQuery, Query()],
+    container: ContainerDep,
+) -> DiaryDeleteResponse:
+    result = container.diary_service.delete_diary(
+        diary_date,
+        expected=occ.to_expected_version(),
+    )
+    return DiaryDeleteResponse.from_result(result)

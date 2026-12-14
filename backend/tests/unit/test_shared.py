@@ -12,10 +12,15 @@ from lifeprism.shared import (
     SQLITE_INT64_MAX,
     ConflictError,
     DomainError,
+    ExpectedVersion,
+    InstanceId,
     InvalidTransitionError,
     NotFoundError,
+    ResourceNotFoundError,
+    StaleVersionError,
     UtcTimestamp,
     ValidationError,
+    VersionSnapshot,
     canonical_vv,
     dot_seen,
     dumps_vv,
@@ -35,6 +40,7 @@ from lifeprism.shared import (
     sha256_text,
     utc_abs_diff_exceeds,
     validate_sha256,
+    verify_expected_version,
     vv_eq,
     vv_get,
     vv_inc,
@@ -283,3 +289,108 @@ def test_shared_validation_helpers_and_vv_hardening() -> None:
             canonical_vv({bad_actor: 1})
     with pytest.raises(ValueError, match="between 0"):
         canonical_vv({"win#1": SQLITE_INT64_MAX + 1})
+
+
+def test_shared_occ_expected_version_snapshot_and_verification() -> None:
+    win = InstanceId("win#inst1")
+    other = InstanceId("win#inst2")
+    ts = format_utc_us(datetime(2026, 12, 14, 12, 0, 0, tzinfo=UTC))
+
+    # Valid constructors
+    v_abs = ExpectedVersion.absent(win)
+    v_act = ExpectedVersion.active(win, 5)
+    v_del = ExpectedVersion.deleted(win, 7)
+    assert (v_abs.state, v_abs.sync_seq) == ("absent", 0)
+    assert (v_act.state, v_act.sync_seq) == ("active", 5)
+    assert (v_del.state, v_del.sync_seq) == ("deleted", 7)
+
+    # Invalid ExpectedVersion invariants
+    with pytest.raises(ValueError, match="must be 0"):
+        ExpectedVersion(instance_id=win, state="absent", sync_seq=1)
+    with pytest.raises(ValueError, match=">= 1"):
+        ExpectedVersion(instance_id=win, state="active", sync_seq=0)
+    with pytest.raises(ValueError, match=">= 1"):
+        ExpectedVersion(instance_id=win, state="deleted", sync_seq=0)
+    with pytest.raises(ValueError, match="not bool"):
+        ExpectedVersion(instance_id=win, state="active", sync_seq=cast(int, True))
+    with pytest.raises(ValueError, match="between 0"):
+        ExpectedVersion(instance_id=win, state="active", sync_seq=-1)
+    with pytest.raises(ValueError, match="between 0"):
+        ExpectedVersion(instance_id=win, state="active", sync_seq=SQLITE_INT64_MAX + 1)
+    with pytest.raises(ValueError, match="non-empty"):
+        ExpectedVersion.absent(InstanceId(" "))
+
+    # Valid VersionSnapshots
+    snap_abs = VersionSnapshot(
+        resource_type="diary",
+        resource_id="2026-12-14",
+        instance_id=win,
+        state="absent",
+        sync_seq=0,
+    )
+    snap_act = VersionSnapshot(
+        resource_type="diary",
+        resource_id="2026-12-14",
+        instance_id=win,
+        state="active",
+        sync_seq=5,
+        latest={"dummy": True},
+    )
+    snap_del = VersionSnapshot(
+        resource_type="diary",
+        resource_id="2026-12-14",
+        instance_id=win,
+        state="deleted",
+        sync_seq=7,
+        deleted_at=ts,
+    )
+    assert snap_abs.to_expected_version() == v_abs
+    assert snap_act.to_expected_version() == v_act
+    assert snap_del.to_expected_version() == v_del
+
+    # Invalid VersionSnapshot & ResourceNotFoundError invariants
+    with pytest.raises(ValueError, match="sync_seq == 0"):
+        VersionSnapshot(
+            resource_type="diary",
+            resource_id="2026-12-14",
+            instance_id=win,
+            state="absent",
+            sync_seq=1,
+        )
+    with pytest.raises(ValueError, match="non-null deleted_at"):
+        VersionSnapshot(
+            resource_type="diary",
+            resource_id="2026-12-14",
+            instance_id=win,
+            state="deleted",
+            sync_seq=7,
+            deleted_at=None,
+        )
+    with pytest.raises(ValueError, match=r"absent.*deleted"):
+        ResourceNotFoundError("nope", snapshot=snap_act)
+    err_404 = ResourceNotFoundError("missing", snapshot=snap_del)
+    assert isinstance(err_404, NotFoundError)
+    assert err_404.snapshot == snap_del
+
+    # verify_expected_version: matches succeed
+    verify_expected_version(expected=v_abs, actual=snap_abs)
+    verify_expected_version(expected=v_act, actual=snap_act)
+    verify_expected_version(expected=v_del, actual=snap_del)
+
+    # Instance mismatch takes priority even for absent(0) and matching state/seq
+    with pytest.raises(StaleVersionError) as inst_err:
+        verify_expected_version(expected=ExpectedVersion.absent(other), actual=snap_abs)
+    assert isinstance(inst_err.value, ConflictError)
+    assert inst_err.value.code == "INSTANCE_MISMATCH"
+    assert inst_err.value.actual == snap_abs
+
+    # Same instance, state or seq mismatch -> STALE_VERSION
+    with pytest.raises(StaleVersionError) as stale_err:
+        verify_expected_version(expected=ExpectedVersion.absent(win), actual=snap_del)
+    assert stale_err.value.code == "STALE_VERSION"
+    assert stale_err.value.actual == snap_del
+
+    with pytest.raises(StaleVersionError) as stale_seq_err:
+        verify_expected_version(expected=ExpectedVersion.active(win, 4), actual=snap_act)
+    assert stale_seq_err.value.code == "STALE_VERSION"
+    assert stale_seq_err.value.actual.latest == {"dummy": True}

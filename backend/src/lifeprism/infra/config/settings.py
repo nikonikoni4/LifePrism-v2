@@ -106,6 +106,10 @@ class AppPaths:
         return self.data_dir / "diary"
 
     @property
+    def mirror_recovery_dir(self) -> Path:
+        return self.data_dir / "mirror_recovery"
+
+    @property
     def media_dir(self) -> Path:
         return self.data_dir / "media"
 

@@ -71,6 +71,7 @@ struct SyncView: View {
                     Section("上次同步结果") {
                         LabeledContent("收敛状态", value: Self.convergenceLabel(summary))
                         LabeledContent("同步轮次", value: "\(summary.rounds)")
+                        LabeledContent("拉取页数 / 推送页数", value: "\(summary.pullPages) / \(summary.pushPages)")
                         LabeledContent("拉取行数 / 本地变更", value: "\(summary.pulledRows) / \(summary.localMutated)")
                         LabeledContent("推送行数 / 远端变更", value: "\(summary.pushedRows) / \(summary.remoteMutated)")
                         LabeledContent("下载媒体", value: "\(summary.blobsDownloaded) 个 (\(summary.bytesDownloaded) B)")
@@ -93,7 +94,12 @@ struct SyncView: View {
 
     private static func convergenceLabel(_ summary: SyncSummary) -> String {
         if !summary.converged {
-            return "未完全收敛 ⚠️"
+            switch summary.stopReason {
+            case .pullPageLimit, .pushPageLimit:
+                return "已分批保存进度，请再次点击同步继续 ⚠️"
+            case .roundLimit, .converged:
+                return "未完全收敛 ⚠️"
+            }
         }
         if summary.blobsSkippedMissing > 0 {
             return "元数据已收敛，\(summary.blobsSkippedMissing) 个媒体待补齐 ⚠️"

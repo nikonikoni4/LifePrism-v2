@@ -103,6 +103,7 @@ LOCAL_ONLY_TABLES = frozenset(
         "sync_peer_cursors",
         "sync_paired_peers",
         "diary_file_mirror_state",
+        "diary_mirror_outbox",
         "screen_captures",
     }
 )

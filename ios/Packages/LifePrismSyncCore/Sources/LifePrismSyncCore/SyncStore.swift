@@ -11,6 +11,7 @@ public final class SqliteSyncStore: @unchecked Sendable {
     public let db: SqliteDatabase
     public let blobs: LocalBlobStore
     public let registeredTables: [String] = ["diary", "diary_conflict_copies", "media_attachments"]
+    public private(set) var lastPageRowsFetchedFromDB: Int = 0
 
     public var instanceId: String { db.instanceId }
 
@@ -21,25 +22,63 @@ public final class SqliteSyncStore: @unchecked Sendable {
 
     // MARK: - Local Diary & Media CRUD
 
+    private func makeDiarySnapshot(date: String, existing: DiaryEntry?) throws -> DiaryVersionSnapshot {
+        guard let existing = existing else {
+            return try DiaryVersionSnapshot(
+                resourceType: "diary",
+                resourceId: date,
+                instanceId: instanceId,
+                state: .absent,
+                syncSeq: 0,
+                deletedAt: nil,
+                latest: nil
+            )
+        }
+        if existing.isDeleted {
+            return try DiaryVersionSnapshot(
+                resourceType: "diary",
+                resourceId: date,
+                instanceId: instanceId,
+                state: .deleted,
+                syncSeq: existing.syncSeq,
+                deletedAt: existing.deletedAt,
+                latest: nil
+            )
+        }
+        return try DiaryVersionSnapshot(
+            resourceType: "diary",
+            resourceId: date,
+            instanceId: instanceId,
+            state: .active,
+            syncSeq: existing.syncSeq,
+            deletedAt: nil,
+            latest: existing
+        )
+    }
+
+    public func getDiarySnapshot(date: String) throws -> DiaryVersionSnapshot {
+        let checkedDate = try validateLocalDate(date)
+        return try db.inRead {
+            let existing = try fetchDiary(date: checkedDate)
+            return try makeDiarySnapshot(date: checkedDate, existing: existing)
+        }
+    }
+
     @discardableResult
     public func saveDiary(
         date: String,
         contentMd: String,
-        expectedSyncSeq: Int64? = nil
+        expected: ExpectedVersion
     ) throws -> DiaryEntry {
-        try db.inTransaction {
-            let existing = try fetchDiary(date: date)
-            if let expectedSyncSeq = expectedSyncSeq {
-                let actualSeq: Int64 = existing?.syncSeq ?? 0
-                guard actualSeq == expectedSyncSeq else {
-                    throw SyncCoreError.conflict(
-                        code: "DIARY_STALE_BASE",
-                        detail: "Diary '\(date)' changed externally (expected sync_seq \(expectedSyncSeq), actual \(actualSeq))"
-                    )
-                }
-            }
+        let checkedDate = try validateLocalDate(date)
+        return try db.inTransaction {
+            let existing = try fetchDiary(date: checkedDate)
+            let actual = try makeDiarySnapshot(date: checkedDate, existing: existing)
+            // ADR A (2A): Verify instance_id first, then (state, sync_seq) BEFORE any content/idempotency check.
+            try verifyExpectedDiaryVersion(expected: expected, actual: actual)
+
             let normalized = normalizeDiaryContent(contentMd)
-            // Match Windows idempotent save: identical active content produces no phantom VV/dot/sync_seq bump.
+            // Idempotent no-op ONLY after baseline matches: zero VV/dot/sync_seq bump.
             if let existing = existing, !existing.isDeleted, utf8Equal(existing.contentMd, normalized) {
                 return existing
             }
@@ -49,7 +88,7 @@ public final class SqliteSyncStore: @unchecked Sendable {
                 updated = try existing.edited(contentMd: normalized, nowUs: nowUs, actor: instanceId)
             } else {
                 updated = try DiaryEntry.create(
-                    diaryDate: date,
+                    diaryDate: checkedDate,
                     contentMd: normalized,
                     nowUs: nowUs,
                     actor: instanceId
@@ -84,15 +123,34 @@ public final class SqliteSyncStore: @unchecked Sendable {
     }
 
     @discardableResult
-    public func deleteDiary(date: String) throws -> Bool {
-        try db.inTransaction {
-            guard let existing = try fetchDiary(date: date), !existing.isDeleted else {
-                return false
+    public func deleteDiary(date: String, expected: ExpectedVersion) throws -> DiaryDeleteResult {
+        let checkedDate = try validateLocalDate(date)
+        return try db.inTransaction {
+            let existing = try fetchDiary(date: checkedDate)
+            let actual = try makeDiarySnapshot(date: checkedDate, existing: existing)
+            // ADR A: Always enforce OCC on delete; matched absent/deleted is zero-side-effect idempotent.
+            try verifyExpectedDiaryVersion(expected: expected, actual: actual)
+
+            guard let existing = existing, !existing.isDeleted else {
+                return DiaryDeleteResult(
+                    deleted: false,
+                    instanceId: instanceId,
+                    resourceState: actual.state,
+                    syncSeq: actual.syncSeq,
+                    deletedAt: actual.deletedAt
+                )
             }
             let deleted = try existing.softDeleted(nowUs: db.clock.nowUtcMicros(), actor: instanceId)
             let seq = try db.nextSyncSeq()
-            try upsertDiary(try deleted.with(syncSeq: seq))
-            return true
+            let saved = try deleted.with(syncSeq: seq)
+            try upsertDiary(saved)
+            return DiaryDeleteResult(
+                deleted: true,
+                instanceId: instanceId,
+                resourceState: .deleted,
+                syncSeq: seq,
+                deletedAt: saved.deletedAt
+            )
         }
     }
 
@@ -237,123 +295,337 @@ public final class SqliteSyncStore: @unchecked Sendable {
         }
     }
 
-    public func getChangesSince(
+    public func getChangesPage(
         sinceSeq: Int64,
         targetPeerId: String,
-        maxBytes: Int? = nil
-    ) throws -> SyncChangesBatch {
+        upperSeq: Int64? = nil,
+        maxBytes: Int = SyncProtocolConstants.defaultChangesPageBytes,
+        hardLimitBytes: Int = SyncProtocolConstants.maxChangesPayloadBytes,
+        forPush: Bool = false
+    ) throws -> SyncChangesPage {
         guard sinceSeq >= 0 else {
             throw SyncCoreError.validation(code: "INVALID_SYNC_SEQ", detail: "since_seq must be >= 0")
         }
-        if let maxBytes = maxBytes {
-            guard maxBytes > 0 else {
-                throw SyncCoreError.validation(code: "INVALID_BATCH_LIMIT", detail: "maxBytes must be > 0")
+        if let reqUpper = upperSeq {
+            guard reqUpper >= 0 else {
+                throw SyncCoreError.validation(code: "INVALID_SYNC_PAGE", detail: "upper_seq must be >= 0")
             }
         }
+        guard maxBytes > 0 else {
+            throw SyncCoreError.validation(code: "INVALID_PAGE_LIMIT", detail: "maxBytes must be > 0")
+        }
+        guard hardLimitBytes > 0 else {
+            throw SyncCoreError.validation(code: "INVALID_PAGE_LIMIT", detail: "hardLimitBytes must be > 0")
+        }
         let peerStr = try requireIdentifier(targetPeerId, label: "target_peer_id")
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+
         return try db.inRead {
-            let maxSeq = try db.currentSyncSeq()
-            let diaries: [SyncRow] = try db.queryAll(
+            let currentSeq = try db.currentSyncSeq()
+            let effectiveUpper: Int64
+            if let reqUpper = upperSeq {
+                guard reqUpper <= currentSeq else {
+                    throw SyncCoreError.conflict(
+                        code: "PEER_SEQ_REGRESSED",
+                        detail: "Requested upper_seq (\(reqUpper)) exceeds local current_seq (\(currentSeq))"
+                    )
+                }
+                guard reqUpper >= sinceSeq else {
+                    throw SyncCoreError.validation(
+                        code: "INVALID_SYNC_PAGE",
+                        detail: "Requested upper_seq (\(reqUpper)) < since_seq (\(sinceSeq))"
+                    )
+                }
+                effectiveUpper = reqUpper
+            } else {
+                effectiveUpper = currentSeq
+            }
+
+            if sinceSeq >= effectiveUpper {
+                self.lastPageRowsFetchedFromDB = 0
+                let emptyBatch = try SyncChangesBatch(
+                    fromInstanceId: instanceId,
+                    maxSeq: effectiveUpper,
+                    tables: [:]
+                )
+                let emptyPage = try SyncChangesPage(
+                    batch: emptyBatch,
+                    upperSeq: effectiveUpper,
+                    currentSeq: currentSeq,
+                    hasMore: false
+                )
+                if forPush {
+                    let emptyWire = try encoder.encode(SyncChangesBatchWire(from: emptyBatch, hasMore: false))
+                    let billedBatch = try SyncChangesBatch(
+                        fromInstanceId: instanceId,
+                        maxSeq: effectiveUpper,
+                        tables: [:],
+                        encodedWireData: emptyWire
+                    )
+                    return try SyncChangesPage(
+                        batch: billedBatch,
+                        upperSeq: effectiveUpper,
+                        currentSeq: currentSeq,
+                        hasMore: false,
+                        encodedWireData: emptyWire
+                    )
+                }
+                let emptyWire = try encoder.encode(SyncChangesPageWire(from: emptyPage))
+                return try SyncChangesPage(
+                    batch: emptyBatch,
+                    upperSeq: effectiveUpper,
+                    currentSeq: currentSeq,
+                    hasMore: false,
+                    encodedWireData: emptyWire
+                )
+            }
+
+            let probeBatch = try SyncChangesBatch(
+                fromInstanceId: instanceId,
+                maxSeq: effectiveUpper,
+                tables: [:]
+            )
+            let probePage = try SyncChangesPage(
+                batch: probeBatch,
+                upperSeq: effectiveUpper,
+                currentSeq: currentSeq,
+                hasMore: false
+            )
+            let envelopeOverhead: Int
+            if forPush {
+                envelopeOverhead = try encoder.encode(SyncChangesBatchWire(from: probeBatch, hasMore: false)).count
+            } else {
+                envelopeOverhead = try encoder.encode(SyncChangesPageWire(from: probePage)).count
+            }
+            let softBudget = min(maxBytes, hardLimitBytes)
+
+            let diaryCursor = try db.openCursor(
                 """
                 SELECT date, content_md, content_hash, word_count, dot_actor, dot_seq, version_json,
                        created_at, updated_at, updated_by, deleted_at, received_from_peer, sync_seq
                 FROM diary
-                WHERE sync_seq > ?
+                WHERE sync_seq > ? AND sync_seq <= ?
                   AND (received_from_peer IS NULL OR received_from_peer != ?)
                 ORDER BY sync_seq ASC
                 """,
-                params: [.int(sinceSeq), .text(peerStr)]
+                params: [.int(sinceSeq), .int(effectiveUpper), .text(peerStr)]
             ) { try Self.mapDiaryRow($0).toSyncRow() }
 
-            let conflicts: [SyncRow] = try db.queryAll(
+            let conflictCursor = try db.openCursor(
                 """
                 SELECT id, diary_date, content_md, content_hash, source_device, source_updated_at,
                        resolved_at, created_at, updated_at, updated_by, deleted_at, received_from_peer, sync_seq
                 FROM diary_conflict_copies
-                WHERE sync_seq > ?
+                WHERE sync_seq > ? AND sync_seq <= ?
                   AND (received_from_peer IS NULL OR received_from_peer != ?)
                 ORDER BY sync_seq ASC
                 """,
-                params: [.int(sinceSeq), .text(peerStr)]
+                params: [.int(sinceSeq), .int(effectiveUpper), .text(peerStr)]
             ) { try Self.mapConflictRow($0).toSyncRow() }
 
-            let media: [SyncRow] = try db.queryAll(
+            let mediaCursor = try db.openCursor(
                 """
                 SELECT id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
                        sort_order, transcript_text, created_at, updated_at, updated_by, deleted_at,
                        received_from_peer, sync_seq
                 FROM media_attachments
-                WHERE sync_seq > ?
+                WHERE sync_seq > ? AND sync_seq <= ?
                   AND (received_from_peer IS NULL OR received_from_peer != ?)
                 ORDER BY sync_seq ASC
                 """,
-                params: [.int(sinceSeq), .text(peerStr)]
+                params: [.int(sinceSeq), .int(effectiveUpper), .text(peerStr)]
             ) { try Self.mapMediaRow($0).toSyncRow() }
 
-            guard let maxBytes = maxBytes else {
-                return try SyncChangesBatch(
-                    fromInstanceId: instanceId,
-                    maxSeq: maxSeq,
-                    tables: [
-                        "diary": diaries,
-                        "diary_conflict_copies": conflicts,
-                        "media_attachments": media,
-                    ]
-                )
+            let cursors = [diaryCursor, conflictCursor, mediaCursor]
+            defer {
+                for cursor in cursors {
+                    cursor.close()
+                }
             }
 
-            // Window rows strictly in global sync_seq order so partial push batches never skip a seq.
-            var combined: [SyncRow] = []
-            combined.reserveCapacity(diaries.count + conflicts.count + media.count)
-            combined.append(contentsOf: diaries)
-            combined.append(contentsOf: conflicts)
-            combined.append(contentsOf: media)
-            combined.sort { $0.syncSeq < $1.syncSeq }
-
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.withoutEscapingSlashes]
-            let hardRowLimit = SyncProtocolConstants.maxChangesPayloadBytes - 4096
-            var budgetUsed = 256
-            var selDiaries: [SyncRow] = []
-            var selConflicts: [SyncRow] = []
-            var selMedia: [SyncRow] = []
-            var truncated = false
-            var lastIncludedSeq = sinceSeq
-
-            for row in combined {
-                let encodedRowBytes = try encoder.encode(SyncRowWire(from: row)).count + 2
-                if encodedRowBytes > hardRowLimit {
-                    throw SyncCoreError.validation(
-                        code: "PAYLOAD_TOO_LARGE",
-                        detail: "Single sync row (\(row.table), \(row.pk)) exceeds host 16 MiB changes ceiling (\(encodedRowBytes) bytes)"
-                    )
+            var rowsFetched = 0
+            var heads: [SyncRow?] = [nil, nil, nil]
+            for idx in 0..<cursors.count {
+                if let first = try cursors[idx].next() {
+                    rowsFetched += 1
+                    heads[idx] = first
                 }
-                let hasAnySelected = !selDiaries.isEmpty || !selConflicts.isEmpty || !selMedia.isEmpty
-                if hasAnySelected && (budgetUsed + encodedRowBytes > maxBytes) {
-                    truncated = true
+            }
+
+            var selectedRows: [SyncRow] = []
+            var tablesSeen = Set<String>()
+            var estimatedBytes = envelopeOverhead
+            var hasMore = false
+            var prevSeq: Int64? = nil
+
+            while true {
+                var bestIdx: Int? = nil
+                var bestSeq: Int64 = Int64.max
+                for idx in 0..<heads.count {
+                    if let candidate = heads[idx] {
+                        if bestIdx == nil || candidate.syncSeq < bestSeq {
+                            bestIdx = idx
+                            bestSeq = candidate.syncSeq
+                        }
+                    }
+                }
+                guard let chosenIdx = bestIdx, let row = heads[chosenIdx] else {
                     break
                 }
-                switch row.table {
-                case "diary": selDiaries.append(row)
-                case "diary_conflict_copies": selConflicts.append(row)
-                case "media_attachments": selMedia.append(row)
-                default: break
+                let seq = row.syncSeq
+
+                if let prev = prevSeq {
+                    if seq == prev {
+                        throw SyncCoreError.dataIntegrity(
+                            code: "DUPLICATE_SYNC_SEQ",
+                            detail: "Duplicate global sync_seq=\(seq) detected while paginating changes"
+                        )
+                    }
+                    if seq < prev {
+                        throw SyncCoreError.dataIntegrity(
+                            code: "INVALID_SYNC_SEQ",
+                            detail: "Non-monotonic sync_seq=\(seq) < \(prev) in table '\(row.table)'"
+                        )
+                    }
                 }
-                budgetUsed += encodedRowBytes
-                lastIncludedSeq = row.syncSeq
+                for otherIdx in 0..<heads.count where otherIdx != chosenIdx {
+                    if let other = heads[otherIdx], other.syncSeq == seq {
+                        throw SyncCoreError.dataIntegrity(
+                            code: "DUPLICATE_SYNC_SEQ",
+                            detail: "Duplicate global sync_seq=\(seq) across tables '\(row.table)' and '\(other.table)'"
+                        )
+                    }
+                }
+
+                let rowBytes = try encoder.encode(SyncRowWire(from: row)).count
+                let tableOverhead = tablesSeen.contains(row.table) ? 1 : (row.table.utf8.count + 6)
+                let projectedRowTotal = rowBytes + tableOverhead
+
+                // Estimation only decides multi-row page cuts; single-row hard-ceiling
+                // adjudication happens strictly against exact final encoded wire bytes in Layer 2.
+                if !selectedRows.isEmpty && (
+                    estimatedBytes + projectedRowTotal > softBudget
+                    || envelopeOverhead + projectedRowTotal > hardLimitBytes
+                ) {
+                    hasMore = true
+                    break
+                }
+
+                selectedRows.append(row)
+                tablesSeen.insert(row.table)
+                estimatedBytes += projectedRowTotal
+                prevSeq = seq
+
+                if let nextRow = try cursors[chosenIdx].next() {
+                    rowsFetched += 1
+                    heads[chosenIdx] = nextRow
+                    if nextRow.syncSeq == seq {
+                        throw SyncCoreError.dataIntegrity(
+                            code: "DUPLICATE_SYNC_SEQ",
+                            detail: "Duplicate global sync_seq=\(seq) within table '\(row.table)'"
+                        )
+                    }
+                } else {
+                    heads[chosenIdx] = nil
+                }
             }
 
-            let effectiveMaxSeq = truncated ? lastIncludedSeq : maxSeq
-            return try SyncChangesBatch(
-                fromInstanceId: instanceId,
-                maxSeq: effectiveMaxSeq,
-                tables: [
-                    "diary": selDiaries,
-                    "diary_conflict_copies": selConflicts,
-                    "media_attachments": selMedia,
-                ]
-            )
+            self.lastPageRowsFetchedFromDB = rowsFetched
+
+            // Layer 2: exact final wire encoding (Page Wire for pull, Batch Wire for push)
+            // + hard ceiling & multi-row soft budget verification.
+            var pageHasMore = hasMore
+            while true {
+                let pageMaxSeq: Int64 = pageHasMore ? selectedRows[selectedRows.count - 1].syncSeq : effectiveUpper
+                let grouped = Self.groupRowsByTable(selectedRows)
+                let candidateBatch = try SyncChangesBatch(
+                    fromInstanceId: instanceId,
+                    maxSeq: pageMaxSeq,
+                    tables: grouped
+                )
+                let candidatePage = try SyncChangesPage(
+                    batch: candidateBatch,
+                    upperSeq: effectiveUpper,
+                    currentSeq: currentSeq,
+                    hasMore: pageHasMore
+                )
+                let wireData: Data
+                if forPush {
+                    wireData = try encoder.encode(SyncChangesBatchWire(from: candidateBatch, hasMore: false))
+                } else {
+                    wireData = try encoder.encode(SyncChangesPageWire(from: candidatePage))
+                }
+                if wireData.count > hardLimitBytes {
+                    if selectedRows.count > 1 {
+                        selectedRows.removeLast()
+                        pageHasMore = true
+                        continue
+                    }
+                    guard let offender = selectedRows.first else {
+                        throw SyncCoreError.payloadTooLarge(
+                            code: "PAYLOAD_TOO_LARGE",
+                            detail: "Sync page envelope (\(wireData.count) bytes) exceeds \(hardLimitBytes)-byte ceiling",
+                            limitBytes: hardLimitBytes
+                        )
+                    }
+                    throw SyncCoreError.payloadTooLarge(
+                        code: "PAYLOAD_TOO_LARGE",
+                        detail: "Single sync row (\(offender.table), \(offender.pk)) encoded wire (\(wireData.count) bytes) exceeds \(hardLimitBytes)-byte ceiling",
+                        table: offender.table,
+                        pk: offender.pk,
+                        syncSeq: offender.syncSeq,
+                        limitBytes: hardLimitBytes
+                    )
+                }
+                if selectedRows.count > 1 && wireData.count > maxBytes {
+                    selectedRows.removeLast()
+                    pageHasMore = true
+                    continue
+                }
+                let finalBatch: SyncChangesBatch
+                if forPush {
+                    finalBatch = try SyncChangesBatch(
+                        fromInstanceId: instanceId,
+                        maxSeq: pageMaxSeq,
+                        tables: grouped,
+                        encodedWireData: wireData
+                    )
+                } else {
+                    finalBatch = candidateBatch
+                }
+                return try SyncChangesPage(
+                    batch: finalBatch,
+                    upperSeq: effectiveUpper,
+                    currentSeq: currentSeq,
+                    hasMore: pageHasMore,
+                    encodedWireData: wireData
+                )
+            }
         }
+    }
+
+    public func getChangesSince(
+        sinceSeq: Int64,
+        targetPeerId: String,
+        maxBytes: Int? = nil
+    ) throws -> SyncChangesBatch {
+        let effectiveMax = maxBytes ?? SyncProtocolConstants.defaultChangesPageBytes
+        return try getChangesPage(
+            sinceSeq: sinceSeq,
+            targetPeerId: targetPeerId,
+            upperSeq: nil,
+            maxBytes: effectiveMax
+        ).batch
+    }
+
+    private static func groupRowsByTable(_ rows: [SyncRow]) -> [String: [SyncRow]] {
+        var grouped: [String: [SyncRow]] = [:]
+        for row in rows {
+            grouped[row.table, default: []].append(row)
+        }
+        return grouped
     }
 
     public func applyBatch(_ batch: SyncChangesBatch, advancePullCursor: Bool) throws -> BatchApplyResult {

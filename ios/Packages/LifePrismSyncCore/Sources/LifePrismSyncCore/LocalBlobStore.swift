@@ -114,6 +114,9 @@ public final class LocalBlobStore: @unchecked Sendable {
         defer { lock.unlock() }
 
         if verifyRegularFileLocked(target, expectedSha: digest, expectedSize: sizeBytes) {
+            if let stalePart = try? partialURL(for: digest) {
+                try? fm.removeItem(at: stalePart)
+            }
             return (digest, sizeBytes)
         }
         let shardDir = target.deletingLastPathComponent()
@@ -127,6 +130,9 @@ public final class LocalBlobStore: @unchecked Sendable {
                 expectedSha: digest,
                 expectedSize: sizeBytes
             )
+            if let stalePart = try? partialURL(for: digest) {
+                try? fm.removeItem(at: stalePart)
+            }
         } catch {
             try? fm.removeItem(at: tmp)
             throw SyncCoreError.storage(detail: "Failed to persist blob \(digest): \(error)")

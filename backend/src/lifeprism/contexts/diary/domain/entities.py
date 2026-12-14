@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime
 from types import MappingProxyType
+from typing import Literal
 
 from lifeprism.shared import (
     InstanceId,
@@ -345,6 +346,53 @@ class DiskDiaryFile:
     content_hash: str
     mtime_ns: int
     file_size: int = 0
+    raw_sha256: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class BackupFileSnapshot:
+    """Raw snapshot of a private pre-overwrite backup file (never decodes UTF-8 eagerly)."""
+
+    exists: bool
+    filename: str
+    raw_bytes: bytes = b""
+    raw_sha256: str = ""
+    mtime_ns: int = 0
+    file_size: int = 0
+
+
+class MirrorInvalidTargetError(OSError):
+    """Raised when a mirror target path is a directory, symlink, or non-regular file."""
+
+
+MirrorStatus = Literal["synced", "pending_retry", "needs_review", "disabled"]
+MirrorOutboxPhase = Literal[
+    "RECONCILE",
+    "PREPARED",
+    "CAPTURED",
+    "APPLIED",
+    "CLEANUP_PENDING",
+    "NEEDS_REVIEW",
+]
+MirrorOutboxOpType = Literal["write", "delete"]
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorOutcome:
+    """Non-fatal local mirror status reported independently from diary DB commit."""
+
+    status: MirrorStatus
+    error_code: str | None = None
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorHealthSnapshot:
+    """Unified durable mirror health view derived from persisted outbox & backup checks."""
+
+    pending_count: int
+    review_count: int
+    errors: dict[LocalDate, str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,3 +405,36 @@ class DiaryMirrorState:
     mirrored_exists: bool
     last_synced_at: UtcTimestamp
     file_size: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class MirrorOutboxTask:
+    """Durable per-date Transactional Outbox row separating latest demand from active plan."""
+
+    diary_date: LocalDate
+    desired_diary_sync_seq: int
+    phase: MirrorOutboxPhase
+    created_at: UtcTimestamp
+    updated_at: UtcTimestamp
+    op_id: str | None = None
+    op_type: MirrorOutboxOpType | None = None
+    source_action: str | None = None
+    target_diary_sync_seq: int | None = None
+    target_content_md: str = ""
+    target_content_hash: str = ""
+    expected_disk_exists: bool = False
+    expected_disk_content_hash: str = ""
+    expected_disk_raw_sha256: str = ""
+    expected_disk_mtime_ns: int = 0
+    expected_disk_size: int = 0
+    source_updated_at: UtcTimestamp | None = None
+    conflict_id: str | None = None
+    backup_filename: str | None = None
+    absorbed_disk_raw_sha256: str = ""
+    absorbed_disk_content_hash: str = ""
+    absorbed_source_updated_at: UtcTimestamp | None = None
+    absorbed_conflict_id: str | None = None
+    attempts: int = 0
+    last_error_code: str | None = None
+    last_error: str | None = None
+    next_retry_at: UtcTimestamp | None = None

@@ -4,21 +4,45 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
+from lifeprism.adapters.sync.wire import (
+    PushAckWire,
+    SyncChangesPageWire,
+    wire_to_ack,
+    wire_to_page,
+)
 from lifeprism.contexts.diary.domain import DiaryEntry, diary_conflict_extra_rank, merge_diary
 from lifeprism.contexts.diary.infra import DiarySyncAdapter
+from lifeprism.contexts.sync.application import (
+    validate_pull_page_in_context,
+    validate_push_ack,
+)
+from lifeprism.contexts.sync.domain import (
+    DEFAULT_CHANGES_PAGE_BYTES,
+    MAX_CHANGES_PAGE_BYTES,
+    MAX_CHANGES_PAYLOAD_BYTES,
+    MAX_PULL_PAGES_PER_ROUND,
+    MAX_PUSH_PAGES_PER_ROUND,
+    MIN_CHANGES_PAGE_BYTES,
+    SYNC_PROTOCOL_HEADER,
+    SYNC_PROTOCOL_VERSION,
+)
 from lifeprism.shared import (
     InstanceId,
     LocalDate,
     SyncRow,
     SyncScalar,
     UtcTimestamp,
+    ValidationError,
     lww_rank,
     merge_lww_row,
 )
 
-_FIXTURE_PATH = (
-    Path(__file__).resolve().parents[3] / "contracts" / "fixtures" / "sync_canonical_v1.json"
-)
+_FIXTURES_DIR = Path(__file__).resolve().parents[3] / "contracts" / "fixtures"
+_FIXTURE_V1_PATH = _FIXTURES_DIR / "sync_canonical_v1.json"
+_FIXTURE_V2_PATH = _FIXTURES_DIR / "sync_canonical_v2.json"
+_PAGINATION_V2_PATH = _FIXTURES_DIR / "sync_pagination_v2.json"
 
 
 def _row_from_fixture(raw: dict[str, Any]) -> SyncRow:
@@ -52,11 +76,10 @@ def _diary_from_fixture(raw: dict[str, Any]) -> DiaryEntry:
     )
 
 
-def test_cross_language_sync_golden_fixtures_match_byte_for_byte() -> None:
-    """Lock Python <-> Swift RFC 8785 wire & merge semantics against sync_canonical_v1.json."""
-    assert _FIXTURE_PATH.is_file(), f"Missing golden fixture: {_FIXTURE_PATH}"
-    data = cast(dict[str, Any], json.loads(_FIXTURE_PATH.read_text(encoding="utf-8")))
-    assert data["protocol_version"] == 1
+def _assert_canonical_fixture(fixture_path: Path, *, expected_protocol_version: int) -> None:
+    assert fixture_path.is_file(), f"Missing golden fixture: {fixture_path}"
+    data = cast(dict[str, Any], json.loads(fixture_path.read_text(encoding="utf-8")))
+    assert data["protocol_version"] == expected_protocol_version
 
     # 1. RFC 8785 (JCS) Canonical JSON + SHA-256 vectors
     seen_hashes: dict[str, str] = {}
@@ -159,3 +182,76 @@ def test_cross_language_sync_golden_fixtures_match_byte_for_byte() -> None:
         updated_by=InstanceId("ios#0001"),
     )
     DiarySyncAdapter().validate_row(swift_diary_row)
+
+
+def test_cross_language_sync_golden_fixtures_match_byte_for_byte() -> None:
+    """Lock Python <-> Swift RFC 8785 wire & merge semantics against frozen v1 and active v2."""
+    _assert_canonical_fixture(_FIXTURE_V1_PATH, expected_protocol_version=1)
+    _assert_canonical_fixture(_FIXTURE_V2_PATH, expected_protocol_version=SYNC_PROTOCOL_VERSION)
+
+
+def test_cross_language_sync_pagination_v2_golden_fixture() -> None:
+    """Lock Sync Protocol v2 pagination constants, wire validation, and ACK rules."""
+    assert _PAGINATION_V2_PATH.is_file(), f"Missing pagination fixture: {_PAGINATION_V2_PATH}"
+    data = cast(dict[str, Any], json.loads(_PAGINATION_V2_PATH.read_text(encoding="utf-8")))
+    assert data["protocol_version"] == SYNC_PROTOCOL_VERSION
+
+    consts = cast(dict[str, Any], data["constants"])
+    assert consts["default_changes_page_bytes"] == DEFAULT_CHANGES_PAGE_BYTES
+    assert consts["min_changes_page_bytes"] == MIN_CHANGES_PAGE_BYTES
+    assert consts["max_changes_page_bytes"] == MAX_CHANGES_PAGE_BYTES
+    assert consts["max_changes_payload_bytes"] == MAX_CHANGES_PAYLOAD_BYTES
+    assert consts["max_pull_pages_per_round"] == MAX_PULL_PAGES_PER_ROUND
+    assert consts["max_push_pages_per_round"] == MAX_PUSH_PAGES_PER_ROUND
+    assert consts["protocol_header_name"] == SYNC_PROTOCOL_HEADER
+
+    for case in cast(list[dict[str, Any]], data["pull_page_wire_cases"]):
+        wire = SyncChangesPageWire.model_validate(case["wire"])
+        if case["expect_valid"]:
+            page = wire_to_page(wire)
+            settled_upper = validate_pull_page_in_context(
+                page,
+                peer_id=page.batch.from_instance_id,
+                since_seq=int(case["since_seq"]),
+                expected_upper_seq=(
+                    int(case["expected_upper_seq"])
+                    if case.get("expected_upper_seq") is not None
+                    else None
+                ),
+                observed_host_seq_floor=0,
+            )
+            assert settled_upper == case["expected_upper_seq_out"], case["name"]
+            assert page.batch.row_count == case["expected_row_count"], case["name"]
+            assert page.has_more is case["expected_has_more"], case["name"]
+            assert page.batch.max_seq == case["expected_max_seq"], case["name"]
+            assert page.upper_seq == case["expected_upper_seq_out"], case["name"]
+            assert page.current_seq == case["expected_current_seq_out"], case["name"]
+        else:
+            with pytest.raises(ValidationError) as exc_info:
+                wire_to_page(wire)
+            assert exc_info.value.code == case["expected_error_code"], case["name"]
+
+    for case in cast(list[dict[str, Any]], data["push_ack_validation_cases"]):
+        ack = wire_to_ack(PushAckWire.model_validate(case["ack"]))
+        prev_pushed = int(case["prev_pushed_seq"])
+        sent_max = int(case["sent_max_seq"])
+        floor = int(case["host_seq_floor"])
+        if case["expect_valid"]:
+            need_repull = validate_push_ack(
+                ack,
+                peer_id=ack.host_instance_id,
+                prev_pushed_seq=prev_pushed,
+                sent_max_seq=sent_max,
+                host_seq_floor=floor,
+            )
+            assert need_repull is bool(case["expected_need_repull"]), case["name"]
+        else:
+            with pytest.raises(ValidationError) as ack_err:
+                validate_push_ack(
+                    ack,
+                    peer_id=ack.host_instance_id,
+                    prev_pushed_seq=prev_pushed,
+                    sent_max_seq=sent_max,
+                    host_seq_floor=floor,
+                )
+            assert ack_err.value.code == case["expected_error_code"], case["name"]

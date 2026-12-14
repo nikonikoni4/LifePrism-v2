@@ -177,13 +177,12 @@ def _ensure_migrations_table(conn: sqlite3.Connection) -> None:
             )
             """
         )
+        if conn.in_transaction:
+            conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    else:
-        if conn.in_transaction:
-            conn.execute("COMMIT")
 
 
 def list_applied_migrations(conn: sqlite3.Connection) -> list[AppliedMigration]:
@@ -233,13 +232,12 @@ def apply_migrations(
                         f"Out-of-order pending migration {version:04d}_{name}.sql "
                         f"is older than highest applied version {highest_applied:04d}"
                     )
+        if conn.in_transaction:
+            conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    else:
-        if conn.in_transaction:
-            conn.execute("COMMIT")
 
     for version, name, path in discovered:
         # utf-8-sig strips Windows UTF-8 BOM; CRLF -> LF keeps cross-OS checksums identical.
@@ -272,13 +270,12 @@ def apply_migrations(
                 """,
                 (version, name, str(checksum), str(applied_at)),
             )
+            if conn.in_transaction:
+                conn.execute("COMMIT")
         except BaseException:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
-        else:
-            if conn.in_transaction:
-                conn.execute("COMMIT")
 
         newly_applied.append(
             AppliedMigration(

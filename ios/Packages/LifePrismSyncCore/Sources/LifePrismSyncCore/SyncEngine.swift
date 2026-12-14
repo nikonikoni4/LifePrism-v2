@@ -2,7 +2,12 @@ import Foundation
 
 public protocol SyncTransportProtocol: Sendable {
     func hello() async throws -> SyncHello
-    func pullChanges(clientInstanceId: String, sinceSeq: Int64) async throws -> SyncChangesBatch
+    func pullChanges(
+        clientInstanceId: String,
+        sinceSeq: Int64,
+        upperSeq: Int64?,
+        maxBytes: Int?
+    ) async throws -> SyncChangesPage
     func pushChanges(_ batch: SyncChangesBatch) async throws -> PushAck
     func missingBlobs(_ sha256List: [String]) async throws -> [String]
     func downloadBlobChunk(sha256: String, offset: Int64, length: Int) async throws -> BlobChunk?
@@ -11,14 +16,173 @@ public protocol SyncTransportProtocol: Sendable {
     func finalizeBlobUpload(sha256: String) async throws
 }
 
-/// iOS initiator-side bidirectional sync engine aligned 1:1 with Windows `SyncEngine`.
+/// Pure production validator for received pull pages against round cursor, upper_seq, and monotonic host floor.
+/// Shared by `SyncEngine` and cross-language golden fixture tests.
+public func validatePullPageInContext(
+    _ page: SyncChangesPage,
+    peerId: String,
+    sinceSeq: Int64,
+    expectedUpperSeq: Int64?,
+    observedHostSeqFloor: Int64 = 0
+) throws -> Int64 {
+    let pullBatch = page.batch
+    guard utf8Equal(pullBatch.fromInstanceId, peerId) else {
+        throw SyncCoreError.conflict(
+            code: "PEER_EPOCH_CHANGED",
+            detail: "Host instance_id changed mid-sync: expected \(peerId), got \(pullBatch.fromInstanceId)"
+        )
+    }
+    guard pullBatch.maxSeq >= sinceSeq else {
+        throw SyncCoreError.conflict(
+            code: "PEER_SEQ_REGRESSED",
+            detail: "Host pull max_seq (\(pullBatch.maxSeq)) regressed below \(sinceSeq)"
+        )
+    }
+    guard page.currentSeq >= observedHostSeqFloor else {
+        throw SyncCoreError.conflict(
+            code: "PEER_SEQ_REGRESSED",
+            detail: "Host current_seq (\(page.currentSeq)) regressed below observed floor (\(observedHostSeqFloor))"
+        )
+    }
+    let settledUpper: Int64
+    if let fixedUpper = expectedUpperSeq {
+        guard page.upperSeq == fixedUpper else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "Host changed upper_seq mid-round from \(fixedUpper) to \(page.upperSeq)"
+            )
+        }
+        settledUpper = fixedUpper
+    } else {
+        guard page.upperSeq >= sinceSeq else {
+            throw SyncCoreError.conflict(
+                code: "PEER_SEQ_REGRESSED",
+                detail: "Host upper_seq (\(page.upperSeq)) regressed below \(sinceSeq)"
+            )
+        }
+        settledUpper = page.upperSeq
+    }
+
+    var seenSeqs = Set<Int64>()
+    var maxRowSeq: Int64 = -1
+    for rows in pullBatch.tables.values {
+        for row in rows {
+            guard row.syncSeq > sinceSeq && row.syncSeq <= pullBatch.maxSeq else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_SYNC_PAGE",
+                    detail: "Host returned row (\(row.table), \(row.pk)) with out-of-range sync_seq=\(row.syncSeq) for window (\(sinceSeq), \(pullBatch.maxSeq)]"
+                )
+            }
+            guard seenSeqs.insert(row.syncSeq).inserted else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_SYNC_PAGE",
+                    detail: "Host returned duplicate global sync_seq=\(row.syncSeq) in pull page"
+                )
+            }
+            if row.syncSeq > maxRowSeq {
+                maxRowSeq = row.syncSeq
+            }
+        }
+    }
+
+    if page.hasMore {
+        guard pullBatch.rowCount > 0 && pullBatch.maxSeq > sinceSeq else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "Host returned has_more=true without forward progress (since_seq=\(sinceSeq), max_seq=\(pullBatch.maxSeq), rows=\(pullBatch.rowCount))"
+            )
+        }
+        guard maxRowSeq == pullBatch.maxSeq else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "Host intermediate pull page max_seq (\(pullBatch.maxSeq)) != max row sync_seq (\(maxRowSeq))"
+            )
+        }
+        guard pullBatch.maxSeq < settledUpper else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "Host intermediate pull page (has_more=true) must have max_seq (\(pullBatch.maxSeq)) < upper_seq (\(settledUpper))"
+            )
+        }
+    } else {
+        guard pullBatch.maxSeq == settledUpper else {
+            throw SyncCoreError.validation(
+                code: "INVALID_SYNC_PAGE",
+                detail: "Final pull page max_seq (\(pullBatch.maxSeq)) != upper_seq (\(settledUpper))"
+            )
+        }
+    }
+
+    return settledUpper
+}
+
+/// Pure production validator for `PushAck` bounds and monotonic host sequence floor.
+/// Returns `true` if the ack requires another pull round (`needRepull`).
+public func validatePushAck(
+    _ ack: PushAck,
+    peerId: String,
+    prevPushedSeq: Int64,
+    sentMaxSeq: Int64,
+    hostSeqFloor: Int64
+) throws -> Bool {
+    guard utf8Equal(ack.hostInstanceId, peerId) else {
+        throw SyncCoreError.conflict(
+            code: "PEER_EPOCH_CHANGED",
+            detail: "Host instance_id changed during push"
+        )
+    }
+    guard ack.ackedClientSeq <= sentMaxSeq else {
+        throw SyncCoreError.validation(
+            code: "INVALID_PUSH_ACK",
+            detail: "Host acknowledged future seq \(ack.ackedClientSeq) > \(sentMaxSeq)"
+        )
+    }
+    guard ack.ackedClientSeq == sentMaxSeq else {
+        throw SyncCoreError.validation(
+            code: "INVALID_PUSH_ACK",
+            detail: "Host partially acknowledged client seq \(ack.ackedClientSeq) < sent \(sentMaxSeq)"
+        )
+    }
+    guard ack.ackedClientSeq > prevPushedSeq else {
+        throw SyncCoreError.validation(
+            code: "INVALID_PUSH_ACK",
+            detail: "Host failed to advance acked_client_seq past \(prevPushedSeq)"
+        )
+    }
+    guard ack.hostCurrentSeq >= hostSeqFloor else {
+        throw SyncCoreError.conflict(
+            code: "PEER_SEQ_REGRESSED",
+            detail: "Host seq regressed during push"
+        )
+    }
+    let (expectedHostSeq, seqOverflow) = hostSeqFloor.addingReportingOverflow(ack.mutated)
+    guard !seqOverflow else {
+        throw SyncCoreError.validation(
+            code: "INVALID_PUSH_ACK",
+            detail: "Host seq arithmetic overflow in PushAck"
+        )
+    }
+    guard ack.hostCurrentSeq >= expectedHostSeq else {
+        throw SyncCoreError.validation(
+            code: "INVALID_PUSH_ACK",
+            detail: "Host host_current_seq (\(ack.hostCurrentSeq)) < expected floor + mutated (\(expectedHostSeq))"
+        )
+    }
+    return ack.requiresRepull || ack.hostCurrentSeq > expectedHostSeq
+}
+
+/// iOS initiator-side bidirectional sync engine aligned 1:1 with Windows `SyncEngine` (Protocol v2).
 public actor SyncEngine {
     private let store: SqliteSyncStore
     private let maxBlobBytes: Int64
     private let blobChunkBytes: Int
     private let maxChunkBytes: Int
     private let maxClockSkewSeconds: Int64?
+    private let pullPageMaxBytes: Int
     private let pushBatchMaxBytes: Int
+    private let maxPullPagesPerRound: Int
+    private let maxPushPagesPerRound: Int
+    private let hardPayloadLimitBytes: Int
     private var isRunning: Bool = false
 
     public init(
@@ -27,14 +191,22 @@ public actor SyncEngine {
         blobChunkBytes: Int = SyncProtocolConstants.defaultBlobChunkBytes,
         maxChunkBytes: Int = SyncProtocolConstants.maxBlobChunkBytes,
         maxClockSkewSeconds: Int64? = SyncProtocolConstants.defaultMaxClockSkewSeconds,
-        pushBatchMaxBytes: Int = SyncProtocolConstants.defaultPushBatchMaxBytes
+        pullPageMaxBytes: Int = SyncProtocolConstants.defaultChangesPageBytes,
+        pushBatchMaxBytes: Int = SyncProtocolConstants.defaultPushBatchMaxBytes,
+        maxPullPagesPerRound: Int = SyncProtocolConstants.maxPullPagesPerRound,
+        maxPushPagesPerRound: Int = SyncProtocolConstants.maxPushPagesPerRound,
+        hardPayloadLimitBytes: Int = SyncProtocolConstants.maxChangesPayloadBytes
     ) {
         self.store = store
         self.maxBlobBytes = maxBlobBytes
         self.blobChunkBytes = min(max(blobChunkBytes, 1), maxChunkBytes)
         self.maxChunkBytes = maxChunkBytes
         self.maxClockSkewSeconds = maxClockSkewSeconds
+        self.pullPageMaxBytes = max(pullPageMaxBytes, 512)
         self.pushBatchMaxBytes = max(pushBatchMaxBytes, 512)
+        self.maxPullPagesPerRound = max(maxPullPagesPerRound, 1)
+        self.maxPushPagesPerRound = max(maxPushPagesPerRound, 1)
+        self.hardPayloadLimitBytes = max(hardPayloadLimitBytes, 1024)
     }
 
     public func syncWith(
@@ -65,7 +237,7 @@ public actor SyncEngine {
         guard peerHello.protocolVersion == SyncProtocolConstants.protocolVersion else {
             throw SyncCoreError.validation(
                 code: "UNSUPPORTED_SYNC_PROTOCOL",
-                detail: "Unsupported peer protocol_version=\(peerHello.protocolVersion)"
+                detail: "Unsupported peer protocol_version=\(peerHello.protocolVersion) (local requires v\(SyncProtocolConstants.protocolVersion)); please upgrade both Windows and iOS clients to compatible versions"
             )
         }
         guard !utf8Equal(peerHello.instanceId, store.instanceId) else {
@@ -109,114 +281,133 @@ public actor SyncEngine {
         log("Handshake OK: host=\(peerId), host_seq=\(peerHello.currentSyncSeq), cursor=(pull:\(initialCursor.lastPulledSeq), push:\(initialCursor.lastPushedSeq))")
 
         var rounds = 0
+        var pullPages = 0
+        var pushPages = 0
         var pulledRows = 0
         var localMutated = 0
         var pushedRows = 0
         var remoteMutated = 0
         var converged = false
+        var stopReason: SyncStopReason = .roundLimit
+        var observedHostSeqFloor: Int64 = peerHello.currentSyncSeq
 
         for _ in 0..<maxRounds {
             rounds += 1
-            let cursor = try store.getCursor(peerInstanceId: peerId)
-            log("Round \(rounds): pull since_seq=\(cursor.lastPulledSeq)")
-            let pullBatch = try await transport.pullChanges(
-                clientInstanceId: store.instanceId,
-                sinceSeq: cursor.lastPulledSeq
-            )
-            guard utf8Equal(pullBatch.fromInstanceId, peerId) else {
-                throw SyncCoreError.conflict(
-                    code: "PEER_EPOCH_CHANGED",
-                    detail: "Host instance_id changed mid-sync: expected \(peerId), got \(pullBatch.fromInstanceId)"
+            var roundUpperSeq: Int64? = nil
+            var pullFinished = false
+
+            for _ in 0..<maxPullPagesPerRound {
+                let cursor = try store.getCursor(peerInstanceId: peerId)
+                log("Round \(rounds): pull page since_seq=\(cursor.lastPulledSeq), upper_seq=\(roundUpperSeq.map(String.init) ?? "auto")")
+                let page = try await transport.pullChanges(
+                    clientInstanceId: store.instanceId,
+                    sinceSeq: cursor.lastPulledSeq,
+                    upperSeq: roundUpperSeq,
+                    maxBytes: pullPageMaxBytes
                 )
-            }
-            guard pullBatch.maxSeq >= cursor.lastPulledSeq else {
-                throw SyncCoreError.conflict(
-                    code: "PEER_SEQ_REGRESSED",
-                    detail: "Host pull max_seq (\(pullBatch.maxSeq)) regressed below \(cursor.lastPulledSeq)"
+                roundUpperSeq = try validatePullPageInContext(
+                    page,
+                    peerId: peerId,
+                    sinceSeq: cursor.lastPulledSeq,
+                    expectedUpperSeq: roundUpperSeq,
+                    observedHostSeqFloor: observedHostSeqFloor
                 )
+                let pullBatch = page.batch
+                pullPages += 1
+                pulledRows += pullBatch.rowCount
+                observedHostSeqFloor = page.currentSeq
+                let applyRes = try store.applyBatch(pullBatch, advancePullCursor: true)
+                localMutated += applyRes.mutated
+                log("Round \(rounds): pull page #\(pullPages) rows=\(pullBatch.rowCount), max_seq=\(pullBatch.maxSeq)/\(page.upperSeq), has_more=\(page.hasMore), local_mutated=\(applyRes.mutated)")
+
+                if !page.hasMore {
+                    pullFinished = true
+                    break
+                }
             }
 
-            pulledRows += pullBatch.rowCount
-            let applyRes = try store.applyBatch(pullBatch, advancePullCursor: true)
-            localMutated += applyRes.mutated
-            log("Round \(rounds): pulled=\(pullBatch.rowCount) rows, local_mutated=\(applyRes.mutated)")
+            guard pullFinished, let settledUpperSeq = roundUpperSeq else {
+                converged = false
+                stopReason = .pullPageLimit
+                log("Round \(rounds): reached maxPullPagesPerRound (\(maxPullPagesPerRound)); progress saved, resume on next sync")
+                break
+            }
 
-            var needRepull = false
-            var hostSeqFloor = pullBatch.maxSeq
-            let localSeqTarget = try store.currentSyncSeq()
+            var needRepull = observedHostSeqFloor > settledUpperSeq
+            var hostSeqFloor = observedHostSeqFloor
+            let localUpperSeq = try store.currentSyncSeq()
+            var pushFinished = false
 
-            while true {
+            for _ in 0..<maxPushPagesPerRound {
                 let pushCursor = try store.getCursor(peerInstanceId: peerId)
-                let pushBatch = try store.getChangesSince(
+                let pushPage = try store.getChangesPage(
                     sinceSeq: pushCursor.lastPushedSeq,
                     targetPeerId: peerId,
-                    maxBytes: pushBatchMaxBytes
+                    upperSeq: localUpperSeq,
+                    maxBytes: pushBatchMaxBytes,
+                    hardLimitBytes: hardPayloadLimitBytes,
+                    forPush: true
                 )
+                let pushBatch = pushPage.batch
                 if pushBatch.rowCount == 0 {
                     if pushBatch.maxSeq > pushCursor.lastPushedSeq {
                         try store.advancePushedSeq(peerInstanceId: peerId, seq: pushBatch.maxSeq)
                     }
+                    pushFinished = true
                     break
                 }
 
+                pushPages += 1
                 pushedRows += pushBatch.rowCount
-                log("Round \(rounds): pushing \(pushBatch.rowCount) rows (seq \(pushCursor.lastPushedSeq)->\(pushBatch.maxSeq))")
+                log("Round \(rounds): pushing page #\(pushPages) rows=\(pushBatch.rowCount) (seq \(pushCursor.lastPushedSeq)->\(pushBatch.maxSeq)/\(localUpperSeq))")
                 let ack = try await transport.pushChanges(pushBatch)
-                guard utf8Equal(ack.hostInstanceId, peerId) else {
-                    throw SyncCoreError.conflict(
-                        code: "PEER_EPOCH_CHANGED",
-                        detail: "Host instance_id changed during push"
-                    )
-                }
-                guard ack.ackedClientSeq <= pushBatch.maxSeq else {
-                    throw SyncCoreError.validation(
-                        code: "INVALID_PUSH_ACK",
-                        detail: "Host acknowledged future seq \(ack.ackedClientSeq) > \(pushBatch.maxSeq)"
-                    )
-                }
-                guard ack.hostCurrentSeq >= hostSeqFloor else {
-                    throw SyncCoreError.conflict(
-                        code: "PEER_SEQ_REGRESSED",
-                        detail: "Host seq regressed during push"
-                    )
-                }
-                let (expectedHostSeq, seqOverflow) = hostSeqFloor.addingReportingOverflow(ack.mutated)
-                guard !seqOverflow else {
-                    throw SyncCoreError.validation(
-                        code: "INVALID_PUSH_ACK",
-                        detail: "Host seq arithmetic overflow in PushAck"
-                    )
-                }
+                let ackNeedsRepull = try validatePushAck(
+                    ack,
+                    peerId: peerId,
+                    prevPushedSeq: pushCursor.lastPushedSeq,
+                    sentMaxSeq: pushBatch.maxSeq,
+                    hostSeqFloor: hostSeqFloor
+                )
 
                 // All ACK checks passed: now safely advance pushed cursor (NEVER advance last_pulled_seq from PushAck).
                 remoteMutated += Int(ack.mutated)
                 try store.advancePushedSeq(peerInstanceId: peerId, seq: ack.ackedClientSeq)
                 hostSeqFloor = ack.hostCurrentSeq
+                observedHostSeqFloor = ack.hostCurrentSeq
 
-                if ack.requiresRepull || ack.hostCurrentSeq > expectedHostSeq {
+                if ackNeedsRepull {
                     needRepull = true
                 }
-                if ack.ackedClientSeq <= pushCursor.lastPushedSeq {
-                    throw SyncCoreError.validation(
-                        code: "INVALID_PUSH_ACK",
-                        detail: "Host failed to advance acked_client_seq past \(pushCursor.lastPushedSeq)"
-                    )
-                }
-                if pushBatch.maxSeq >= localSeqTarget {
+                if !pushPage.hasMore {
+                    pushFinished = true
                     break
                 }
             }
 
-            if needRepull {
-                log("Round \(rounds): host reported concurrent merges/writes, pulling again")
+            if !pushFinished {
                 converged = false
+                stopReason = .pushPageLimit
+                log("Round \(rounds): reached maxPushPagesPerRound (\(maxPushPagesPerRound)); progress saved, resume on next sync")
+                break
+            }
+
+            if try store.currentSyncSeq() > localUpperSeq {
+                needRepull = true
+            }
+
+            if needRepull {
+                log("Round \(rounds): host or local reported concurrent writes/merges, pulling again")
+                converged = false
+                stopReason = .roundLimit
                 continue
             }
             converged = true
+            stopReason = .converged
             break
         }
 
-        let blobSummary = syncBlobs ? try await syncBlobsLocked(transport: transport, onLog: log) : BlobSyncSummary()
+        let runBlobs = syncBlobs && stopReason != .pullPageLimit && stopReason != .pushPageLimit
+        let blobSummary = runBlobs ? try await syncBlobsLocked(transport: transport, onLog: log) : BlobSyncSummary()
 
         return SyncSummary(
             peerInstanceId: peerId,
@@ -230,6 +421,9 @@ public actor SyncEngine {
             bytesDownloaded: blobSummary.bytesDownloaded,
             bytesUploaded: blobSummary.bytesUploaded,
             blobsSkippedMissing: blobSummary.blobsSkippedMissing,
+            pullPages: pullPages,
+            pushPages: pushPages,
+            stopReason: stopReason,
             converged: converged
         )
     }

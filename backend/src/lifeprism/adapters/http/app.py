@@ -185,13 +185,16 @@ def create_http_app(
     @app.get("/api/v1/health", response_model=HealthResponse, tags=["system"])
     def health(request: Request) -> HealthResponse:
         app_container: AppContainer = request.app.state.container
+        mirror_health = app_container.mirror_health_snapshot
         return HealthResponse(
             status="ok",
             instance_id=str(app_container.instance_id),
             current_sync_seq=app_container.sync_engine.hello().current_sync_seq,
             registered_tables=sorted(app_container.sync_store.registered_tables),
             mirror_enabled=app_container.diary_mirror is not None,
-            mirror_errors={str(d): msg for d, msg in app_container.last_mirror_hook_errors.items()},
+            mirror_pending_count=mirror_health.pending_count,
+            mirror_review_count=mirror_health.review_count,
+            mirror_errors={str(d): msg for d, msg in mirror_health.errors.items()},
         )
 
     app.include_router(diary_router)

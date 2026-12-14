@@ -7,6 +7,7 @@ import sqlite3
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Protocol, runtime_checkable
 
 import pytest
 from hypothesis import given
@@ -20,8 +21,10 @@ from lifeprism.infra.config import (
 )
 from lifeprism.infra.db import (
     Database,
+    DatabaseConnectionInvalidatedError,
     MigrationChecksumError,
     MigrationFormatError,
+    TransactionAbortedError,
     default_migrations_dir,
 )
 from lifeprism.shared import UnitOfWork
@@ -556,3 +559,327 @@ def test_read_provides_wal_snapshot_isolation_across_two_database_handles(tmp_pa
                     """,
                     (bad_peer, pulled, pushed),
                 )
+
+
+@pytest.mark.parametrize("use_file", [False, True])
+def test_deferred_fk_commit_failure_rolls_back_and_keeps_connection_usable(
+    tmp_path: Path,
+    use_file: bool,
+) -> None:
+    db_target: Path | str = tmp_path / "deferred_fk.db" if use_file else ":memory:"
+    with Database(db_target, device_prefix="fk") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY NOT NULL)")
+            conn.execute(
+                """
+                CREATE TABLE child (
+                    id INTEGER PRIMARY KEY NOT NULL,
+                    parent_id INTEGER NOT NULL
+                        REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+                )
+                """
+            )
+
+        def _insert_orphan_with_seq() -> None:
+            with db.transaction() as tx_conn:
+                assert db.next_sync_seq() == 1
+                tx_conn.execute("INSERT INTO child(id, parent_id) VALUES (1, 999)")
+
+        with pytest.raises(sqlite3.IntegrityError):
+            _insert_orphan_with_seq()
+
+        # Must not leave uncommitted transaction open or leak dirty sync_seq
+        assert db.current_sync_seq() == 0
+        with db.read() as conn:
+            assert int(conn.execute("SELECT COUNT(*) FROM child").fetchone()[0]) == 0
+
+        # Subsequent independent write transaction must succeed cleanly
+        with db.transaction() as conn:
+            assert db.next_sync_seq() == 1
+            conn.execute("INSERT INTO parent(id) VALUES (1)")
+            conn.execute("INSERT INTO child(id, parent_id) VALUES (1, 1)")
+
+        assert db.current_sync_seq() == 1
+        with db.read() as conn:
+            assert int(conn.execute("SELECT COUNT(*) FROM child").fetchone()[0]) == 1
+
+
+def test_nested_on_conflict_rollback_blocks_all_post_catch_autocommit_paths() -> None:
+    with Database(":memory:", device_prefix="nestrb") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE uniq_t (id TEXT PRIMARY KEY NOT NULL)")
+            conn.execute("CREATE TABLE audit_log (entry TEXT NOT NULL)")
+            conn.execute("INSERT INTO uniq_t VALUES ('dup')")
+
+        def _inner_conflict_rollback() -> None:
+            with db.transaction() as inner:
+                inner.execute("INSERT OR ROLLBACK INTO uniq_t VALUES ('dup')")
+
+        def _outer_catches_inner_and_attempts_all_escape_hatches() -> None:
+            with db.transaction() as outer:
+                outer.execute("INSERT INTO audit_log VALUES ('before')")
+                assert db.next_sync_seq() == 1
+                pre_cursor = outer.cursor()
+
+                with pytest.raises(sqlite3.IntegrityError):
+                    _inner_conflict_rollback()
+
+                # Every write escape hatch after catching inner rollback MUST fail without autocommit
+                with pytest.raises(TransactionAbortedError):
+                    outer.execute("INSERT INTO audit_log VALUES ('after_execute')")
+                with pytest.raises(TransactionAbortedError):
+                    outer.executemany("INSERT INTO audit_log VALUES (?)", [("after_executemany",)])
+                with pytest.raises(TransactionAbortedError):
+                    outer.executescript("INSERT INTO audit_log VALUES ('after_executescript');")
+                with pytest.raises(TransactionAbortedError):
+                    pre_cursor.execute("INSERT INTO audit_log VALUES ('after_pre_cursor')")
+                with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                    sqlite3.Connection.execute(
+                        outer, "INSERT INTO audit_log VALUES ('after_raw_base_execute')"
+                    )
+                with pytest.raises(TransactionAbortedError):
+                    outer.commit()
+                with pytest.raises(TransactionAbortedError):
+                    outer.rollback()
+                with pytest.raises(RuntimeError, match="set_authorizer"):
+                    outer.set_authorizer(None)
+                with pytest.raises(TransactionAbortedError), db.transaction():
+                    pass
+                with pytest.raises(TransactionAbortedError), db.read():
+                    pass
+                with pytest.raises(TransactionAbortedError):
+                    db.next_sync_seq()
+                # Exiting outer block normally must raise TransactionAbortedError rather than
+                # pretending commit succeeded.
+
+        with pytest.raises(TransactionAbortedError):
+            _outer_catches_inner_and_attempts_all_escape_hatches()
+
+        # Zero rows committed, sync_seq rolled back, and next independent transaction works
+        assert db.current_sync_seq() == 0
+        with db.read() as conn:
+            entries = [
+                str(r["entry"])
+                for r in conn.execute("SELECT entry FROM audit_log ORDER BY rowid").fetchall()
+            ]
+        assert entries == []
+
+        with db.transaction() as conn:
+            conn.execute("INSERT INTO audit_log VALUES ('fresh_tx_ok')")
+        with db.read() as conn:
+            entries = [
+                str(r["entry"]) for r in conn.execute("SELECT entry FROM audit_log").fetchall()
+            ]
+        assert entries == ["fresh_tx_ok"]
+
+
+def test_direct_on_conflict_rollback_caught_in_outer_blocks_autocommit() -> None:
+    with Database(":memory:", device_prefix="outrb") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE uniq_t (id TEXT PRIMARY KEY NOT NULL)")
+            conn.execute("CREATE TABLE audit_log (entry TEXT NOT NULL)")
+            conn.execute("INSERT INTO uniq_t VALUES ('dup')")
+
+        def _outer_catches_direct_rollback() -> None:
+            with db.transaction() as outer:
+                outer.execute("INSERT INTO audit_log VALUES ('before')")
+                pre_cursor = outer.cursor()
+                with pytest.raises(sqlite3.IntegrityError):
+                    outer.execute("INSERT OR ROLLBACK INTO uniq_t VALUES ('dup')")
+
+                with pytest.raises(TransactionAbortedError):
+                    outer.execute("INSERT INTO audit_log VALUES ('after_direct')")
+                with pytest.raises(TransactionAbortedError):
+                    pre_cursor.execute("INSERT INTO audit_log VALUES ('after_direct_cursor')")
+                with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                    sqlite3.Connection.execute(
+                        outer, "INSERT INTO audit_log VALUES ('after_direct_raw')"
+                    )
+
+        with pytest.raises(TransactionAbortedError):
+            _outer_catches_direct_rollback()
+
+        with db.read() as conn:
+            entries = [
+                str(r["entry"]) for r in conn.execute("SELECT entry FROM audit_log").fetchall()
+            ]
+        assert entries == []
+
+
+def test_manual_rollback_inside_transaction_aborts_unit_of_work() -> None:
+    with Database(":memory:", device_prefix="manrb") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE audit_log (entry TEXT NOT NULL)")
+
+        def _manual_rollback_then_write() -> None:
+            with db.transaction() as outer:
+                outer.execute("INSERT INTO audit_log VALUES ('before')")
+                with pytest.raises(TransactionAbortedError):
+                    outer.execute("ROLLBACK")
+                with pytest.raises(TransactionAbortedError):
+                    outer.execute("INSERT INTO audit_log VALUES ('after')")
+
+        with pytest.raises(TransactionAbortedError):
+            _manual_rollback_then_write()
+
+        with db.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
+
+
+@runtime_checkable
+class _SupportsInternalExecute(Protocol):
+    def internal_execute(self, sql: str, parameters: object = ()) -> sqlite3.Cursor: ...
+
+
+def test_nested_savepoint_cleanup_failure_poisons_outer_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with Database(":memory:", device_prefix="spfail") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE audit_log (entry TEXT NOT NULL)")
+            managed_conn = conn
+
+        assert isinstance(managed_conn, _SupportsInternalExecute)
+        real_internal_execute = managed_conn.internal_execute
+
+        def _fail_savepoint_rollback(sql: str, parameters: object = ()) -> sqlite3.Cursor:
+            if sql.startswith("ROLLBACK TO SAVEPOINT"):
+                raise sqlite3.OperationalError("simulated savepoint rollback failure")
+            return real_internal_execute(sql, parameters)
+
+        monkeypatch.setattr(managed_conn, "internal_execute", _fail_savepoint_rollback)
+
+        def _failing_inner() -> None:
+            with db.transaction() as inner:
+                inner.execute("INSERT INTO audit_log VALUES ('inner')")
+                raise ValueError("trigger_sp_rollback")
+
+        def _outer_catches_sp_failure() -> None:
+            with db.transaction() as outer:
+                outer.execute("INSERT INTO audit_log VALUES ('outer_before')")
+                with pytest.raises(sqlite3.OperationalError, match="savepoint rollback failure"):
+                    _failing_inner()
+                with pytest.raises(TransactionAbortedError):
+                    outer.execute("INSERT INTO audit_log VALUES ('outer_after')")
+
+        with pytest.raises(TransactionAbortedError):
+            _outer_catches_sp_failure()
+
+        # Outer transaction must have been rolled back cleanly; next tx works
+        monkeypatch.setattr(managed_conn, "internal_execute", real_internal_execute)
+        with db.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
+        with db.transaction() as conn:
+            conn.execute("INSERT INTO audit_log VALUES ('recovered')")
+        with db.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 1
+
+
+def test_rollback_cleanup_failure_invalidates_and_closes_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with Database(":memory:", device_prefix="inv") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY NOT NULL)")
+            conn.execute(
+                """
+                CREATE TABLE child (
+                    id INTEGER PRIMARY KEY NOT NULL,
+                    parent_id INTEGER NOT NULL
+                        REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED
+                )
+                """
+            )
+            managed_conn = conn
+
+        assert isinstance(managed_conn, _SupportsInternalExecute)
+        real_internal_execute = managed_conn.internal_execute
+
+        def _fail_rollback(sql: str, parameters: object = ()) -> sqlite3.Cursor:
+            if sql == "ROLLBACK":
+                raise sqlite3.OperationalError("simulated disk I/O rollback failure")
+            return real_internal_execute(sql, parameters)
+
+        monkeypatch.setattr(managed_conn, "internal_execute", _fail_rollback)
+
+        with (
+            pytest.raises(DatabaseConnectionInvalidatedError, match=r"invalidated|rollback"),
+            db.transaction() as conn,
+        ):
+            conn.execute("INSERT INTO child(id, parent_id) VALUES (1, 999)")
+
+        # Connection must stay permanently disabled for all subsequent operations
+        with pytest.raises(DatabaseConnectionInvalidatedError):
+            db.current_sync_seq()
+        with pytest.raises(DatabaseConnectionInvalidatedError), db.read():
+            pass
+        with pytest.raises(DatabaseConnectionInvalidatedError), db.transaction():
+            pass
+        # Closing an already invalidated Database must be an idempotent no-op
+        db.close()
+
+
+def test_read_cleanup_failure_invalidates_and_nested_read_detects_aborted_outer_tx(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Nested db.read() must detect outer tx loss and keep abort guard armed on exit
+    with Database(":memory:", device_prefix="readtx") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE audit_log (entry TEXT NOT NULL)")
+
+        def _abort_outer_inside_nested_read() -> None:
+            with db.transaction() as outer:
+                outer.execute("INSERT INTO audit_log VALUES ('before')")
+                with pytest.raises(TransactionAbortedError), db.read() as ro_conn:
+                    sqlite3.Connection.execute(ro_conn, "ROLLBACK")
+                with pytest.raises(TransactionAbortedError):
+                    outer.execute("INSERT INTO audit_log VALUES ('after_nested_read')")
+                with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                    sqlite3.Connection.execute(
+                        outer, "INSERT INTO audit_log VALUES ('after_nested_read_raw')"
+                    )
+
+        with pytest.raises(TransactionAbortedError):
+            _abort_outer_inside_nested_read()
+
+        with db.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0
+
+    # 2. Standalone db.read() ROLLBACK failure must invalidate and close the connection
+    with Database(":memory:", device_prefix="readinv") as db:
+        with db.read() as ro_conn:
+            managed_conn = ro_conn
+
+        assert isinstance(managed_conn, _SupportsInternalExecute)
+        real_internal_execute = managed_conn.internal_execute
+
+        def _fail_read_rollback(sql: str, parameters: object = ()) -> sqlite3.Cursor:
+            if sql == "ROLLBACK":
+                raise sqlite3.OperationalError("simulated read rollback failure")
+            return real_internal_execute(sql, parameters)
+
+        monkeypatch.setattr(managed_conn, "internal_execute", _fail_read_rollback)
+
+        with pytest.raises(DatabaseConnectionInvalidatedError), db.read() as conn:
+            conn.execute("SELECT 1").fetchone()
+
+        with pytest.raises(DatabaseConnectionInvalidatedError), db.read():
+            pass
+        with pytest.raises(DatabaseConnectionInvalidatedError), db.transaction():
+            pass
+
+
+def test_leaked_connection_cannot_execute_outside_managed_scope() -> None:
+    with Database(":memory:", device_prefix="leak") as db:
+        with db.transaction() as conn:
+            conn.execute("CREATE TABLE audit_log (entry TEXT NOT NULL)")
+            leaked_conn = conn
+            leaked_cursor = conn.cursor()
+
+        with pytest.raises(RuntimeError, match=r"outside db\.read\(\) or db\.transaction\(\)"):
+            leaked_conn.execute("INSERT INTO audit_log VALUES ('leaked')")
+        with pytest.raises(RuntimeError, match=r"outside db\.read\(\) or db\.transaction\(\)"):
+            leaked_cursor.execute("INSERT INTO audit_log VALUES ('leaked_cur')")
+
+        with db.read() as conn:
+            assert conn.execute("SELECT COUNT(*) FROM audit_log").fetchone()[0] == 0

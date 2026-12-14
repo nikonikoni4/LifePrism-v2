@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from types import TracebackType
 from typing import Self, cast
@@ -17,18 +18,22 @@ from lifeprism.adapters.sync.wire import (
     PairClaimRequest,
     PairClaimResponse,
     PushAckWire,
-    SyncChangesBatchWire,
+    SyncChangesPageWire,
     SyncHelloWire,
-    batch_to_wire,
+    encode_push_batch_wire_bytes,
     wire_to_ack,
-    wire_to_batch,
     wire_to_hello,
+    wire_to_page,
 )
 from lifeprism.contexts.sync.domain import (
     MAX_BLOB_CHUNK_BYTES,
+    MAX_CHANGES_PAYLOAD_BYTES,
+    SYNC_PROTOCOL_HEADER,
+    SYNC_PROTOCOL_VERSION,
     BlobChunk,
     PushAck,
     SyncChangesBatch,
+    SyncChangesPage,
     SyncHello,
 )
 from lifeprism.shared import (
@@ -36,48 +41,97 @@ from lifeprism.shared import (
     DataIntegrityError,
     InstanceId,
     NotFoundError,
+    PayloadTooLargeError,
     Sha256Hex,
     ValidationError,
     validate_sha256,
 )
 
+_HELLO_MAX_BYTES = 64 * 1024
+_ACK_MAX_BYTES = 64 * 1024
+_MISSING_RESP_MAX_BYTES = 2 * 1024 * 1024
+_ERROR_RESP_MAX_BYTES = 64 * 1024
 
-def _extract_error_fields(resp: httpx.Response) -> tuple[str | None, str]:
+
+def _extract_error_envelope(status_code: int, raw: bytes) -> dict[str, object]:
+    text = raw.decode("utf-8", errors="replace")
     try:
-        body: object = resp.json()
+        parsed: object = json.loads(text)
     except ValueError:
-        return None, resp.text or f"HTTP {resp.status_code}"
-    if isinstance(body, dict):
-        mapping = cast(dict[object, object], body)
-        code_raw = mapping.get("code")
-        detail_raw = mapping.get("detail")
-        code = str(code_raw) if isinstance(code_raw, str) else None
-        detail = str(detail_raw) if detail_raw is not None else resp.text
-        return code, detail
-    return None, str(body)
+        return {"code": None, "detail": text or f"HTTP {status_code}"}
+    if isinstance(parsed, dict):
+        mapping = cast(dict[object, object], parsed)
+        out: dict[str, object] = {}
+        for k, v in mapping.items():
+            if isinstance(k, str):
+                out[k] = v
+        if "detail" not in out or out["detail"] is None:
+            out["detail"] = text or f"HTTP {status_code}"
+        return out
+    return {"code": None, "detail": str(parsed)}
+
+
+def _raise_for_sync_status(status_code: int, raw: bytes) -> None:
+    if 200 <= status_code < 300:
+        return
+    env = _extract_error_envelope(status_code, raw)
+    code_raw = env.get("code")
+    code = str(code_raw) if isinstance(code_raw, str) else None
+    detail = str(env.get("detail", f"HTTP {status_code}"))
+    if status_code == 401:
+        raise ValidationError(detail, code=code or "SYNC_UNAUTHORIZED")
+    if status_code == 403:
+        raise ValidationError(detail, code=code or "SYNC_FORBIDDEN")
+    if status_code == 413:
+        table_raw = env.get("table")
+        pk_raw = env.get("pk")
+        seq_raw = env.get("sync_seq")
+        lim_raw = env.get("limit_bytes")
+        raise PayloadTooLargeError(
+            detail,
+            code=code or "PAYLOAD_TOO_LARGE",
+            table=str(table_raw) if isinstance(table_raw, str) else None,
+            pk=str(pk_raw) if isinstance(pk_raw, str) else None,
+            sync_seq=seq_raw
+            if isinstance(seq_raw, int) and not isinstance(seq_raw, bool)
+            else None,
+            limit_bytes=(
+                lim_raw if isinstance(lim_raw, int) and not isinstance(lim_raw, bool) else None
+            ),
+        )
+    if status_code in {400, 422, 429}:
+        raise ValidationError(detail, code=code or "SYNC_BAD_REQUEST")
+    if status_code == 404:
+        raise NotFoundError(detail, code=code or "NOT_FOUND")
+    if status_code == 409:
+        raise ConflictError(detail, code=code or "SYNC_CONFLICT")
+    if (
+        status_code >= 500
+        and code is not None
+        and (code.startswith("BLOB_") or code == "DATA_INTEGRITY_ERROR")
+    ):
+        raise DataIntegrityError(detail, code=code)
+    raise RuntimeError(f"Sync host returned HTTP {status_code} ({code or 'ERROR'}): {detail}")
 
 
 def _raise_for_sync_response(resp: httpx.Response) -> None:
     if 200 <= resp.status_code < 300:
         return
-    code, detail = _extract_error_fields(resp)
-    if resp.status_code == 401:
-        raise ValidationError(detail, code=code or "SYNC_UNAUTHORIZED")
-    if resp.status_code == 403:
-        raise ValidationError(detail, code=code or "SYNC_FORBIDDEN")
-    if resp.status_code in {400, 413, 422, 429}:
-        raise ValidationError(detail, code=code or "SYNC_BAD_REQUEST")
-    if resp.status_code == 404:
-        raise NotFoundError(detail, code=code or "NOT_FOUND")
-    if resp.status_code == 409:
-        raise ConflictError(detail, code=code or "SYNC_CONFLICT")
-    if (
-        resp.status_code >= 500
-        and code is not None
-        and (code.startswith("BLOB_") or code == "DATA_INTEGRITY_ERROR")
-    ):
-        raise DataIntegrityError(detail, code=code)
-    raise RuntimeError(f"Sync host returned HTTP {resp.status_code} ({code or 'ERROR'}): {detail}")
+    _raise_for_sync_status(resp.status_code, resp.content)
+
+
+def _read_bounded_bytes(resp: httpx.Response, *, max_bytes: int) -> bytes:
+    limit = max_bytes if 200 <= resp.status_code < 300 else _ERROR_RESP_MAX_BYTES
+    buf = bytearray()
+    for piece in resp.iter_bytes():
+        buf.extend(piece)
+        if len(buf) > limit:
+            raise PayloadTooLargeError(
+                f"Sync response exceeds ceiling of {limit} bytes",
+                code="PAYLOAD_TOO_LARGE",
+                limit_bytes=limit,
+            )
+    return bytes(buf)
 
 
 def claim_pairing_code(
@@ -170,10 +224,11 @@ class HttpSyncTransport:
         self.close()
 
     def hello(self) -> SyncHello:
-        resp = self._client.get("/sync/v1/hello", headers=self._headers)
-        _raise_for_sync_response(resp)
+        with self._client.stream("GET", "/sync/v1/hello", headers=self._headers) as resp:
+            raw = _read_bounded_bytes(resp, max_bytes=_HELLO_MAX_BYTES)
+            _raise_for_sync_status(resp.status_code, raw)
         try:
-            wire = SyncHelloWire.model_validate(resp.json())
+            wire = SyncHelloWire.model_validate_json(raw)
         except (ValueError, PydanticValidationError) as exc:
             raise ValidationError(
                 f"Invalid SyncHello wire payload: {exc}", code="INVALID_WIRE"
@@ -184,33 +239,60 @@ class HttpSyncTransport:
         self,
         client_instance_id: InstanceId,
         since_seq: int,
-    ) -> SyncChangesBatch:
-        resp = self._client.get(
-            "/sync/v1/changes",
-            params={
-                "client_instance_id": str(client_instance_id),
-                "since_seq": since_seq,
-            },
-            headers=self._headers,
-        )
-        _raise_for_sync_response(resp)
+        *,
+        upper_seq: int | None = None,
+        max_bytes: int | None = None,
+    ) -> SyncChangesPage:
+        params: dict[str, str | int] = {
+            "client_instance_id": str(client_instance_id),
+            "since_seq": since_seq,
+        }
+        if upper_seq is not None:
+            params["upper_seq"] = upper_seq
+        if max_bytes is not None:
+            params["max_bytes"] = max_bytes
+        headers = {
+            **self._headers,
+            SYNC_PROTOCOL_HEADER: str(SYNC_PROTOCOL_VERSION),
+        }
+        with self._client.stream("GET", "/sync/v1/changes", params=params, headers=headers) as resp:
+            raw = _read_bounded_bytes(resp, max_bytes=MAX_CHANGES_PAYLOAD_BYTES)
+            _raise_for_sync_status(resp.status_code, raw)
         try:
-            wire = SyncChangesBatchWire.model_validate(resp.json())
+            wire = SyncChangesPageWire.model_validate_json(raw)
         except (ValueError, PydanticValidationError) as exc:
             raise ValidationError(
-                f"Invalid pull batch wire payload: {exc}", code="INVALID_WIRE"
+                f"Invalid pull page wire payload: {exc}", code="INVALID_WIRE"
             ) from exc
-        return wire_to_batch(wire)
+        return wire_to_page(wire)
 
     def push_changes(self, batch: SyncChangesBatch) -> PushAck:
-        resp = self._client.post(
-            "/sync/v1/changes",
-            json=batch_to_wire(batch).model_dump(),
-            headers=self._headers,
+        wire_bytes = (
+            batch.encoded_wire_bytes
+            if batch.encoded_wire_bytes is not None
+            else encode_push_batch_wire_bytes(batch)
         )
-        _raise_for_sync_response(resp)
+        if len(wire_bytes) > MAX_CHANGES_PAYLOAD_BYTES:
+            raise PayloadTooLargeError(
+                f"Push batch encodes to {len(wire_bytes)} bytes, exceeding "
+                f"{MAX_CHANGES_PAYLOAD_BYTES}-byte ceiling",
+                limit_bytes=MAX_CHANGES_PAYLOAD_BYTES,
+            )
+        headers = {
+            **self._headers,
+            SYNC_PROTOCOL_HEADER: str(SYNC_PROTOCOL_VERSION),
+            "Content-Type": "application/json",
+        }
+        with self._client.stream(
+            "POST",
+            "/sync/v1/changes",
+            content=wire_bytes,
+            headers=headers,
+        ) as resp:
+            raw = _read_bounded_bytes(resp, max_bytes=_ACK_MAX_BYTES)
+            _raise_for_sync_status(resp.status_code, raw)
         try:
-            wire = PushAckWire.model_validate(resp.json())
+            wire = PushAckWire.model_validate_json(raw)
         except (ValueError, PydanticValidationError) as exc:
             raise ValidationError(
                 f"Invalid push ack wire payload: {exc}", code="INVALID_WIRE"
@@ -219,14 +301,16 @@ class HttpSyncTransport:
 
     def missing_blobs(self, sha256_list: Sequence[Sha256Hex]) -> list[Sha256Hex]:
         payload = MissingBlobsRequest(sha256_list=[str(s) for s in sha256_list]).model_dump()
-        resp = self._client.post(
+        with self._client.stream(
+            "POST",
             "/sync/v1/blobs/missing",
             json=payload,
             headers=self._headers,
-        )
-        _raise_for_sync_response(resp)
+        ) as resp:
+            raw = _read_bounded_bytes(resp, max_bytes=_MISSING_RESP_MAX_BYTES)
+            _raise_for_sync_status(resp.status_code, raw)
         try:
-            wire = MissingBlobsResponse.model_validate(resp.json())
+            wire = MissingBlobsResponse.model_validate_json(raw)
             return [validate_sha256(s) for s in wire.missing]
         except (ValueError, PydanticValidationError) as exc:
             raise ValidationError(
@@ -250,14 +334,14 @@ class HttpSyncTransport:
             headers=self._headers,
         ) as resp:
             if resp.status_code == 404:
-                resp.read()
-                code, _detail = _extract_error_fields(resp)
-                if code == "BLOB_NOT_FOUND":
+                err_raw = _read_bounded_bytes(resp, max_bytes=_ERROR_RESP_MAX_BYTES)
+                env = _extract_error_envelope(404, err_raw)
+                if env.get("code") == "BLOB_NOT_FOUND":
                     return None
-                _raise_for_sync_response(resp)
+                _raise_for_sync_status(404, err_raw)
             if not (200 <= resp.status_code < 300):
-                resp.read()
-                _raise_for_sync_response(resp)
+                err_raw = _read_bounded_bytes(resp, max_bytes=_ERROR_RESP_MAX_BYTES)
+                _raise_for_sync_status(resp.status_code, err_raw)
 
             raw_cl = resp.headers.get("content-length")
             if raw_cl is not None:

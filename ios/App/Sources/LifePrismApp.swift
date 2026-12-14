@@ -60,7 +60,13 @@ enum ImageThumbnailLoader {
 
 enum SaveDiaryOutcome: Sendable {
     case saved(DiaryEntry)
-    case staleConflict(latest: DiaryEntry?)
+    case staleConflict(StaleVersionContext)
+    case failed(String)
+}
+
+enum DeleteDiaryOutcome: Sendable {
+    case deleted(DiaryDeleteResult)
+    case staleConflict(StaleVersionContext)
     case failed(String)
 }
 
@@ -283,27 +289,34 @@ final class AppViewModel: ObservableObject {
         }
     }
 
+    func getDiarySnapshotAsync(date: String) async throws -> DiaryVersionSnapshot {
+        guard let store = store else {
+            throw SyncCoreError.storage(detail: "本地存储未初始化")
+        }
+        return try await runOnStorage {
+            try store.getDiarySnapshot(date: date)
+        }
+    }
+
     func saveDiaryAsync(
         date: String,
         contentMd: String,
-        expectedSyncSeq: Int64? = nil
+        expected: ExpectedVersion
     ) async -> SaveDiaryOutcome {
         guard let store = store else { return .failed("本地存储未初始化") }
         do {
             let entry: DiaryEntry = try await runOnStorage {
-                try store.saveDiary(date: date, contentMd: contentMd, expectedSyncSeq: expectedSyncSeq)
+                try store.saveDiary(date: date, contentMd: contentMd, expected: expected)
             }
             logs.append("Saved diary \(entry.date) (words=\(entry.wordCount), seq=\(entry.syncSeq))")
             lastErrorBanner = nil
             await reloadLocalDataAsync()
             return .saved(entry)
-        } catch let err as SyncCoreError where err.code == "DIARY_STALE_BASE" {
-            let latest: DiaryEntry? = try? await runOnStorage {
-                try store.getDiary(date: date)
-            }
-            logs.append("Blocked stale-base save on \(date): \(err.detail)")
+        } catch let SyncCoreError.staleVersion(ctx) {
+            // ADR A: Use the atomic in-transaction conflict snapshot directly (zero TOCTOU re-query).
+            logs.append("Blocked \(ctx.code.rawValue) save on \(date): \(ctx.detail)")
             await reloadLocalDataAsync()
-            return .staleConflict(latest: latest)
+            return .staleConflict(ctx)
         } catch {
             lastErrorBanner = error.localizedDescription
             logs.append("Save diary error: \(error.localizedDescription)")
@@ -311,20 +324,31 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func deleteDiaryAsync(date: String) async {
-        guard let store = store else { return }
+    func deleteDiaryAsync(
+        date: String,
+        expected: ExpectedVersion
+    ) async -> DeleteDiaryOutcome {
+        guard let store = store else { return .failed("本地存储未初始化") }
         do {
-            let deleted: Bool = try await runOnStorage {
-                try store.deleteDiary(date: date)
+            let result: DiaryDeleteResult = try await runOnStorage {
+                try store.deleteDiary(date: date, expected: expected)
             }
-            if deleted {
-                logs.append("Soft-deleted diary \(date)")
+            if result.deleted {
+                logs.append("Soft-deleted diary \(date) (seq=\(result.syncSeq))")
+            } else {
+                logs.append("Idempotent delete no-op on diary \(date) (state=\(result.resourceState.rawValue), seq=\(result.syncSeq))")
             }
             lastErrorBanner = nil
             await reloadLocalDataAsync()
+            return .deleted(result)
+        } catch let SyncCoreError.staleVersion(ctx) {
+            logs.append("Blocked \(ctx.code.rawValue) delete on \(date): \(ctx.detail)")
+            await reloadLocalDataAsync()
+            return .staleConflict(ctx)
         } catch {
             lastErrorBanner = error.localizedDescription
             logs.append("Delete diary error: \(error.localizedDescription)")
+            return .failed(error.localizedDescription)
         }
     }
 
@@ -582,9 +606,10 @@ final class AppViewModel: ObservableObject {
                 }
 
                 self.logs.append(
-                    "Sync COMPLETE: rounds=\(summary.rounds), pulled=\(summary.pulledRows), pushed=\(summary.pushedRows), "
+                    "Sync COMPLETE: rounds=\(summary.rounds), pull_pages=\(summary.pullPages), push_pages=\(summary.pushPages), "
+                    + "pulled=\(summary.pulledRows), pushed=\(summary.pushedRows), "
                     + "blobs_down=\(summary.blobsDownloaded), blobs_up=\(summary.blobsUploaded), "
-                    + "blobs_missing=\(summary.blobsSkippedMissing), converged=\(summary.converged)"
+                    + "blobs_missing=\(summary.blobsSkippedMissing), stop=\(summary.stopReason.rawValue), converged=\(summary.converged)"
                 )
             } catch is CancellationError {
                 await self.reloadLocalDataAsync()

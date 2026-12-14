@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from lifeprism.adapters.http.schemas import DiaryResponse
+from lifeprism.contexts.diary.domain import DiaryEntry
 from lifeprism.shared import (
     ConflictError,
     DataIntegrityError,
     DomainError,
+    InstanceId,
     InvalidTransitionError,
     NotFoundError,
+    ResourceNotFoundError,
+    StaleVersionError,
     ValidationError,
 )
 
@@ -32,11 +38,61 @@ def domain_error_status(exc: DomainError) -> int:
     return 400
 
 
+def _serialize_latest_entity(entity: object, *, instance_id: InstanceId) -> dict[str, object]:
+    if isinstance(entity, DiaryEntry):
+        return DiaryResponse.from_entity(entity, instance_id=instance_id).model_dump()
+    raise TypeError(f"Unsupported OCC latest entity type for HTTP serialization: {type(entity)!r}")
+
+
 def register_domain_error_handlers(app: FastAPI) -> None:
     """Install uniform `{code, detail}` JSON error responses across all HTTP error classes."""
 
     @app.exception_handler(DomainError)
     async def _handle_domain_error(_request: Request, exc: DomainError) -> JSONResponse:
+        if isinstance(exc, StaleVersionError):
+            actual = exc.actual
+            expected = exc.expected
+            latest_payload = (
+                _serialize_latest_entity(actual.latest, instance_id=actual.instance_id)
+                if actual.latest is not None
+                else None
+            )
+            return JSONResponse(
+                status_code=409,
+                content={
+                    "code": exc.code,
+                    "detail": str(exc),
+                    "conflict": {
+                        "resource_type": actual.resource_type,
+                        "resource_id": actual.resource_id,
+                        "instance_id": str(actual.instance_id),
+                        "expected_state": expected.state,
+                        "expected_sync_seq": expected.sync_seq,
+                        "expected_instance_id": str(expected.instance_id),
+                        "current_state": actual.state,
+                        "current_sync_seq": actual.sync_seq,
+                        "deleted_at": (
+                            str(actual.deleted_at) if actual.deleted_at is not None else None
+                        ),
+                        "latest": latest_payload,
+                    },
+                },
+            )
+        if isinstance(exc, ResourceNotFoundError):
+            snap = exc.snapshot
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "code": exc.code,
+                    "detail": str(exc),
+                    "resource_type": snap.resource_type,
+                    "resource_id": snap.resource_id,
+                    "instance_id": str(snap.instance_id),
+                    "resource_state": snap.state,
+                    "sync_seq": snap.sync_seq,
+                    "deleted_at": str(snap.deleted_at) if snap.deleted_at is not None else None,
+                },
+            )
         return JSONResponse(
             status_code=domain_error_status(exc),
             content={"code": exc.code, "detail": str(exc)},
@@ -51,7 +107,7 @@ def register_domain_error_handlers(app: FastAPI) -> None:
             status_code=422,
             content={
                 "code": "REQUEST_VALIDATION_ERROR",
-                "detail": exc.errors(),
+                "detail": jsonable_encoder(exc.errors()),
             },
         )
 

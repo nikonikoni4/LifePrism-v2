@@ -30,21 +30,59 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
     private let lock = NSLock()
     private var failDownloadAtCall: Int?
     private var failUploadAtCall: Int?
+    private var failPullAtCall: Int?
+    private var mutateUpperSeqAtPullCall: Int?
     private var forceFalseEof: Bool
+    private var protocolVersionOverride: Int64?
+    private var helloSeqOverride: Int64?
+    private var pullHardLimitBytes: Int
+    private var afterFirstPullHook: (@Sendable () throws -> Void)?
+    private var forceStalledHasMore: Bool
+    private var forceGappedIntermediatePage: Bool
+    private var forceIntermediateAtUpperSeq: Bool
+    private var partialAckDelta: Int64
+    private var underMutatedExtra: Int64
+    private var firstPushRequiresRepull: Bool
     private var downloadCalls = 0
     private var uploadCalls = 0
+    private var pullCalls = 0
     private var pushBatchCalls = 0
+    private var recordedPullSinceSeqs: [Int64] = []
 
     init(
         hostStore: SqliteSyncStore,
         failDownloadAtCall: Int? = nil,
         failUploadAtCall: Int? = nil,
-        forceFalseEof: Bool = false
+        failPullAtCall: Int? = nil,
+        mutateUpperSeqAtPullCall: Int? = nil,
+        forceFalseEof: Bool = false,
+        protocolVersionOverride: Int64? = nil,
+        helloSeqOverride: Int64? = nil,
+        pullHardLimitBytes: Int = SyncProtocolConstants.maxChangesPayloadBytes,
+        afterFirstPullHook: (@Sendable () throws -> Void)? = nil,
+        forceStalledHasMore: Bool = false,
+        forceGappedIntermediatePage: Bool = false,
+        forceIntermediateAtUpperSeq: Bool = false,
+        partialAckDelta: Int64 = 0,
+        underMutatedExtra: Int64 = 0,
+        firstPushRequiresRepull: Bool = false
     ) {
         self.hostStore = hostStore
         self.failDownloadAtCall = failDownloadAtCall
         self.failUploadAtCall = failUploadAtCall
+        self.failPullAtCall = failPullAtCall
+        self.mutateUpperSeqAtPullCall = mutateUpperSeqAtPullCall
         self.forceFalseEof = forceFalseEof
+        self.protocolVersionOverride = protocolVersionOverride
+        self.helloSeqOverride = helloSeqOverride
+        self.pullHardLimitBytes = pullHardLimitBytes
+        self.afterFirstPullHook = afterFirstPullHook
+        self.forceStalledHasMore = forceStalledHasMore
+        self.forceGappedIntermediatePage = forceGappedIntermediatePage
+        self.forceIntermediateAtUpperSeq = forceIntermediateAtUpperSeq
+        self.partialAckDelta = partialAckDelta
+        self.underMutatedExtra = underMutatedExtra
+        self.firstPushRequiresRepull = firstPushRequiresRepull
     }
 
     private func nextDownloadShouldFail() -> Bool {
@@ -61,10 +99,31 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
         return failUploadAtCall == uploadCalls
     }
 
-    private func recordPushBatch() {
+    private func recordPullCall(sinceSeq: Int64) -> Int {
         lock.lock()
+        defer { lock.unlock() }
+        pullCalls += 1
+        recordedPullSinceSeqs.append(sinceSeq)
+        return pullCalls
+    }
+
+    private func recordPushBatch() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
         pushBatchCalls += 1
-        lock.unlock()
+        return pushBatchCalls
+    }
+
+    func getPullCalls() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return pullCalls
+    }
+
+    func getRecordedPullSinceSeqs() -> [Int64] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recordedPullSinceSeqs
     }
 
     func getPushBatchCalls() -> Int {
@@ -76,26 +135,109 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
     func hello() async throws -> SyncHello {
         try SyncHello(
             instanceId: hostStore.instanceId,
-            protocolVersion: SyncProtocolConstants.protocolVersion,
-            currentSyncSeq: try hostStore.currentSyncSeq(),
+            protocolVersion: protocolVersionOverride ?? SyncProtocolConstants.protocolVersion,
+            currentSyncSeq: helloSeqOverride ?? (try hostStore.currentSyncSeq()),
             serverTimeUtc: formatUtcMicros(hostStore.db.clock.nowUtcMicros()),
             registeredTables: hostStore.registeredTables
         )
     }
 
-    func pullChanges(clientInstanceId: String, sinceSeq: Int64) async throws -> SyncChangesBatch {
-        try hostStore.getChangesSince(sinceSeq: sinceSeq, targetPeerId: clientInstanceId)
+    func pullChanges(
+        clientInstanceId: String,
+        sinceSeq: Int64,
+        upperSeq: Int64?,
+        maxBytes: Int?
+    ) async throws -> SyncChangesPage {
+        let callNum = recordPullCall(sinceSeq: sinceSeq)
+        if failPullAtCall == callNum {
+            throw SyncCoreError.network(statusCode: nil, code: "WIFI_DROP", detail: "Simulated mid-pull drop")
+        }
+        let effectiveMax = maxBytes ?? SyncProtocolConstants.defaultChangesPageBytes
+        var page = try hostStore.getChangesPage(
+            sinceSeq: sinceSeq,
+            targetPeerId: clientInstanceId,
+            upperSeq: upperSeq,
+            maxBytes: effectiveMax,
+            hardLimitBytes: pullHardLimitBytes
+        )
+        if callNum == 1, let hook = afterFirstPullHook {
+            try hook()
+        }
+        if mutateUpperSeqAtPullCall == callNum {
+            page = try SyncChangesPage(
+                batch: page.batch,
+                upperSeq: page.upperSeq + 1,
+                currentSeq: page.currentSeq + 1,
+                hasMore: page.hasMore
+            )
+        }
+        if forceGappedIntermediatePage, let firstRow = page.batch.tables["diary"]?.first {
+            let gappedMax = firstRow.syncSeq + 2
+            let gappedUpper = gappedMax + 1
+            let gappedBatch = try SyncChangesBatch(
+                fromInstanceId: hostStore.instanceId,
+                maxSeq: gappedMax,
+                tables: ["diary": [firstRow]]
+            )
+            return try SyncChangesPage(
+                batch: gappedBatch,
+                upperSeq: gappedUpper,
+                currentSeq: max(page.currentSeq, gappedUpper),
+                hasMore: true
+            )
+        }
+        if forceIntermediateAtUpperSeq, let firstRow = page.batch.tables["diary"]?.first {
+            let eqBatch = try SyncChangesBatch(
+                fromInstanceId: hostStore.instanceId,
+                maxSeq: firstRow.syncSeq,
+                tables: ["diary": [firstRow]]
+            )
+            return try SyncChangesPage(
+                batch: eqBatch,
+                upperSeq: firstRow.syncSeq,
+                currentSeq: max(page.currentSeq, firstRow.syncSeq),
+                hasMore: true
+            )
+        }
+        if forceStalledHasMore, let firstRow = page.batch.tables["diary"]?.first {
+            let stalledRow = try SyncRow(
+                table: firstRow.table,
+                pk: firstRow.pk,
+                payload: firstRow.payloadEntries,
+                createdAt: firstRow.createdAt,
+                updatedAt: firstRow.updatedAt,
+                updatedBy: firstRow.updatedBy,
+                deletedAt: firstRow.deletedAt,
+                receivedFromPeer: firstRow.receivedFromPeer,
+                syncSeq: sinceSeq
+            )
+            let stalledBatch = try SyncChangesBatch(
+                fromInstanceId: hostStore.instanceId,
+                maxSeq: sinceSeq,
+                tables: ["diary": [stalledRow]]
+            )
+            return try SyncChangesPage(
+                batch: stalledBatch,
+                upperSeq: page.upperSeq,
+                currentSeq: page.currentSeq,
+                hasMore: true
+            )
+        }
+        return page
     }
 
     func pushChanges(_ batch: SyncChangesBatch) async throws -> PushAck {
-        recordPushBatch()
+        let callNum = recordPushBatch()
         let res = try hostStore.applyBatch(batch, advancePullCursor: false)
+        let acked = max(0, batch.maxSeq - partialAckDelta)
+        let mutated = Int64(res.mutated) + underMutatedExtra
+        let repull = firstPushRequiresRepull ? (callNum == 1) : (res.generatedLocalMerges > 0)
         return PushAck(
             hostInstanceId: hostStore.instanceId,
-            ackedClientSeq: batch.maxSeq,
-            mutated: Int64(res.mutated),
+            ackedClientSeq: acked,
+            mutated: mutated,
             hostCurrentSeq: res.localSyncSeq,
-            requiresRepull: res.generatedLocalMerges > 0
+            requiresRepull: repull
         )
     }
 
@@ -175,9 +317,17 @@ final class SyncEngineTests: XCTestCase {
         }
 
         // Concurrent edits on the same date on both devices
-        try winStore.saveDiary(date: "2026-12-10", contentMd: "Windows offline entry")
+        try winStore.saveDiary(
+            date: "2026-12-10",
+            contentMd: "Windows offline entry",
+            expected: try ExpectedVersion.absent(instanceId: winStore.instanceId)
+        )
         clock.advance(seconds: 5)
-        try iosStore.saveDiary(date: "2026-12-10", contentMd: "iOS newer offline entry")
+        try iosStore.saveDiary(
+            date: "2026-12-10",
+            contentMd: "iOS newer offline entry",
+            expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+        )
 
         // Media attachments on both devices (multi-chunk)
         let winBlob = Data(repeating: 0xAB, count: 140)
@@ -420,15 +570,33 @@ final class SyncEngineTests: XCTestCase {
             try? FileManager.default.removeItem(at: iosDir)
         }
 
-        // 1. Idempotent saveDiary must NOT bump sync_seq or VV
-        let first = try iosStore.saveDiary(date: "2026-12-01", contentMd: "Hello\r\nWorld")
-        let again = try iosStore.saveDiary(date: "2026-12-01", contentMd: "Hello\nWorld")
+        // 1. Idempotent saveDiary (matched baseline) must NOT bump sync_seq or VV
+        let first = try iosStore.saveDiary(
+            date: "2026-12-01",
+            contentMd: "Hello\r\nWorld",
+            expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+        )
+        let again = try iosStore.saveDiary(
+            date: "2026-12-01",
+            contentMd: "Hello\nWorld",
+            expected: try ExpectedVersion.active(instanceId: iosStore.instanceId, syncSeq: first.syncSeq)
+        )
         XCTAssertEqual(first.syncSeq, again.syncSeq)
         XCTAssertEqual(first.vv, again.vv)
 
-        // 2. Stale expectedSyncSeq must throw DIARY_STALE_BASE without overwriting
-        XCTAssertThrowsError(try iosStore.saveDiary(date: "2026-12-01", contentMd: "Stale draft", expectedSyncSeq: 0)) { err in
-            XCTAssertEqual((err as? SyncCoreError)?.code, "DIARY_STALE_BASE")
+        // 2. Stale baseline (absent(0) against active(1)) must throw STALE_VERSION with atomic latest snapshot
+        do {
+            _ = try iosStore.saveDiary(
+                date: "2026-12-01",
+                contentMd: "Stale draft",
+                expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+            )
+            XCTFail("Expected STALE_VERSION")
+        } catch let SyncCoreError.staleVersion(ctx) {
+            XCTAssertEqual(ctx.code, .staleVersion)
+            XCTAssertEqual(ctx.actualState, .active)
+            XCTAssertEqual(ctx.actualSyncSeq, first.syncSeq)
+            XCTAssertEqual(ctx.latestDiary?.contentMd, "Hello\nWorld")
         }
         XCTAssertEqual(try iosStore.getDiary(date: "2026-12-01")?.contentMd, "Hello\nWorld")
 
@@ -436,7 +604,11 @@ final class SyncEngineTests: XCTestCase {
         for day in 2...6 {
             clock.advance(seconds: 1)
             let d = String(format: "2026-12-%02d", day)
-            try iosStore.saveDiary(date: d, contentMd: String(repeating: "x", count: 400))
+            try iosStore.saveDiary(
+                date: d,
+                contentMd: String(repeating: "x", count: 400),
+                expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+            )
         }
         let transport = InMemoryPeerTransport(hostStore: winStore)
         let windowedEngine = SyncEngine(store: iosStore, pushBatchMaxBytes: 900)
@@ -505,5 +677,614 @@ final class SyncEngineTests: XCTestCase {
         } catch let err as SyncCoreError {
             XCTAssertEqual(err.code, "BLOB_SIZE_MISMATCH")
         }
+    }
+
+    func testSyncProtocolV2PaginationStreamingBudgetConcurrencyResumeLimitsAndStrictAcks() async throws {
+        let clock = try MutableClock()
+        let (winDir, winStore) = try makeNode(prefix: "win", clock: clock)
+        let (iosDir, iosStore) = try makeNode(prefix: "ios", clock: clock)
+        defer {
+            winStore.db.close()
+            iosStore.db.close()
+            try? FileManager.default.removeItem(at: winDir)
+            try? FileManager.default.removeItem(at: iosDir)
+        }
+
+        // 1. Seed 12 diaries on Windows with rich Unicode/escapes + media attachments (C02, C07, C09)
+        for day in 1...12 {
+            clock.advance(seconds: 1)
+            let d = String(format: "2026-11-%02d", day)
+            try winStore.saveDiary(
+                date: d,
+                contentMd: "日记😀 \"quote\" \\slash\\ day-\(day)-" + String(repeating: "中", count: 80),
+                expected: try ExpectedVersion.absent(instanceId: winStore.instanceId)
+            )
+            if day % 3 == 0 {
+                _ = try winStore.attachMediaBytes(
+                    ownerType: "diary",
+                    ownerId: d,
+                    data: Data("blob-\(day)".utf8),
+                    mediaKind: .file,
+                    ext: "bin",
+                    mimeType: "application/octet-stream"
+                )
+            }
+        }
+
+        // C07: Streaming cursor fetches ONLY page rows + <= 1 lookahead per table (never whole table)
+        let probePage = try winStore.getChangesPage(
+            sinceSeq: 0,
+            targetPeerId: iosStore.instanceId,
+            maxBytes: 900
+        )
+        XCTAssertTrue(probePage.hasMore)
+        XCTAssertGreaterThanOrEqual(probePage.batch.rowCount, 1)
+        XCTAssertLessThanOrEqual(winStore.lastPageRowsFetchedFromDB, probePage.batch.rowCount + 3)
+
+        // C28a: Pull hits maxPullPagesPerRound=2 -> converged=false, stopReason=.pullPageLimit, cursor saved
+        let limitedEngine = SyncEngine(
+            store: iosStore,
+            pullPageMaxBytes: 900,
+            pushBatchMaxBytes: 900,
+            maxPullPagesPerRound: 2,
+            maxPushPagesPerRound: 2
+        )
+        let partialPull = try await limitedEngine.syncWith(
+            transport: InMemoryPeerTransport(hostStore: winStore),
+            syncBlobs: false
+        )
+        XCTAssertFalse(partialPull.converged)
+        XCTAssertEqual(partialPull.stopReason, .pullPageLimit)
+        XCTAssertEqual(partialPull.pullPages, 2)
+        let midPullCursor = try iosStore.getCursor(peerInstanceId: winStore.instanceId).lastPulledSeq
+        XCTAssertGreaterThan(midPullCursor, 0)
+
+        // C17: Mid-round upperSeq mutation rejected with INVALID_SYNC_PAGE
+        do {
+            _ = try await limitedEngine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: winStore, mutateUpperSeqAtPullCall: 2),
+                syncBlobs: false
+            )
+            XCTFail("Expected INVALID_SYNC_PAGE on upper_seq tamper")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "INVALID_SYNC_PAGE")
+        }
+
+        // C19: Mid-pull network drop commits page 1 cursor and resumes strictly from it
+        let cursorBeforeDrop = try iosStore.getCursor(peerInstanceId: winStore.instanceId).lastPulledSeq
+        do {
+            _ = try await limitedEngine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: winStore, failPullAtCall: 2),
+                syncBlobs: false
+            )
+            XCTFail("Expected WIFI_DROP on pull page 2")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "WIFI_DROP")
+        }
+        let cursorAfterDrop = try iosStore.getCursor(peerInstanceId: winStore.instanceId).lastPulledSeq
+        XCTAssertGreaterThan(cursorAfterDrop, cursorBeforeDrop)
+
+        // C13-C15: Concurrent host write during multi-page pull isolated by fixed upperSeq & picked up in Round 2
+        let fullEngine = SyncEngine(store: iosStore, pullPageMaxBytes: 900, pushBatchMaxBytes: 900)
+        let concurrentTx = InMemoryPeerTransport(
+            hostStore: winStore,
+            afterFirstPullHook: {
+                clock.advance(seconds: 5)
+                try winStore.saveDiary(
+                    date: "2026-11-25",
+                    contentMd: "Written concurrently mid-pull",
+                    expected: try ExpectedVersion.absent(instanceId: winStore.instanceId)
+                )
+            }
+        )
+        let convSummary = try await fullEngine.syncWith(transport: concurrentTx, maxRounds: 4, syncBlobs: false)
+        XCTAssertTrue(convSummary.converged)
+        XCTAssertEqual(convSummary.stopReason, .converged)
+        XCTAssertEqual(concurrentTx.getRecordedPullSinceSeqs().first, cursorAfterDrop)
+        XCTAssertEqual(convSummary.rounds, 2)
+        XCTAssertEqual(try iosStore.getDiary(date: "2026-11-25")?.contentMd, "Written concurrently mid-pull")
+        XCTAssertEqual(try iosStore.listActiveDiaries().count, 13)
+
+        // C24 + C28b: Multi-page Push with pushPageLimit + intermediate requiresRepull=true
+        for day in 1...6 {
+            clock.advance(seconds: 1)
+            let d = String(format: "2026-10-%02d", day)
+            try iosStore.saveDiary(
+                date: d,
+                contentMd: "ios-push-\(day)-" + String(repeating: "p", count: 220),
+                expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+            )
+        }
+        let partialPush = try await limitedEngine.syncWith(
+            transport: InMemoryPeerTransport(hostStore: winStore),
+            syncBlobs: false
+        )
+        XCTAssertFalse(partialPush.converged)
+        XCTAssertEqual(partialPush.stopReason, .pushPageLimit)
+        XCTAssertEqual(partialPush.pushPages, 2)
+
+        let repullTx = InMemoryPeerTransport(hostStore: winStore, firstPushRequiresRepull: true)
+        let repullSum = try await fullEngine.syncWith(transport: repullTx, maxRounds: 3, syncBlobs: false)
+        XCTAssertTrue(repullSum.converged)
+        XCTAssertGreaterThanOrEqual(repullTx.getPushBatchCalls(), 2)
+        XCTAssertGreaterThanOrEqual(repullSum.rounds, 2)
+
+        // C25: Partial ACK & under-mutated hostCurrentSeq rejected with INVALID_PUSH_ACK
+        try iosStore.saveDiary(
+            date: "2026-10-20",
+            contentMd: "ack-guard",
+            expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+        )
+        let beforePush = try iosStore.getCursor(peerInstanceId: winStore.instanceId).lastPushedSeq
+        do {
+            _ = try await fullEngine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: winStore, partialAckDelta: 1),
+                syncBlobs: false
+            )
+            XCTFail("Expected INVALID_PUSH_ACK on partial ack")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "INVALID_PUSH_ACK")
+        }
+        XCTAssertEqual(try iosStore.getCursor(peerInstanceId: winStore.instanceId).lastPushedSeq, beforePush)
+
+        do {
+            _ = try await fullEngine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: winStore, underMutatedExtra: 3),
+                syncBlobs: false
+            )
+            XCTFail("Expected INVALID_PUSH_ACK on host_current_seq < floor + mutated")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "INVALID_PUSH_ACK")
+        }
+
+        // C27: Non-advancing has_more=true rejected with INVALID_SYNC_PAGE
+        try winStore.saveDiary(
+            date: "2026-10-21",
+            contentMd: "stall-check",
+            expected: try ExpectedVersion.absent(instanceId: winStore.instanceId)
+        )
+        do {
+            _ = try await fullEngine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: winStore, forceStalledHasMore: true),
+                syncBlobs: false
+            )
+            XCTFail("Expected INVALID_SYNC_PAGE on stalled has_more")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "INVALID_SYNC_PAGE")
+        }
+
+        // C31: Protocol v1/v2 mismatch rejected with explicit upgrade guidance
+        do {
+            _ = try await fullEngine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: winStore, protocolVersionOverride: 1),
+                syncBlobs: false
+            )
+            XCTFail("Expected UNSUPPORTED_SYNC_PROTOCOL")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "UNSUPPORTED_SYNC_PROTOCOL")
+            XCTAssertTrue(err.detail.lowercased().contains("upgrade"))
+        }
+
+        // C03/C04/C05: Dedicated page > soft budget + 413 PAYLOAD_TOO_LARGE on single row > hard ceiling
+        let (bigDir, bigStore) = try makeNode(prefix: "big", clock: clock)
+        defer {
+            bigStore.db.close()
+            try? FileManager.default.removeItem(at: bigDir)
+        }
+        try bigStore.saveDiary(
+            date: "2026-12-01",
+            contentMd: "normal-row",
+            expected: try ExpectedVersion.absent(instanceId: bigStore.instanceId)
+        )
+        try bigStore.saveDiary(
+            date: "2026-12-02",
+            contentMd: String(repeating: "M", count: 2500),
+            expected: try ExpectedVersion.absent(instanceId: bigStore.instanceId)
+        )
+        try bigStore.saveDiary(
+            date: "2026-12-03",
+            contentMd: String(repeating: "H", count: 9000),
+            expected: try ExpectedVersion.absent(instanceId: bigStore.instanceId)
+        )
+
+        // Preceding normal row emits first even when an oversized row follows!
+        let p1 = try bigStore.getChangesPage(
+            sinceSeq: 0,
+            targetPeerId: iosStore.instanceId,
+            maxBytes: 2048,
+            hardLimitBytes: 8192
+        )
+        XCTAssertTrue(p1.hasMore)
+        XCTAssertEqual(p1.batch.maxSeq, 1)
+
+        // Single row in (soft, hard] gets its own dedicated page
+        let p2 = try bigStore.getChangesPage(
+            sinceSeq: 1,
+            targetPeerId: iosStore.instanceId,
+            upperSeq: p1.upperSeq,
+            maxBytes: 2048,
+            hardLimitBytes: 8192
+        )
+        XCTAssertTrue(p2.hasMore)
+        XCTAssertEqual(p2.batch.maxSeq, 2)
+
+        // Reaching single row > hardLimitBytes throws structured .payloadTooLarge without skipping it
+        do {
+            _ = try bigStore.getChangesPage(
+                sinceSeq: 2,
+                targetPeerId: iosStore.instanceId,
+                upperSeq: p1.upperSeq,
+                maxBytes: 2048,
+                hardLimitBytes: 8192
+            )
+            XCTFail("Expected PAYLOAD_TOO_LARGE")
+        } catch let SyncCoreError.payloadTooLarge(code, _, table, pk, syncSeq, limitBytes) {
+            XCTAssertEqual(code, "PAYLOAD_TOO_LARGE")
+            XCTAssertEqual(table, "diary")
+            XCTAssertEqual(pk, "2026-12-03")
+            XCTAssertEqual(syncSeq, 3)
+            XCTAssertEqual(limitBytes, 8192)
+        }
+
+        // C10: Duplicate global sync_seq across tables raises DUPLICATE_SYNC_SEQ
+        try bigStore.db.inTransaction {
+            let dupSeq = try bigStore.db.nextSyncSeq()
+            let ts = formatUtcMicros(clock.nowUtcMicros())
+            try bigStore.db.execute(
+                """
+                INSERT INTO media_attachments(
+                    id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
+                    sort_order, created_at, updated_at, updated_by, sync_seq
+                ) VALUES ('dup-att', 'diary', '2026-12-01', ?, 'file', 'bin', 'app/bin', 1, 0, ?, ?, ?, ?)
+                """,
+                params: [
+                    .text(String(repeating: "a", count: 64)),
+                    .text(ts),
+                    .text(ts),
+                    .text(bigStore.instanceId),
+                    .int(dupSeq),
+                ]
+            )
+            try bigStore.db.execute(
+                "UPDATE diary SET sync_seq = ? WHERE date = '2026-12-01'",
+                params: [.int(dupSeq)]
+            )
+        }
+        XCTAssertThrowsError(
+            try bigStore.getChangesPage(
+                sinceSeq: 3,
+                targetPeerId: iosStore.instanceId,
+                maxBytes: 2048,
+                hardLimitBytes: 8192
+            )
+        ) { err in
+            XCTAssertEqual((err as? SyncCoreError)?.code, "DUPLICATE_SYNC_SEQ")
+        }
+
+        // D15: LocalBlobStore.putBytes clears stale .partial file left by an aborted download
+        let localData = Data("local-put-clears-stale-partial".utf8)
+        let localSha = sha256Hex(localData)
+        _ = try iosStore.blobs.writeChunk(
+            localSha,
+            offset: 0,
+            data: localData.prefix(8),
+            expectedTotalSize: Int64(localData.count)
+        )
+        XCTAssertEqual(try iosStore.blobs.partialSize(localSha), 8)
+        _ = try iosStore.blobs.putBytes(localData)
+        XCTAssertEqual(try iosStore.blobs.partialSize(localSha), 0)
+    }
+
+    func testLocalDiaryOccFullLifecycleAndConflictSnapshots() async throws {
+        let clock = try MutableClock()
+        let (winDir, winStore) = try makeNode(prefix: "win", clock: clock)
+        let (iosDir, iosStore) = try makeNode(prefix: "ios", clock: clock)
+        defer {
+            winStore.db.close()
+            iosStore.db.close()
+            try? FileManager.default.removeItem(at: winDir)
+            try? FileManager.default.removeItem(at: iosDir)
+        }
+
+        // 1. Invalid ExpectedVersion invariants rejected fail-closed
+        XCTAssertThrowsError(try ExpectedVersion(instanceId: iosStore.instanceId, state: .absent, syncSeq: 1)) { err in
+            XCTAssertEqual((err as? SyncCoreError)?.code, "INVALID_EXPECTED_VERSION")
+        }
+        XCTAssertThrowsError(try ExpectedVersion(instanceId: iosStore.instanceId, state: .active, syncSeq: 0)) { err in
+            XCTAssertEqual((err as? SyncCoreError)?.code, "INVALID_EXPECTED_VERSION")
+        }
+        XCTAssertThrowsError(try ExpectedVersion(instanceId: iosStore.instanceId, state: .deleted, syncSeq: 0)) { err in
+            XCTAssertEqual((err as? SyncCoreError)?.code, "INVALID_EXPECTED_VERSION")
+        }
+
+        let date = "2026-12-14"
+        let snap0 = try iosStore.getDiarySnapshot(date: date)
+        XCTAssertEqual(snap0.state, .absent)
+        XCTAssertEqual(snap0.syncSeq, 0)
+        XCTAssertNil(snap0.latest)
+
+        // 2. INSTANCE_MISMATCH rejected even on absent(0) with zero sync_seq consumed
+        let wrongInstance = "ios#other-db-instance"
+        let seqBeforeMismatch = try iosStore.currentSyncSeq()
+        do {
+            _ = try iosStore.saveDiary(
+                date: date,
+                contentMd: "wrong instance create",
+                expected: try ExpectedVersion.absent(instanceId: wrongInstance)
+            )
+            XCTFail("Expected INSTANCE_MISMATCH")
+        } catch let SyncCoreError.staleVersion(ctx) {
+            XCTAssertEqual(ctx.code, .instanceMismatch)
+            XCTAssertEqual(ctx.actualInstanceId, iosStore.instanceId)
+            XCTAssertEqual(ctx.actualState, .absent)
+            XCTAssertEqual(ctx.actualSyncSeq, 0)
+        }
+        XCTAssertEqual(try iosStore.currentSyncSeq(), seqBeforeMismatch)
+
+        // 3. Create v1 from absent(0) -> sync to Windows -> Windows updates to v2 -> sync back to iOS
+        let v1 = try iosStore.saveDiary(
+            date: date,
+            contentMd: "v1 base",
+            expected: try snap0.toExpectedVersion()
+        )
+        let engine = SyncEngine(store: iosStore)
+        let transport = InMemoryPeerTransport(hostStore: winStore)
+        _ = try await engine.syncWith(transport: transport, syncBlobs: false)
+
+        clock.advance(seconds: 5)
+        let winSnap1 = try winStore.getDiarySnapshot(date: date)
+        _ = try winStore.saveDiary(
+            date: date,
+            contentMd: "v2 from Windows",
+            expected: try winSnap1.toExpectedVersion()
+        )
+        _ = try await engine.syncWith(transport: transport, syncBlobs: false)
+
+        // 4. Stale draft based on v1 MUST be rejected with STALE_VERSION carrying v2 atomically (zero seq consumed)
+        let seqBeforeStale = try iosStore.currentSyncSeq()
+        let firstConflict: StaleVersionContext
+        do {
+            _ = try iosStore.saveDiary(
+                date: date,
+                contentMd: "stale draft from v1",
+                expected: try ExpectedVersion.active(instanceId: iosStore.instanceId, syncSeq: v1.syncSeq)
+            )
+            XCTFail("Expected STALE_VERSION")
+            return
+        } catch let SyncCoreError.staleVersion(ctx) {
+            firstConflict = ctx
+        }
+        XCTAssertEqual(firstConflict.code, .staleVersion)
+        XCTAssertEqual(firstConflict.actualState, .active)
+        XCTAssertEqual(firstConflict.latestDiary?.contentMd, "v2 from Windows")
+        XCTAssertEqual(try iosStore.currentSyncSeq(), seqBeforeStale)
+
+        // 5. ADR A (2A) strict version-first: stale baseline with IDENTICAL content ("v2 from Windows") still throws STALE_VERSION
+        do {
+            _ = try iosStore.saveDiary(
+                date: date,
+                contentMd: "v2 from Windows",
+                expected: try ExpectedVersion.active(instanceId: iosStore.instanceId, syncSeq: v1.syncSeq)
+            )
+            XCTFail("Expected STALE_VERSION even when content matches")
+        } catch let SyncCoreError.staleVersion(ctx) {
+            XCTAssertEqual(ctx.code, .staleVersion)
+            XCTAssertEqual(ctx.actualSyncSeq, firstConflict.actualSyncSeq)
+        }
+        XCTAssertEqual(try iosStore.currentSyncSeq(), seqBeforeStale)
+
+        // 6. Second sync lands v3 BEFORE user clicks "overwrite" -> retry bound to firstConflict MUST fail with v3!
+        clock.advance(seconds: 5)
+        let winSnap2 = try winStore.getDiarySnapshot(date: date)
+        _ = try winStore.saveDiary(
+            date: date,
+            contentMd: "v3 second concurrent Windows edit",
+            expected: try winSnap2.toExpectedVersion()
+        )
+        _ = try await engine.syncWith(transport: transport, syncBlobs: false)
+
+        let secondConflict: StaleVersionContext
+        do {
+            _ = try iosStore.saveDiary(
+                date: date,
+                contentMd: "confirmed overwrite draft",
+                expected: try firstConflict.actualExpectedVersion()
+            )
+            XCTFail("Expected STALE_VERSION when v3 arrived before confirmation")
+            return
+        } catch let SyncCoreError.staleVersion(ctx) {
+            secondConflict = ctx
+        }
+        XCTAssertEqual(secondConflict.code, .staleVersion)
+        XCTAssertEqual(secondConflict.latestDiary?.contentMd, "v3 second concurrent Windows edit")
+
+        // Confirmed overwrite bound to secondConflict succeeds cleanly!
+        let overwritten = try iosStore.saveDiary(
+            date: date,
+            contentMd: "confirmed overwrite draft",
+            expected: try secondConflict.actualExpectedVersion()
+        )
+        XCTAssertEqual(overwritten.contentMd, "confirmed overwrite draft")
+
+        // 7. Delete OCC: stale delete rejected; matched active delete succeeds; matched deleted/absent delete is zero-side-effect idempotent
+        let seqBeforeBadDelete = try iosStore.currentSyncSeq()
+        do {
+            _ = try iosStore.deleteDiary(
+                date: date,
+                expected: try ExpectedVersion.active(instanceId: iosStore.instanceId, syncSeq: v1.syncSeq)
+            )
+            XCTFail("Expected STALE_VERSION on stale delete")
+        } catch let SyncCoreError.staleVersion(ctx) {
+            XCTAssertEqual(ctx.code, .staleVersion)
+            XCTAssertEqual(ctx.actualSyncSeq, overwritten.syncSeq)
+        }
+        XCTAssertEqual(try iosStore.currentSyncSeq(), seqBeforeBadDelete)
+
+        let delRes = try iosStore.deleteDiary(
+            date: date,
+            expected: try ExpectedVersion.active(instanceId: iosStore.instanceId, syncSeq: overwritten.syncSeq)
+        )
+        XCTAssertTrue(delRes.deleted)
+        XCTAssertEqual(delRes.resourceState, .deleted)
+        XCTAssertNotNil(delRes.deletedAt)
+
+        // Matched delete on already-deleted tombstone -> deleted=false, zero seq bump!
+        let seqAfterDel = try iosStore.currentSyncSeq()
+        let delIdem = try iosStore.deleteDiary(
+            date: date,
+            expected: try ExpectedVersion.deleted(instanceId: iosStore.instanceId, syncSeq: delRes.syncSeq)
+        )
+        XCTAssertFalse(delIdem.deleted)
+        XCTAssertEqual(delIdem.resourceState, .deleted)
+        XCTAssertEqual(try iosStore.currentSyncSeq(), seqAfterDel)
+
+        // Matched delete on never-existed date -> deleted=false, zero seq bump!
+        let absentDel = try iosStore.deleteDiary(
+            date: "2026-12-20",
+            expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+        )
+        XCTAssertFalse(absentDel.deleted)
+        XCTAssertEqual(absentDel.resourceState, .absent)
+        XCTAssertEqual(try iosStore.currentSyncSeq(), seqAfterDel)
+
+        // 8. Soft-deleted tombstone recreation: absent(0) REJECTED; deleted(N) SUCCEEDS and advances DVV!
+        do {
+            _ = try iosStore.saveDiary(
+                date: date,
+                contentMd: "recreate with wrong absent baseline",
+                expected: try ExpectedVersion.absent(instanceId: iosStore.instanceId)
+            )
+            XCTFail("Expected STALE_VERSION on absent(0) against deleted tombstone")
+        } catch let SyncCoreError.staleVersion(ctx) {
+            XCTAssertEqual(ctx.code, .staleVersion)
+            XCTAssertEqual(ctx.actualState, .deleted)
+            XCTAssertEqual(ctx.actualSyncSeq, delRes.syncSeq)
+            XCTAssertNotNil(ctx.actualDeletedAt)
+            XCTAssertNil(ctx.latestDiary)
+        }
+
+        let recreated = try iosStore.saveDiary(
+            date: date,
+            contentMd: "recreated cleanly from tombstone",
+            expected: try ExpectedVersion.deleted(instanceId: iosStore.instanceId, syncSeq: delRes.syncSeq)
+        )
+        XCTAssertEqual(recreated.contentMd, "recreated cleanly from tombstone")
+        XCTAssertFalse(recreated.isDeleted)
+        XCTAssertGreaterThan(recreated.vv.counter(for: iosStore.instanceId), overwritten.vv.counter(for: iosStore.instanceId))
+    }
+
+    func testExactWireBoundariesPullContextInvariantsAndHostSeqFloorMonotonicity() async throws {
+        let clock = try MutableClock()
+        let (nodeDir, nodeStore) = try makeNode(prefix: "win", clock: clock)
+        let (iosDir, iosStore) = try makeNode(prefix: "ios", clock: clock)
+        defer {
+            nodeStore.db.close()
+            iosStore.db.close()
+            try? FileManager.default.removeItem(at: nodeDir)
+            try? FileManager.default.removeItem(at: iosDir)
+        }
+
+        // 1. P1-04: Measure exact wire byte lengths for Pull Page Wire vs Push Batch Wire
+        try nodeStore.saveDiary(
+            date: "2026-12-14",
+            contentMd: String(repeating: "A", count: 2000),
+            expected: try ExpectedVersion.absent(instanceId: nodeStore.instanceId)
+        )
+        let probePull = try nodeStore.getChangesPage(
+            sinceSeq: 0,
+            targetPeerId: iosStore.instanceId,
+            maxBytes: 1024,
+            hardLimitBytes: 16384,
+            forPush: false
+        )
+        let probePush = try nodeStore.getChangesPage(
+            sinceSeq: 0,
+            targetPeerId: iosStore.instanceId,
+            maxBytes: 1024,
+            hardLimitBytes: 16384,
+            forPush: true
+        )
+        let exactPullLen = try XCTUnwrap(probePull.encodedWireData?.count)
+        let exactPushLen = try XCTUnwrap(probePush.batch.encodedWireData?.count)
+        XCTAssertLessThan(exactPushLen, exactPullLen)
+
+        // Verify hardLimit - 1 (fail 413), hardLimit (pass), hardLimit + 1 (pass) for BOTH directions!
+        for (forPush, exactLen) in [(false, exactPullLen), (true, exactPushLen)] {
+            // hardLimit == exactLen + 1 -> PASS
+            let pPlus1 = try nodeStore.getChangesPage(
+                sinceSeq: 0,
+                targetPeerId: iosStore.instanceId,
+                maxBytes: 512,
+                hardLimitBytes: exactLen + 1,
+                forPush: forPush
+            )
+            let wPlus1 = forPush ? pPlus1.batch.encodedWireData : pPlus1.encodedWireData
+            XCTAssertEqual(wPlus1?.count, exactLen)
+
+            // hardLimit == exactLen -> PASS (no conservative +16 false rejection!)
+            let pExact = try nodeStore.getChangesPage(
+                sinceSeq: 0,
+                targetPeerId: iosStore.instanceId,
+                maxBytes: 512,
+                hardLimitBytes: exactLen,
+                forPush: forPush
+            )
+            let wExact = forPush ? pExact.batch.encodedWireData : pExact.encodedWireData
+            XCTAssertEqual(wExact?.count, exactLen)
+
+            // hardLimit == exactLen - 1 -> PAYLOAD_TOO_LARGE
+            do {
+                _ = try nodeStore.getChangesPage(
+                    sinceSeq: 0,
+                    targetPeerId: iosStore.instanceId,
+                    maxBytes: 512,
+                    hardLimitBytes: exactLen - 1,
+                    forPush: forPush
+                )
+                XCTFail("Expected PAYLOAD_TOO_LARGE at exactLen - 1 (forPush=\(forPush))")
+            } catch let SyncCoreError.payloadTooLarge(code, _, table, pk, syncSeq, limitBytes) {
+                XCTAssertEqual(code, "PAYLOAD_TOO_LARGE")
+                XCTAssertEqual(table, "diary")
+                XCTAssertEqual(pk, "2026-12-14")
+                XCTAssertEqual(syncSeq, 1)
+                XCTAssertEqual(limitBytes, exactLen - 1)
+            }
+        }
+
+        // 2. P2-01: Gapped intermediate page & intermediate max_seq == upper_seq rejected before cursor advance
+        let engine = SyncEngine(store: iosStore)
+        do {
+            _ = try await engine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: nodeStore, forceGappedIntermediatePage: true),
+                syncBlobs: false
+            )
+            XCTFail("Expected INVALID_SYNC_PAGE on gapped intermediate page")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "INVALID_SYNC_PAGE")
+        }
+        XCTAssertEqual(try iosStore.getCursor(peerInstanceId: nodeStore.instanceId).lastPulledSeq, 0)
+
+        do {
+            _ = try await engine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: nodeStore, forceIntermediateAtUpperSeq: true),
+                syncBlobs: false
+            )
+            XCTFail("Expected INVALID_SYNC_PAGE on intermediate page with max_seq == upper_seq")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "INVALID_SYNC_PAGE")
+        }
+        XCTAssertEqual(try iosStore.getCursor(peerInstanceId: nodeStore.instanceId).lastPulledSeq, 0)
+
+        // 3. P2-02: Handshake observes host seq=10, first pull returns current_seq=1 -> PEER_SEQ_REGRESSED!
+        do {
+            _ = try await engine.syncWith(
+                transport: InMemoryPeerTransport(hostStore: nodeStore, helloSeqOverride: 10),
+                syncBlobs: false
+            )
+            XCTFail("Expected PEER_SEQ_REGRESSED when pull current_seq < hello current_sync_seq")
+        } catch let err as SyncCoreError {
+            XCTAssertEqual(err.code, "PEER_SEQ_REGRESSED")
+        }
+        XCTAssertEqual(try iosStore.getCursor(peerInstanceId: nodeStore.instanceId).lastPulledSeq, 0)
     }
 }

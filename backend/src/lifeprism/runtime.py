@@ -155,6 +155,7 @@ class RuntimeConfig:
     mdns_addresses: tuple[str, ...] | None = None
     allow_mdns_loopback: bool = False
     enable_diary_mirror: bool = True
+    mirror_retry_interval_s: float = 5.0
     graceful_shutdown_timeout_s: int = 5
 
     def __post_init__(self) -> None:
@@ -172,6 +173,8 @@ class RuntimeConfig:
             raise ValueError("local_api_token must be a non-empty trimmed string when provided")
         if self.graceful_shutdown_timeout_s < 1:
             raise ValueError("graceful_shutdown_timeout_s must be >= 1")
+        if isinstance(self.mirror_retry_interval_s, bool) or self.mirror_retry_interval_s < 0:
+            raise ValueError("mirror_retry_interval_s must be >= 0 (not bool)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,6 +250,7 @@ class BackendRuntime:
         self._local_server: _EmbeddedUvicornServer | None = None
         self._sync_server: _EmbeddedUvicornServer | None = None
         self._server_tasks: list[asyncio.Task[None]] = []
+        self._mirror_retry_task: asyncio.Task[None] | None = None
         self._sockets: list[socket.socket] = []
         self._endpoints: RuntimeEndpoints | None = None
         self._sync_host_info: SyncHostRuntimeInfo = SyncHostRuntimeInfo(enabled=False)
@@ -340,6 +344,12 @@ class BackendRuntime:
                 enable_diary_mirror=cfg.enable_diary_mirror,
             )
             self._container = container
+
+            # 0. Explicit startup recovery of unfinished mirror outbox tasks & orphan backups.
+            if container.diary_mirror is not None:
+                recovery_report = await asyncio.to_thread(container.diary_mirror.recover_pending)
+                for err_date, msg in recovery_report.errors.items():
+                    _LOGGER.warning("Startup mirror recovery deferred for %s: %s", err_date, msg)
 
             sync_active = False
             sync_port: int | None = None
@@ -483,13 +493,43 @@ class BackendRuntime:
                 sync_error_detail=sync_error_detail,
             )
             self._started = True
+            if container.diary_mirror is not None and cfg.mirror_retry_interval_s > 0:
+                self._mirror_retry_task = asyncio.create_task(
+                    self._run_mirror_retry_loop(container, cfg.mirror_retry_interval_s),
+                    name="lifeprism-mirror-retry",
+                )
             return self._endpoints
         except BaseException:
             await self.stop()
             raise
 
+    async def _run_mirror_retry_loop(
+        self,
+        container: AppContainer,
+        interval_s: float,
+    ) -> None:
+        mirror = container.diary_mirror
+        if mirror is None:
+            return
+        while True:
+            await asyncio.sleep(interval_s)
+            try:
+                report = await asyncio.to_thread(mirror.retry_due)
+                for err_date, msg in report.errors.items():
+                    _LOGGER.warning("Background mirror retry deferred for %s: %s", err_date, msg)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOGGER.warning("Unexpected error in background mirror retry loop", exc_info=True)
+
     async def stop(self) -> None:
         try:
+            retry_task = self._mirror_retry_task
+            self._mirror_retry_task = None
+            if retry_task is not None:
+                retry_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await retry_task
             advertiser = self._advertiser
             self._advertiser = None
             if advertiser is not None:

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
+from typing import Literal
 
 from lifeprism.shared import (
     InstanceId,
@@ -15,7 +16,8 @@ from lifeprism.shared import (
     validate_sha256,
 )
 
-SYNC_PROTOCOL_VERSION = 1
+SYNC_PROTOCOL_VERSION = 2
+SYNC_PROTOCOL_HEADER = "X-LifePrism-Sync-Protocol"
 # 14-char service name (<= 15-char RFC 6335 / Apple Bonjour limit).
 MDNS_SERVICE_TYPE = "_lifeprism-sync._tcp.local."
 MAX_SYNC_ROUNDS = 16
@@ -23,6 +25,18 @@ DEFAULT_MAX_CLOCK_SKEW_SECONDS = 15 * 60  # 15-minute HLC poisoning guard during
 DEFAULT_MAX_BLOB_BYTES = 512 * 1024 * 1024  # 512 MiB sanity ceiling per immutable blob
 DEFAULT_BLOB_CHUNK_BYTES = 1024 * 1024  # 1 MiB default streaming transfer chunk
 MAX_BLOB_CHUNK_BYTES = 4 * 1024 * 1024  # 4 MiB hard ceiling per single RPC chunk
+MAX_MISSING_BLOBS_BATCH = 10_000  # Max SHA-256 items per /sync/v1/blobs/missing request
+DEFAULT_CHANGES_PAGE_BYTES = 8 * 1024 * 1024  # 8 MiB target soft budget per changes page
+MIN_CHANGES_PAGE_BYTES = 64 * 1024  # 64 KiB minimum HTTP client-requested page budget
+MAX_CHANGES_PAGE_BYTES = 8 * 1024 * 1024  # 8 MiB maximum HTTP client-requested page budget
+MAX_CHANGES_PAYLOAD_BYTES = 16 * 1024 * 1024  # 16 MiB hard UTF-8 JSON ceiling per changes HTTP body
+MAX_PULL_PAGES_PER_ROUND = 256
+MAX_PUSH_PAGES_PER_ROUND = 256
+
+SyncStopReason = Literal["converged", "pull_page_limit", "push_page_limit", "round_limit"]
+_VALID_STOP_REASONS: frozenset[str] = frozenset(
+    {"converged", "pull_page_limit", "push_page_limit", "round_limit"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +122,7 @@ class SyncChangesBatch:
     from_instance_id: InstanceId
     max_seq: int
     tables: Mapping[str, tuple[SyncRow, ...]] = MappingProxyType({})
+    encoded_wire_bytes: bytes | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         require_identifier(str(self.from_instance_id), "from_instance_id")
@@ -143,6 +158,39 @@ class SyncChangesBatch:
 
     def rows_for(self, table_name: str) -> tuple[SyncRow, ...]:
         return self.tables.get(table_name, ())
+
+
+@dataclass(frozen=True, slots=True)
+class SyncChangesPage:
+    """Paginated incremental sync slice with fixed round high-watermark and exact wire bytes."""
+
+    batch: SyncChangesBatch
+    upper_seq: int
+    current_seq: int
+    has_more: bool
+    encoded_wire_bytes: bytes | None = field(default=None, compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        require_sqlite_non_neg_int(self.upper_seq, "SyncChangesPage upper_seq")
+        require_sqlite_non_neg_int(self.current_seq, "SyncChangesPage current_seq")
+        if self.batch.max_seq > self.upper_seq:
+            raise ValueError(
+                f"SyncChangesPage max_seq ({self.batch.max_seq}) exceeds "
+                f"upper_seq ({self.upper_seq})"
+            )
+        if self.upper_seq > self.current_seq:
+            raise ValueError(
+                f"SyncChangesPage upper_seq ({self.upper_seq}) exceeds "
+                f"current_seq ({self.current_seq})"
+            )
+        if self.has_more:
+            if self.batch.row_count == 0:
+                raise ValueError("SyncChangesPage with has_more=True must contain at least one row")
+        elif self.batch.max_seq != self.upper_seq:
+            raise ValueError(
+                f"Final SyncChangesPage (has_more=False) must advance max_seq "
+                f"({self.batch.max_seq}) to upper_seq ({self.upper_seq})"
+            )
 
 
 def _freeze_changed_keys(
@@ -202,12 +250,14 @@ class BlobSyncSummary:
     blobs_uploaded: int = 0
     bytes_downloaded: int = 0
     bytes_uploaded: int = 0
+    blobs_skipped_missing: int = 0
 
     def __post_init__(self) -> None:
         require_sqlite_non_neg_int(self.blobs_downloaded, "blobs_downloaded")
         require_sqlite_non_neg_int(self.blobs_uploaded, "blobs_uploaded")
         require_sqlite_non_neg_int(self.bytes_downloaded, "bytes_downloaded")
         require_sqlite_non_neg_int(self.bytes_uploaded, "bytes_uploaded")
+        require_sqlite_non_neg_int(self.blobs_skipped_missing, "blobs_skipped_missing")
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,6 +274,10 @@ class SyncSummary:
     blobs_uploaded: int = 0
     bytes_downloaded: int = 0
     bytes_uploaded: int = 0
+    blobs_skipped_missing: int = 0
+    pull_pages: int = 0
+    push_pages: int = 0
+    stop_reason: SyncStopReason = "converged"
     changed_keys_by_table: Mapping[str, frozenset[str]] = MappingProxyType({})
     converged: bool = True
 
@@ -238,6 +292,11 @@ class SyncSummary:
         require_sqlite_non_neg_int(self.blobs_uploaded, "blobs_uploaded")
         require_sqlite_non_neg_int(self.bytes_downloaded, "bytes_downloaded")
         require_sqlite_non_neg_int(self.bytes_uploaded, "bytes_uploaded")
+        require_sqlite_non_neg_int(self.blobs_skipped_missing, "blobs_skipped_missing")
+        require_sqlite_non_neg_int(self.pull_pages, "pull_pages")
+        require_sqlite_non_neg_int(self.push_pages, "push_pages")
+        if self.stop_reason not in _VALID_STOP_REASONS:
+            raise ValueError(f"Invalid SyncSummary stop_reason: {self.stop_reason!r}")
         object.__setattr__(
             self,
             "changed_keys_by_table",

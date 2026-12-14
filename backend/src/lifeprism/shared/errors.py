@@ -16,6 +16,26 @@ class ValidationError(DomainError):
         super().__init__(message, code=code)
 
 
+class PayloadTooLargeError(ValidationError):
+    """Raised when a single sync row or request exceeds the hard wire transfer ceiling."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "PAYLOAD_TOO_LARGE",
+        table: str | None = None,
+        pk: str | None = None,
+        sync_seq: int | None = None,
+        limit_bytes: int | None = None,
+    ) -> None:
+        super().__init__(message, code=code)
+        self.table = table
+        self.pk = pk
+        self.sync_seq = sync_seq
+        self.limit_bytes = limit_bytes
+
+
 class NotFoundError(DomainError):
     """Raised when a requested entity does not exist."""
 
