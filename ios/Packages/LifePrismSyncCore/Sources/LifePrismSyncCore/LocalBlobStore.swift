@@ -63,8 +63,13 @@ public final class LocalBlobStore: @unchecked Sendable {
         defer { try? fh.close() }
         var hasher = SHA256()
         while true {
-            guard let slice = try? fh.read(upToCount: 65_536) else { return false }
-            if slice.isEmpty { break }
+            let chunk: Data?
+            do {
+                chunk = try fh.read(upToCount: 65_536)
+            } catch {
+                return false
+            }
+            guard let slice = chunk, !slice.isEmpty else { break }
             hasher.update(data: slice)
         }
         let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()

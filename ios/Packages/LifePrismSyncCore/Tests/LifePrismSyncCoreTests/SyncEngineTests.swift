@@ -973,6 +973,8 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual(try iosStore.blobs.partialSize(localSha), 8)
         _ = try iosStore.blobs.putBytes(localData)
         XCTAssertEqual(try iosStore.blobs.partialSize(localSha), 0)
+        XCTAssertTrue(try iosStore.blobs.hasVerified(localSha, expectedSize: Int64(localData.count)))
+        XCTAssertFalse(try iosStore.blobs.hasVerified(localSha, expectedSize: Int64(localData.count) + 1))
     }
 
     func testLocalDiaryOccFullLifecycleAndConflictSnapshots() async throws {

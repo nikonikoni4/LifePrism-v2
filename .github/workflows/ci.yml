@@ -29,10 +29,11 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          cache-dependency-glob: "backend/pyproject.toml"
           python-version: "3.12"
 
       - name: Install backend dependencies
-        run: uv --directory backend sync --frozen
+        run: uv --directory backend sync
 
       - name: Ruff lint
         run: uv --directory backend run ruff check .
