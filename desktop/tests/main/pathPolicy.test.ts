@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -10,9 +10,13 @@ import {
 
 describe('Desktop fail-closed path policy (P1-05)', () => {
   let sandboxRoot: string;
+  let canonicalRoot: string;
 
   beforeEach(async () => {
     sandboxRoot = await mkdtemp(join(tmpdir(), 'lifeprism-policy-'));
+    // Windows runners can expose an 8.3 TEMP alias. Keep the alias as input
+    // and build expectations from the existing directory's real path.
+    canonicalRoot = await realpath(sandboxRoot);
   });
 
   afterEach(async () => {
@@ -30,8 +34,9 @@ describe('Desktop fail-closed path policy (P1-05)', () => {
       osTempDir: join(sandboxRoot, 'tmp'),
     });
     expect(resolved.mode).toBe('development');
-    expect(resolved.dataDir).toBe(join(repoRoot, '.local', 'desktop-dev'));
-    expect(resolved.userDataDir).toBe(join(repoRoot, '.local', 'electron-user-data'));
+    const localRoot = join(canonicalRoot, 'repo', '.local');
+    expect(resolved.dataDir).toBe(join(localRoot, 'desktop-dev'));
+    expect(resolved.userDataDir).toBe(join(localRoot, 'electron-user-data'));
   });
 
   it('rejects development env overrides escaping repo .local/ or pointing to real OS AppData', () => {
@@ -113,6 +118,8 @@ describe('Desktop fail-closed path policy (P1-05)', () => {
       osTempDir: fakeTmp,
     });
     expect(validTest.mode).toBe('test');
-    expect(validTest.dataDir).toBe(join(fakeTmp, 'run1', 'data'));
+    const runRoot = join(canonicalRoot, 'tmp', 'run1');
+    expect(validTest.dataDir).toBe(join(runRoot, 'data'));
+    expect(validTest.userDataDir).toBe(join(runRoot, 'userData'));
   });
 });
