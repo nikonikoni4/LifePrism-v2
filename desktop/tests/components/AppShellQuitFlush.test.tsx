@@ -128,6 +128,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
         createFilament: vi.fn(),
         deleteFilament: vi.fn(),
       },
+      records: { load: vi.fn(), change: vi.fn() },
       commitments: {
         list: vi.fn().mockResolvedValue({ items: [], total: 0 }),
         create: vi.fn(),

@@ -2,6 +2,21 @@ import type { components } from './generated/local-api';
 
 type ApiSchemas = components['schemas'];
 
+export type RecordTypeDto = ApiSchemas['CustomTypeDTO'];
+export type RecordEntryDto = ApiSchemas['CustomRecordDTO'];
+export type RecordFieldDto = ApiSchemas['CustomFieldDTO'];
+export type RecordsData = { types: RecordTypeDto[]; entries: RecordEntryDto[] };
+export type RecordCommand =
+  | { action: 'type'; data: ApiSchemas['CustomTypeData'] }
+  | { action: 'entry'; data: ApiSchemas['CustomRecordData']; remove: string[]; media_order: string[]; transcripts: Record<string,string> }
+  | { action: 'delete'; collection: 'types' | 'entries' };
+export type RecordChange = RecordCommand & {
+  id: string;
+  connectionGen: number;
+  expectedInstanceId: string;
+  syncSeq: number;
+};
+
 export type ResourceState = ApiSchemas['DiaryDeleteResponse']['resource_state'];
 
 export type MirrorStatus = ApiSchemas['DiarySaveResponse']['mirror_status'];
@@ -251,7 +266,7 @@ export interface MoodUpdateFactorInputDto {
 export interface DataChangeEventDto {
   connectionGen: number;
   instanceId: string;
-  scope: 'diary' | 'media' | 'conflicts' | 'mirror' | 'mood' | 'values' | 'commitments';
+  scope: 'diary' | 'media' | 'conflicts' | 'mirror' | 'mood' | 'values' | 'commitments' | 'records';
   dates?: string[];
   ownerType?: string;
   ownerId?: string;
@@ -548,6 +563,10 @@ export interface DesktopBridgeApi {
       connectionGen: number,
       expectedInstanceId?: string,
     ): Promise<{ deleted: boolean }>;
+  };
+  records: {
+    load(): Promise<RecordsData>;
+    change(input: RecordChange): Promise<void>;
   };
   commitments: {
     list(status?: CommitmentStatus): Promise<CommitmentListDto>;

@@ -40,6 +40,91 @@ export interface paths {
         patch: operations["update_commitment_api_v1_commitments__commitment_id__patch"];
         trace?: never;
     };
+    "/api/v1/custom-records/entries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Entries */
+        get: operations["list_entries_api_v1_custom_records_entries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/custom-records/entries/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Entry */
+        put: operations["save_entry_api_v1_custom_records_entries__key__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/custom-records/types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Types */
+        get: operations["list_types_api_v1_custom_records_types_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/custom-records/types/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Type */
+        put: operations["save_type_api_v1_custom_records_types__key__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/custom-records/{collection}/{key}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Item */
+        delete: operations["delete_item_api_v1_custom_records__collection___key__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/diaries": {
         parameters: {
             query?: never;
@@ -764,6 +849,132 @@ export interface components {
             /** Quadrant */
             quadrant?: number | null;
         };
+        /** CustomFieldDTO */
+        CustomFieldDTO: {
+            /** Active */
+            active: boolean;
+            /** Display Name */
+            display_name: string;
+            /** Field Key */
+            field_key: string;
+            /** Highlight */
+            highlight: boolean;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "text" | "integer" | "float";
+            /** Unit */
+            unit: string;
+        };
+        /** CustomRecordDTO */
+        CustomRecordDTO: {
+            /** Content Md */
+            content_md: string;
+            /** Fields */
+            fields: {
+                [key: string]: components["schemas"]["Value"];
+            };
+            /** Id */
+            id: string;
+            /** Occurred At */
+            occurred_at: string;
+            source_kind: components["schemas"]["Source"];
+            /** Sync Seq */
+            sync_seq: number;
+            /** Type Id */
+            type_id: string;
+            /** Value Snapshot */
+            value_snapshot: string;
+        };
+        /** CustomRecordData */
+        CustomRecordData: {
+            /** Content Md */
+            content_md: string;
+            /** Fields */
+            fields: {
+                [key: string]: components["schemas"]["Value"];
+            };
+            /** Occurred At */
+            occurred_at: string;
+            /** Type Id */
+            type_id: string;
+            /** Value Snapshot */
+            value_snapshot: string;
+        };
+        /** CustomRecordWrite */
+        CustomRecordWrite: {
+            data: components["schemas"]["CustomRecordData"];
+            /** Expected Instance Id */
+            expected_instance_id: string;
+            /**
+             * Expected State
+             * @enum {string}
+             */
+            expected_state: "absent" | "active" | "deleted";
+            /** Expected Sync Seq */
+            expected_sync_seq: number;
+            /** Media Order */
+            media_order?: string[] | null;
+            /** Remove */
+            remove: string[];
+            /** Transcripts */
+            transcripts: {
+                [key: string]: string;
+            };
+        };
+        /** CustomTypeDTO */
+        CustomTypeDTO: {
+            /** Archived */
+            archived: boolean;
+            /** Color */
+            color: string;
+            /** Description */
+            description: string;
+            /** Fields */
+            fields: components["schemas"]["CustomFieldDTO"][];
+            /** Icon */
+            icon: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Sort Order */
+            sort_order: number;
+            source_kind: components["schemas"]["Source"];
+            /** Sync Seq */
+            sync_seq: number;
+        };
+        /** CustomTypeData */
+        CustomTypeData: {
+            /** Archived */
+            archived: boolean;
+            /** Color */
+            color: string;
+            /** Description */
+            description: string;
+            /** Fields */
+            fields: components["schemas"]["CustomFieldDTO"][];
+            /** Icon */
+            icon: string;
+            /** Name */
+            name: string;
+            /** Sort Order */
+            sort_order: number;
+        };
+        /** CustomTypeWrite */
+        CustomTypeWrite: {
+            data: components["schemas"]["CustomTypeData"];
+            /** Expected Instance Id */
+            expected_instance_id: string;
+            /**
+             * Expected State
+             * @enum {string}
+             */
+            expected_state: "absent" | "active" | "deleted";
+            /** Expected Sync Seq */
+            expected_sync_seq: number;
+        };
         /** DiaryConflictResponse */
         DiaryConflictResponse: {
             /** Content Hash */
@@ -1173,6 +1384,8 @@ export interface components {
             /** Protocol Version */
             protocol_version: number;
         };
+        /** @enum {string} */
+        Source: "manual" | "external";
         /** SyncHostInfoResponse */
         SyncHostInfoResponse: {
             /** Enabled */
@@ -1272,6 +1485,7 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        Value: string | number;
         /** ValueFilamentDTO */
         ValueFilamentDTO: {
             /** From Value Id */
@@ -1440,6 +1654,166 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CommitmentDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_entries_api_v1_custom_records_entries_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomRecordDTO"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    save_entry_api_v1_custom_records_entries__key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomRecordWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomRecordDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_types_api_v1_custom_records_types_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDTO"][];
+                };
+            };
+        };
+    };
+    save_type_api_v1_custom_records_types__key__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CustomTypeWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomTypeDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_item_api_v1_custom_records__collection___key__delete: {
+        parameters: {
+            query: {
+                expected_state: "absent" | "active" | "deleted";
+                expected_sync_seq: number;
+                expected_instance_id: string;
+            };
+            header?: never;
+            path: {
+                collection: "types" | "entries";
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
                 };
             };
             /** @description Validation Error */

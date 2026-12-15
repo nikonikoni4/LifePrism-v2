@@ -194,6 +194,8 @@ def test_http_api_security_host_auth_cors_errors_and_diary_lifecycle(tmp_path: P
             "value_scenarios",
             "value_filaments",
             "commitments",
+            "custom_record_types",
+            "custom_records",
         }
 
         # P2-7: Uniform {code, detail} error envelope across 400, 404, 405, 422

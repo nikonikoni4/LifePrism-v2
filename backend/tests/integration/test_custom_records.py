@@ -1,0 +1,178 @@
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from lifeprism.adapters.http.app import create_http_app
+from lifeprism.bootstrap import AppContainer
+from lifeprism.contexts.custom_records.infra.sqlite import RecordsSyncAdapter
+from lifeprism.infra.config import Settings
+from lifeprism.shared import InstanceId, UtcTimestamp, ValidationError
+
+ROOT = "/api/v1/custom-records"
+
+
+def baseline(instance: str, seq: int = 0) -> dict[str, Any]:
+    return dict(
+        expected_instance_id=instance,
+        expected_state="active" if seq else "absent",
+        expected_sync_seq=seq,
+    )
+
+
+def entry(instance: str, seq: int = 0, **values: object) -> dict[str, Any]:
+    return dict(
+        **baseline(instance, seq),
+        data=dict(
+            type_id="quick-note",
+            occurred_at="2026-12-15T01:00:00.000000Z",
+            content_md="",
+            value_snapshot="live",
+            fields=values,
+        ),
+        remove=[],
+        transcripts={},
+    )
+
+
+def test_records_schema_history_and_stale_write(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
+        c: Any = client
+        instance = app.db.instance_id
+        types = ROOT + "/types"
+        url = ROOT + "/entries/first"
+        starter = c.get(types).json()[0]
+        assert starter["name"] == "随手记"
+        assert c.put(url, json=entry(instance)).status_code == 400
+        key = types + "/quick-note"
+        data = {k: v for k, v in starter.items() if k not in ("id", "sync_seq", "source_kind")}
+        field: dict[str, Any] = dict(
+            field_key="pages",
+            display_name="页数",
+            kind="integer",
+            active=True,
+            highlight=True,
+            unit="页",
+        )
+        data["fields"] = [field]
+        body: dict[str, Any] = dict(**baseline(instance, starter["sync_seq"]), data=data)
+        saved = c.put(key, json=body)
+        assert saved.status_code == 200, saved.text
+        assert c.put(key, json=body).status_code == 409
+        for invalid in [0.5, "3"]:
+            assert c.put(url, json=entry(instance, pages=invalid)).status_code == 400
+        for invalid in [True, None]:
+            assert c.put(url, json=entry(instance, pages=invalid)).status_code == 422
+        created = c.put(url, json=entry(instance, pages=0))
+        assert created.status_code == 200, created.text
+        assert c.put(url, json=entry(instance, pages=1)).status_code == 409
+        body.update(baseline(instance, saved.json()["sync_seq"]))
+        field["kind"] = "float"
+        assert c.put(key, json=body).status_code == 400
+        field.update(kind="integer", active=False, highlight=False, display_name="旧页数")
+        disabled = c.put(key, json=body)
+        assert disabled.status_code == 200, disabled.text
+        seq = created.json()["sync_seq"]
+        assert c.put(url, json=entry(instance, seq, pages=4)).status_code == 400
+        update = entry(instance, seq, pages=0)
+        update["data"]["content_md"] = "**读完**"
+        final = c.put(url, json=update)
+        assert final.status_code == 200
+        assert c.get(ROOT + "/entries").json()[0]["fields"] == {"pages": 0}
+        params = baseline(instance, disabled.json()["sync_seq"])
+        assert c.delete(key, params=params).status_code == 400
+        assert c.delete(url, params=baseline(instance, final.json()["sync_seq"])).status_code == 200
+        assert c.delete(key, params=params).status_code == 200
+        assert c.get(types).json() == []
+        assert c.get(ROOT + "/entries").json() == []
+
+
+def test_audio_only_transcript_and_atomic_cleanup(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
+        c: Any = client
+        c.get(ROOT + "/types")
+        instance = app.db.instance_id
+        media = app.media_service
+        audio = media.attach_bytes(
+            owner_type="custom_record",
+            owner_id="memo",
+            data=b"test",
+            media_kind="audio",
+            ext="m4a",
+            mime_type="audio/mp4",
+        )
+        body = entry(instance)
+        body["transcripts"] = {audio.id: "wind"}
+        body["media_order"] = [audio.id]
+        url = ROOT + "/entries/memo"
+        res = c.put(url, json=body)
+        assert res.status_code == 200, res.text
+        assert media.list_for_owner("custom_record", "memo")[0].transcript_text == "wind"
+        seq = res.json()["sync_seq"]
+        update = entry(instance, seq)
+        update["media_order"] = ["foreign"]
+        assert c.put(url, json=update).status_code == 400
+        update["media_order"] = []
+        update["remove"] = [audio.id]
+        assert c.put(url, json=update).status_code == 400
+        assert len(media.list_for_owner("custom_record", "memo")) == 1
+        assert c.delete(url, params=baseline(instance, seq)).status_code == 200
+        assert media.list_for_owner("custom_record", "memo") == []
+
+
+def test_schema_authority_and_lww_echo_suppression(tmp_path: Path) -> None:
+    peer = InstanceId("ios#0123456789ab")
+    with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+        starter = app.records_service.types()[0]
+        types = RecordsSyncAdapter("custom_record_types")
+        entries = RecordsSyncAdapter("custom_records")
+        with app.db.transaction() as conn:
+            assert list(
+                types.iter_changes(
+                    conn, since_seq=0, upper_seq=starter.sync_seq, target_peer_id=peer
+                )
+            ) == [starter]
+            forged = replace(
+                starter,
+                updated_by=peer,
+                updated_at=UtcTimestamp("2099-01-01T00:00:00.000000Z"),
+                payload=dict(starter.payload, name="changed"),
+            )
+            with pytest.raises(ValidationError):
+                types.apply_row(
+                    conn, forged, peer_instance_id=peer, next_sync_seq=app.db.next_sync_seq
+                )
+            remote = replace(
+                starter,
+                table="custom_records",
+                pk="synced",
+                updated_by=peer,
+                payload=dict(
+                    type_id=starter.pk,
+                    source_kind="manual",
+                    occurred_at=starter.created_at,
+                    content_md="hello",
+                    value_snapshot="",
+                    fields_json="{}",
+                ),
+            )
+            for count in (1, 0):
+                outcome = entries.apply_row(
+                    conn, remote, peer_instance_id=peer, next_sync_seq=app.db.next_sync_seq
+                )
+                assert outcome.mutated == count
+            assert not entries.extract_changes(conn, 0, peer)
+            assert len(entries.extract_changes(conn, 0, InstanceId("other"))) == 1
+        assert app.records_service.entries(10, 0)[0].payload["content_md"] == "hello"

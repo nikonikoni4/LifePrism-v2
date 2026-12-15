@@ -1,0 +1,211 @@
+.cr-text {
+  min-width: 0;
+}
+.cr-text-line,
+.cr-text-line button,
+.cr-writer header,
+.cr-writer footer,
+.cr-switch,
+.cr-format,
+.cr-writer button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cr-text-line {
+  min-height: 24px;
+  font-size: 14px;
+  color: #60625d;
+}
+.cr-text-line span {
+  overflow-wrap: anywhere;
+}
+.cr-text-line small {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.cr-text-line button {
+  white-space: nowrap;
+  padding: 4px 6px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.cr-text-line button:hover,
+.cr-format button:hover {
+  background: #eaeae4;
+}
+.cr-text > textarea:not([hidden]),
+.cr-text-excerpt {
+  display: block;
+  margin-top: 6px;
+}
+.cr-dialog .cr-text > textarea {
+  resize: none;
+  field-sizing: content;
+  scrollbar-width: thin;
+}
+.cr-body-input {
+  min-height: calc(4lh + 20px);
+  max-height: calc(6lh + 20px);
+}
+.cr-field-input {
+  min-height: calc(1lh + 20px);
+  max-height: calc(5lh + 20px);
+}
+.cr-text-excerpt {
+  max-height: 14em;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.cr-reading {
+  line-height: 1.85;
+}
+.cr-reading :is(p, li) {
+  white-space: pre-wrap;
+}
+.cr-reading > * + * {
+  margin-top: 0.9em;
+}
+.cr-reading pre {
+  padding: 14px 18px;
+  border-radius: 10px;
+  background: #f2f3ef;
+}
+.cr-reading table {
+  max-width: 100%;
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+.cr-reading :is(td, th) {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+}
+.cr-writer[open] {
+  margin: auto;
+  width: min(88vw, 1220px);
+  height: 87vh;
+  padding: 0;
+  overflow: hidden;
+  background: #fffefa;
+  color: var(--ink);
+  border-radius: 20px;
+  box-shadow: 0 18px 80px #241e142b;
+  display: flex;
+  flex-direction: column;
+}
+.cr-writer::backdrop {
+  background: #37393450;
+  backdrop-filter: blur(8px);
+}
+.cr-writer header,
+.cr-writer footer {
+  background: var(--paper);
+  padding: 16px 26px;
+  flex-shrink: 0;
+  gap: 18px;
+}
+.cr-writer header {
+  border-bottom: 1px solid var(--line);
+  min-height: 70px;
+}
+.cr-writer header h2 {
+  font: 21px var(--serif);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  padding-left: 18px;
+  border-left: 1px solid var(--line);
+}
+.cr-writer header button {
+  font-size: 14px;
+  white-space: nowrap;
+  color: #656962;
+}
+.cr-switch {
+  margin-left: auto;
+  background: #eaece6;
+  padding: 4px;
+  border-radius: 10px;
+  gap: 0;
+}
+.cr-switch button {
+  padding: 6px 14px;
+  border-radius: 7px;
+}
+.cr-switch button[aria-pressed='true'] {
+  background: #fff;
+  color: var(--accent);
+  box-shadow: 0 1px 4px #161d0e10;
+}
+.cr-format {
+  padding: 10px max(30px, calc((100% - 830px) / 2));
+  color: #676b64;
+  border-bottom: 1px solid #eeeeea;
+}
+.cr-format button {
+  padding: 8px;
+  border-radius: 7px;
+}
+.cr-format button:nth-child(3),
+.cr-format button:nth-child(5) {
+  margin-left: 12px;
+}
+.cr-root .cr-dialog .cr-writer textarea,
+.cr-writer .cr-preview {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  overflow: auto;
+  padding: 32px max(38px, calc((100% - 820px) / 2)) 72px;
+  font: 17px/2 var(--font-sans-ui);
+  scrollbar-width: thin;
+}
+.cr-writer .cr-reading {
+  font-size: 17px;
+}
+.cr-writer .cr-reading h1 {
+  font-size: 28px;
+}
+.cr-writer footer {
+  border-top: 1px solid var(--line);
+  padding-block: 13px;
+}
+.cr-writer footer small {
+  margin-right: auto;
+}
+.cr-writer footer span {
+  color: var(--muted);
+  font-size: 13px;
+}
+.cr-card .cr-attributes > div:has(.cr-short-text) {
+  min-width: 0;
+  max-width: 100%;
+}
+.cr-root .cr-card .cr-attributes strong.cr-short-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 850px) {
+  .cr-writer[open] {
+    width: 95vw;
+    height: 93vh;
+  }
+  .cr-writer header,
+  .cr-writer footer {
+    padding: 12px 18px;
+    gap: 10px;
+  }
+  .cr-writer footer span {
+    display: none;
+  }
+}

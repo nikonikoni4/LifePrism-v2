@@ -52,6 +52,8 @@ export const IPC_CHANNELS = {
   VALUES_CREATE_FILAMENT: 'lifeprism:values:createFilament',
   VALUES_DELETE_FILAMENT: 'lifeprism:values:deleteFilament',
 
+  RECORDS_LOAD: 'lifeprism:records:load',
+  RECORDS_CHANGE: 'lifeprism:records:change',
   COMMITMENTS_LIST: 'lifeprism:commitments:list',
   COMMITMENTS_CREATE: 'lifeprism:commitments:create',
   COMMITMENTS_UPDATE: 'lifeprism:commitments:update',

@@ -16,6 +16,8 @@ import {
 } from '@bridge/schemas';
 import type {
   BackendHealthDto,
+  RecordsData,
+  RecordChange,
   CommitmentDto,
   CommitmentListDto,
   CommitmentStatus,
@@ -1174,6 +1176,51 @@ export class LocalApiClient {
       );
     }
     return { connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async loadRecords(): Promise<RecordsData> {
+    const conn = this.requireConnection();
+    const base = '/api/v1/custom-records';
+    const types = await this.requestJson<RecordsData['types']>(conn, 'GET', base + '/types');
+    if (types.status !== 200) throw new LocalApiError('RECORDS_LOAD', '加载记录类型失败', types.status);
+    const entries: RecordsData['entries'] = [];
+    const limit = 100;
+    for (;;) {
+      const page = await this.requestJson<RecordsData['entries']>(
+        conn, 'GET', base + '/entries?limit=' + limit + '&offset=' + entries.length,
+      );
+      if (page.status !== 200) throw new LocalApiError('RECORDS_LOAD', '加载记录失败', page.status);
+      entries.push(...page.data);
+      if (page.data.length < limit) break;
+    }
+    this.verifyStillSameConnection(conn);
+    return { types: types.data, entries };
+  }
+
+  async changeRecord(input: RecordChange): Promise<void> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const baseline = {
+      expected_state: input.syncSeq ? 'active' : 'absent',
+      expected_sync_seq: input.syncSeq,
+      expected_instance_id: input.expectedInstanceId,
+    };
+    const collection = input.action === 'delete' ? input.collection : input.action === 'type' ? 'types' : 'entries';
+    const path = '/api/v1/custom-records/' + collection + '/' + encodeURIComponent(input.id);
+    const response = input.action === 'delete'
+      ? await this.requestJson(conn, 'DELETE', path + '?' + new URLSearchParams({
+          ...baseline, expected_sync_seq: String(input.syncSeq),
+        }))
+      : await this.requestJson(conn, 'PUT', path, {
+          ...baseline,
+          data: input.data,
+          ...(input.action === 'entry' ? { remove: input.remove, media_order: input.media_order, transcripts: input.transcripts } : {}),
+        });
+    this.verifyStillSameConnection(conn);
+    if (response.status !== 200) {
+      throw new LocalApiError('RECORDS_CHANGE', response.status === 409
+        ? '记录已变更，请保留当前内容并重新打开最新版本。'
+        : this.extractErrorDetail(response.data, '记录保存失败'), response.status);
+    }
   }
 
   // ==================== Commitments ====================

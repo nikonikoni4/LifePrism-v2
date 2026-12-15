@@ -12,6 +12,8 @@ from lifeprism.contexts.commitments.infra import (
     CommitmentSyncAdapter,
     SqliteCommitmentRepository,
 )
+from lifeprism.contexts.custom_records.application.service import RecordsService
+from lifeprism.contexts.custom_records.infra.sqlite import RecordsRepository, RecordsSyncAdapter
 from lifeprism.contexts.diary.application import (
     DiaryMirrorService,
     DiaryMirrorSyncBridge,
@@ -76,6 +78,7 @@ class AppContainer:
     mood_service: MoodService
     values_service: ValuesService
     commitment_service: CommitmentService
+    records_service: RecordsService
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
@@ -222,6 +225,8 @@ class AppContainer:
                     ValueScenarioSyncAdapter(),
                     ValueFilamentSyncAdapter(),
                     CommitmentSyncAdapter(),
+                    RecordsSyncAdapter("custom_record_types"),
+                    RecordsSyncAdapter("custom_records"),
                     media_sync_adapter,
                 ),
                 blob_providers=(media_sync_adapter,),
@@ -263,6 +268,9 @@ class AppContainer:
                 mood_service=mood_service,
                 values_service=values_service,
                 commitment_service=commitment_service,
+                records_service=RecordsService(
+                    RecordsRepository(db), db, db.clock, db.instance_id, media_service
+                ),
                 blob_store=blob_store,
                 sync_store=sync_store,
                 sync_engine=sync_engine,

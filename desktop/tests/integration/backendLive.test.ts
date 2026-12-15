@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { BackendStatusDto } from '@bridge/types';
 import {
+  recordChangeSchema,
   diaryDeleteRequestSchema,
   diaryDraftSaveSchema,
   diarySaveRequestSchema,
@@ -209,6 +210,36 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
 
       const batchAfterDelete = await api.listMedia({ ownerType: 'mood_entry' });
       expect(batchAfterDelete.some((m) => m.owner_id === preMoodId)).toBe(false);
+
+      // Exercise the generated records contract with the live isolated backend.
+      const records = await api.loadRecords();
+      expect(records.types[0]?.name).toBe('随手记');
+      const guard = { connectionGen: started.connectionGen, expectedInstanceId: health.instance_id };
+      const note = recordChangeSchema.parse({
+        ...guard,
+        id: 'record-e2e',
+        action: 'entry',
+        syncSeq: 0,
+        data: {
+          type_id: records.types[0]!.id,
+          occurred_at: '2026-12-15T11:00:00.000000Z',
+          content_md: '随手写下 **一句话**',
+          fields: {},
+          value_snapshot: '专注',
+        },
+        remove: [],
+        media_order: [],
+        transcripts: {},
+      });
+      await api.changeRecord(note);
+      await expect(api.changeRecord(note)).rejects.toThrow('记录已变更');
+      const savedRecord = (await api.loadRecords()).entries[0]!;
+      expect(savedRecord.value_snapshot).toBe('专注');
+      await api.changeRecord({
+        ...guard, id: savedRecord.id, action: 'delete',
+        collection: 'entries', syncSeq: savedRecord.sync_seq,
+      });
+      expect((await api.loadRecords()).entries).toEqual([]);
     } finally {
       await manager.stop();
       expect(manager.getStatus().state).toBe('stopped');

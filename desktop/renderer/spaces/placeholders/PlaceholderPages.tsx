@@ -16,11 +16,6 @@ function makePlaceholder(title: string, description: string) {
   return Page;
 }
 
-export const RecordsPlaceholderPage = makePlaceholder(
-  '自定义记录（待接入）',
-  '四段式 Apple 手记模型（媒体 + 轻量 MD + text/integer/float 字段 + 外部导入隔离区）。',
-);
-
 export const ActivityPlaceholderPage = makePlaceholder(
   '电脑活动（待接入）',
   'Windows 窗口采集 + 独立 AI 分类 Workflow + 时间线/使用统计/分类管理/本地截图浏览。',

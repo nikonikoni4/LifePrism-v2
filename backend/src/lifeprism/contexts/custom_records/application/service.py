@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Protocol
+
+from lifeprism.contexts.custom_records.domain.model import (
+    ENTRIES,
+    TYPES,
+    Entry,
+    RecordType,
+    Table,
+    check,
+    decode,
+)
+from lifeprism.shared import (
+    ClockPort,
+    ExpectedVersion,
+    InstanceId,
+    NotFoundError,
+    SyncRow,
+    UnitOfWork,
+    VersionSnapshot,
+    hlc_next,
+    verify_expected_version,
+)
+
+
+class Repository(Protocol):
+    def types(self) -> list[SyncRow]: ...
+    def entries(self, limit: int, offset: int) -> list[SyncRow]: ...
+    def has_entries(self, key: str) -> bool: ...
+    def get(self, table: Table, key: str) -> SyncRow | None: ...
+    def save(self, row: SyncRow) -> SyncRow: ...
+
+
+class Attachment(Protocol):
+    @property
+    def id(self) -> str: ...
+    @property
+    def media_kind(self) -> str: ...
+
+
+class Media(Protocol):
+    def list_for_owner(self, owner_type: str, owner_id: str) -> Sequence[Attachment]: ...
+    def delete_for_owner(self, owner_type: str, owner_id: str) -> int: ...
+    def delete_attachment(self, attachment_id: str) -> bool: ...
+    def update_sort_order(self, attachment_id: str, sort_order: int) -> object: ...
+    def update_transcript(self, attachment_id: str, transcript_text: str | None) -> object: ...
+
+
+class RecordsService:
+    def __init__(
+        self,
+        repo: Repository,
+        uow: UnitOfWork,
+        clock: ClockPort,
+        instance: InstanceId,
+        media: Media,
+    ) -> None:
+        self._repo = repo
+        self._uow = uow
+        self._clock = clock
+        self._instance = instance
+        self._media = media
+
+    def types(self) -> list[SyncRow]:
+        with self._uow.transaction():
+            # A tombstone counts as seeded: deleting the starter type is permanent.
+            if self._repo.get(TYPES, "quick-note") is None:
+                self._write(
+                    TYPES,
+                    "quick-note",
+                    RecordType("随手记", "", "NotebookPen", "#437765", "manual", False, 0, ()),
+                    None,
+                )
+            return self._repo.types()
+
+    def entries(self, limit: int, offset: int) -> list[SyncRow]:
+        return self._repo.entries(limit, offset)
+
+    def _baseline(self, table: Table, key: str, expected: ExpectedVersion) -> SyncRow | None:
+        old = self._repo.get(table, key)
+        actual = VersionSnapshot(
+            resource_type=table,
+            resource_id=key,
+            instance_id=self._instance,
+            state="absent" if not old else "deleted" if old.is_deleted else "active",
+            sync_seq=old.sync_seq if old else 0,
+            deleted_at=old.deleted_at if old else None,
+        )
+        verify_expected_version(expected=expected, actual=actual)
+        if old:
+            check(not old.is_deleted and old.payload["source_kind"] == "manual", "该项目只读")
+        return old
+
+    def _write(
+        self,
+        table: Table,
+        key: str,
+        item: RecordType | Entry,
+        old: SyncRow | None,
+        *,
+        delete: bool = False,
+    ) -> SyncRow:
+        now = hlc_next(self._clock.now_utc(), old.updated_at if old else None)
+        return self._repo.save(
+            SyncRow(
+                table=table,
+                pk=key,
+                payload=item.payload(),
+                created_at=old.created_at if old else now,
+                updated_at=now,
+                updated_by=self._instance,
+                deleted_at=now if delete else None,
+            )
+        )
+
+    def save_type(self, key: str, item: RecordType, expected: ExpectedVersion) -> SyncRow:
+        with self._uow.transaction():
+            old = self._baseline(TYPES, key, expected)
+            check(item.source_kind == "manual", "外部导入只读")
+            if old:
+                previous = decode(old)
+                if isinstance(previous, RecordType):
+                    item.validate_change(previous)
+            check(
+                not any(
+                    row.pk != key
+                    and row.payload["name"] == item.name
+                    and row.payload["source_kind"] == "manual"
+                    for row in self._repo.types()
+                ),
+                "已有同名类型",
+            )
+            return self._write(TYPES, key, item, old)
+
+    def save_entry(
+        self,
+        key: str,
+        item: Entry,
+        expected: ExpectedVersion,
+        remove: list[str],
+        transcripts: dict[str, str],
+        media_order: list[str] | None,
+    ) -> SyncRow:
+        with self._uow.transaction():
+            old = self._baseline(ENTRIES, key, expected)
+            previous = decode(old) if old else None
+            check(
+                item.source_kind == "manual"
+                and (not old or old.payload["type_id"] == item.type_id),
+                "不能更换记录类型",
+            )
+            row = self._repo.get(TYPES, item.type_id)
+            if not row or row.is_deleted:
+                raise NotFoundError("找不到记录类型")
+            schema = decode(row)
+            if not isinstance(schema, RecordType):
+                raise NotFoundError("记录类型无效")
+            check(not schema.archived or old is not None, "类型已归档")
+            item.validate_fields(schema, previous if isinstance(previous, Entry) else None)
+            attachments = {
+                a.id: a.media_kind for a in self._media.list_for_owner("custom_record", key)
+            }
+            for attachment_id in set(remove):
+                check(attachment_id in attachments, "附件不属于当前记录")
+                self._media.delete_attachment(attachment_id)
+                del attachments[attachment_id]
+            if media_order is not None:
+                check(
+                    len(media_order) == len(attachments) and set(media_order) == attachments.keys(),
+                    "附件已发生变化。请重新打开记录",
+                )
+                for index, attachment_id in enumerate(media_order):
+                    self._media.update_sort_order(attachment_id, index)
+            for attachment_id, text in transcripts.items():
+                check(attachments.get(attachment_id) == "audio", "录音不存在")
+                self._media.update_transcript(attachment_id, text)
+            check(
+                bool(item.content_md.strip() or item.fields or attachments),
+                "请填写正文、字段或添加媒体",
+            )
+            return self._write(ENTRIES, key, item, old)
+
+    def delete(self, table: Table, key: str, expected: ExpectedVersion) -> None:
+        with self._uow.transaction():
+            row = self._baseline(table, key, expected)
+            if not row:
+                raise NotFoundError("未找到记录")
+            if table == TYPES:
+                check(not self._repo.has_entries(key), "类型下仍有记录。请改用归档")
+            else:
+                self._media.delete_for_owner("custom_record", key)
+            self._write(table, key, decode(row), row, delete=True)

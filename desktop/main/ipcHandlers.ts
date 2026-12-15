@@ -5,6 +5,7 @@ import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from '
 import { z } from 'zod';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
 import {
+  recordChangeSchema,
   diaryConflictIntentListSchema,
   diaryConflictIntentLookupSchema,
   diaryConflictIntentSchema,
@@ -685,6 +686,19 @@ export function registerIpcHandlers(deps: {
     );
     emitScopedChange(res.connectionGen, res.instanceId, 'values');
     return { deleted: true };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.RECORDS_LOAD, (event) => {
+    authorizeSender(event, ['main']);
+    return apiClient.loadRecords();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.RECORDS_CHANGE, async (event, raw: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = recordChangeSchema.parse(raw);
+    await apiClient.changeRecord(input);
+    emitScopedChange(input.connectionGen, input.expectedInstanceId, 'records');
+    emitScopedChange(input.connectionGen, input.expectedInstanceId, 'media');
   });
 
   // ==================== Commitments ====================

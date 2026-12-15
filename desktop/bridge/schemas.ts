@@ -399,3 +399,53 @@ export const moodDeleteResponseSchema = z.object({
   id: identifierSchema,
   deleted: z.boolean(),
 });
+
+const recordGuard = {
+  id: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/),
+  connectionGen: safeNonNegIntSchema,
+  expectedInstanceId: instanceIdSchema,
+  syncSeq: safeNonNegIntSchema,
+};
+const fieldKey = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
+export const recordChangeSchema = z.discriminatedUnion('action', [
+  z.strictObject({
+    ...recordGuard,
+    action: z.literal('type'),
+    data: z.strictObject({
+      name: z.string().trim().min(1).max(60),
+      description: z.string().max(500),
+      icon: z.string().regex(/^[a-zA-Z]{1,32}$/),
+      color: z.string().regex(/^#[a-fA-F0-9]{6}$/),
+      archived: z.boolean(),
+      sort_order: safeNonNegIntSchema.max(2147483647),
+      fields: z.array(z.strictObject({
+        field_key: fieldKey,
+        display_name: z.string().trim().min(1).max(60),
+        kind: z.enum(['text', 'integer', 'float']),
+        unit: z.string().max(20),
+        active: z.boolean(),
+        highlight: z.boolean(),
+      })),
+    }),
+  }),
+  z.strictObject({
+    ...recordGuard,
+    action: z.literal('entry'),
+    data: z.strictObject({
+      type_id: identifierSchema,
+      occurred_at: z.iso.datetime({ precision: 6 }),
+      content_md: z.string().max(100000),
+      value_snapshot: z.string().max(1000),
+      fields: z.record(fieldKey, z.union([z.string(), z.number()])),
+    }),
+    remove: z.array(identifierSchema),
+    media_order: z.array(identifierSchema),
+    transcripts: z.record(identifierSchema, z.string()),
+  }),
+  z.strictObject({
+    ...recordGuard,
+    action: z.literal('delete'),
+    collection: z.enum(['entries', 'types']),
+    syncSeq: safeNonNegIntSchema.min(1),
+  }),
+]);

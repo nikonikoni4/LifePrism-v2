@@ -125,6 +125,7 @@ function createMockBridge(initialEntry: DiaryEntryDto): DesktopBridgeApi {
       createFilament: vi.fn(),
       deleteFilament: vi.fn(),
     },
+    records: { load: vi.fn(), change: vi.fn() },
     commitments: {
       list: vi.fn().mockResolvedValue({ items: [], total: 0 }),
       create: vi.fn(),

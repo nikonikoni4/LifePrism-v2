@@ -1,2 +1,2 @@
 export { MediaStrip, type MediaStripProps } from './MediaStrip';
-export { mediaKeys, useCleanupOwnerMedia, useOwnerMedia, useOwnerTypeMedia } from './api';
+export { mediaKeys, usePickAndUploadMedia, useDeleteMedia, useCleanupOwnerMedia, useOwnerMedia, useOwnerTypeMedia } from './api';

@@ -140,6 +140,10 @@ const api: DesktopBridgeApi = {
         expectedInstanceId,
       }),
   },
+  records: {
+    load: () => ipcRenderer.invoke(IPC_CHANNELS.RECORDS_LOAD),
+    change: (input) => ipcRenderer.invoke(IPC_CHANNELS.RECORDS_CHANGE, input),
+  },
   commitments: {
     list: (status) => ipcRenderer.invoke(IPC_CHANNELS.COMMITMENTS_LIST, { status }),
     create: (input) => ipcRenderer.invoke(IPC_CHANNELS.COMMITMENTS_CREATE, input),
