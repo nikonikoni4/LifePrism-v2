@@ -7,6 +7,11 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Self
 
+from lifeprism.contexts.commitments.application import CommitmentService
+from lifeprism.contexts.commitments.infra import (
+    CommitmentSyncAdapter,
+    SqliteCommitmentRepository,
+)
 from lifeprism.contexts.diary.application import (
     DiaryMirrorService,
     DiaryMirrorSyncBridge,
@@ -46,14 +51,9 @@ from lifeprism.contexts.sync.domain import (
     MAX_PUSH_PAGES_PER_ROUND,
 )
 from lifeprism.contexts.sync.infra import SqlitePairedPeerRepository, SqliteSyncStore
-from lifeprism.contexts.values_commitments.application import (
-    CommitmentService,
-    ValuesService,
-)
-from lifeprism.contexts.values_commitments.infra import (
-    CommitmentSyncAdapter,
+from lifeprism.contexts.values.application import ValuesService
+from lifeprism.contexts.values.infra import (
     CoreValueSyncAdapter,
-    SqliteCommitmentRepository,
     SqliteValuesRepository,
     ValueFilamentSyncAdapter,
     ValueScenarioSyncAdapter,

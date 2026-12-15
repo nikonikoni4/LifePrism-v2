@@ -2125,7 +2125,7 @@
         },
         "summary": "List Commitments",
         "tags": [
-          "values-commitments"
+          "commitments"
         ]
       },
       "post": {
@@ -2164,7 +2164,7 @@
         },
         "summary": "Create Commitment",
         "tags": [
-          "values-commitments"
+          "commitments"
         ]
       }
     },
@@ -2199,7 +2199,7 @@
         },
         "summary": "Delete Commitment",
         "tags": [
-          "values-commitments"
+          "commitments"
         ]
       },
       "patch": {
@@ -2249,7 +2249,7 @@
         },
         "summary": "Update Commitment",
         "tags": [
-          "values-commitments"
+          "commitments"
         ]
       }
     },
@@ -4203,7 +4203,7 @@
         },
         "summary": "Create Core Value",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       }
     },
@@ -4244,7 +4244,7 @@
         },
         "summary": "Create Value Filament",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       }
     },
@@ -4279,7 +4279,7 @@
         },
         "summary": "Delete Value Filament",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       }
     },
@@ -4314,7 +4314,7 @@
         },
         "summary": "Delete Value Scenario",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       },
       "patch": {
@@ -4364,7 +4364,7 @@
         },
         "summary": "Update Value Scenario",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       }
     },
@@ -4385,7 +4385,7 @@
         },
         "summary": "Get Values Universe",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       }
     },
@@ -4420,7 +4420,7 @@
         },
         "summary": "Delete Core Value",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       },
       "patch": {
@@ -4470,7 +4470,7 @@
         },
         "summary": "Update Core Value",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       }
     },
@@ -4522,7 +4522,7 @@
         },
         "summary": "Create Value Scenario",
         "tags": [
-          "values-commitments"
+          "values"
         ]
       }
     }

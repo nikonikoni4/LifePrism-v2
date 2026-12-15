@@ -1,21 +1,17 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal
-
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, Field
 
 from lifeprism.bootstrap import AppContainer
-from lifeprism.contexts.values_commitments.domain import (
-    Commitment,
-    CommitmentStatus,
+from lifeprism.contexts.values.domain import (
     CoreValue,
     ScenarioKind,
     ValueFilament,
     ValueScenario,
 )
 
-router = APIRouter(prefix="/api/v1", tags=["values-commitments"])
+router = APIRouter(prefix="/api/v1", tags=["values"])
 
 
 # ==================== DTOs ====================
@@ -117,33 +113,6 @@ class CreateFilamentRequest(BaseModel):
     tension: float = Field(default=0.75, ge=0.0, le=1.0)
 
 
-class CommitmentDTO(BaseModel):
-    id: str
-    content: str
-    value_label: str
-    status: CommitmentStatus
-    status_note: str
-    created_at: str
-    updated_at: str
-
-
-class CommitmentListResponse(BaseModel):
-    items: list[CommitmentDTO]
-    total: int
-
-
-class CreateCommitmentRequest(BaseModel):
-    content: str = Field(..., min_length=1, max_length=500)
-    value_label: str = Field(default="", max_length=120)
-
-
-class UpdateCommitmentRequest(BaseModel):
-    content: str | None = Field(default=None, min_length=1, max_length=500)
-    value_label: str | None = Field(default=None, max_length=120)
-    status: Literal["active", "completed", "archived"] | None = None
-    status_note: str | None = Field(default=None, max_length=300)
-
-
 # ==================== Converters ====================
 
 
@@ -189,18 +158,6 @@ def _to_filament_dto(fil: ValueFilament) -> ValueFilamentDTO:
         from_value_id=fil.from_value_id,
         to_value_id=fil.to_value_id,
         tension=fil.tension,
-    )
-
-
-def _to_commitment_dto(item: Commitment) -> CommitmentDTO:
-    return CommitmentDTO(
-        id=item.id,
-        content=item.content,
-        value_label=item.value_label,
-        status=item.status,
-        status_note=item.status_note,
-        created_at=str(item.created_at),
-        updated_at=str(item.updated_at),
     )
 
 
@@ -336,50 +293,4 @@ def create_value_filament(request: Request, body: CreateFilamentRequest) -> Valu
 @router.delete("/values/filaments/{filament_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_value_filament(request: Request, filament_id: str) -> Response:
     _container(request).values_service.delete_filament(filament_id)
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
-
-
-# ==================== Commitments Routes ====================
-
-
-@router.get("/commitments", response_model=CommitmentListResponse)
-def list_commitments(
-    request: Request,
-    status_filter: Annotated[CommitmentStatus | None, Query(alias="status")] = None,
-) -> CommitmentListResponse:
-    items = _container(request).commitment_service.list_commitments(status=status_filter)
-    return CommitmentListResponse(
-        items=[_to_commitment_dto(i) for i in items],
-        total=len(items),
-    )
-
-
-@router.post("/commitments", response_model=CommitmentDTO, status_code=status.HTTP_201_CREATED)
-def create_commitment(request: Request, body: CreateCommitmentRequest) -> CommitmentDTO:
-    created = _container(request).commitment_service.create_commitment(
-        content=body.content,
-        value_label=body.value_label,
-    )
-    return _to_commitment_dto(created)
-
-
-@router.patch("/commitments/{commitment_id}", response_model=CommitmentDTO)
-def update_commitment(
-    request: Request,
-    commitment_id: str,
-    body: UpdateCommitmentRequest,
-) -> CommitmentDTO:
-    updated = _container(request).commitment_service.update_commitment(
-        commitment_id,
-        content=body.content,
-        value_label=body.value_label,
-        status=body.status,
-        status_note=body.status_note,
-    )
-    return _to_commitment_dto(updated)
-
-
-@router.delete("/commitments/{commitment_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_commitment(request: Request, commitment_id: str) -> Response:
-    _container(request).commitment_service.delete_commitment(commitment_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

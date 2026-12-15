@@ -2,9 +2,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from lifeprism.contexts.values_commitments.domain.entities import (
-    Commitment,
-    CommitmentStatus,
+from lifeprism.contexts.values.domain.entities import (
     CoreValue,
     ValueFilament,
     ValueScenario,
@@ -27,13 +25,3 @@ class ValuesRepository(Protocol):
     def list_filaments(self) -> list[ValueFilament]: ...
     def get_filament(self, filament_id: str) -> ValueFilament | None: ...
     def save_filament(self, item: ValueFilament) -> ValueFilament: ...
-
-
-class CommitmentRepository(Protocol):
-    def list_commitments(
-        self,
-        *,
-        status: CommitmentStatus | None = None,
-    ) -> list[Commitment]: ...
-    def get_commitment(self, commitment_id: str) -> Commitment | None: ...
-    def save_commitment(self, item: Commitment) -> Commitment: ...

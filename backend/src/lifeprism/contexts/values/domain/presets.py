@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from lifeprism.contexts.values_commitments.domain.entities import ScenarioKind
+from lifeprism.contexts.values.domain.entities import ScenarioKind
 
 
 @dataclass(frozen=True, slots=True)

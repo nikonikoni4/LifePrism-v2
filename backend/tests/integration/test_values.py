@@ -73,48 +73,15 @@ def test_values_universe_lazy_presets_and_crud(tmp_path: Path) -> None:
         assert r_sc_upd.status_code == 200
         assert cast(dict[str, Any], r_sc_upd.json())["commitment"] == "先读懂基础概念再动手。"
 
+        # 4. Filament create & delete
+        other_val_id = str(values[0]["id"])
+        r_fil = client.post(
+            "/api/v1/values/filaments",
+            json={"from_value_id": val_id, "to_value_id": other_val_id, "tension": 0.8},
+        )
+        assert r_fil.status_code == 201
+        fil_id = str(cast(dict[str, Any], r_fil.json())["id"])
+        assert client.delete(f"/api/v1/values/filaments/{fil_id}").status_code == 204
+
         assert client.delete(f"/api/v1/values/scenarios/{sc_id}").status_code == 204
         assert client.delete(f"/api/v1/values/{val_id}").status_code == 204
-
-
-def test_commitments_lifecycle_crud(tmp_path: Path) -> None:
-    settings = Settings.for_testing(tmp_path / "data")
-    with AppContainer.build(settings, enable_diary_mirror=False) as container:
-        client = _make_client(container)
-
-        r_empty = client.get("/api/v1/commitments")
-        assert r_empty.status_code == 200
-        assert r_empty.json() == {"items": [], "total": 0}
-
-        r_create = client.post(
-            "/api/v1/commitments",
-            json={"content": "每天晚上十一点前放下手机。", "value_label": "健康"},
-        )
-        assert r_create.status_code == 201
-        item = cast(dict[str, Any], r_create.json())
-        cid = str(item["id"])
-        assert item["status"] == "active"
-        assert item["value_label"] == "健康"
-
-        # Complete -> Archive -> Filter -> Delete
-        r_done = client.patch(f"/api/v1/commitments/{cid}", json={"status": "completed"})
-        assert r_done.status_code == 200
-        assert cast(dict[str, Any], r_done.json())["status"] == "completed"
-
-        r_arch = client.patch(
-            f"/api/v1/commitments/{cid}",
-            json={"status": "archived", "status_note": "阶段调整"},
-        )
-        assert r_arch.status_code == 200
-        arch_body = cast(dict[str, Any], r_arch.json())
-        assert arch_body["status"] == "archived"
-        assert arch_body["status_note"] == "阶段调整"
-
-        r_filter = client.get("/api/v1/commitments?status=archived")
-        assert r_filter.status_code == 200
-        assert cast(dict[str, Any], r_filter.json())["total"] == 1
-
-        assert client.delete(f"/api/v1/commitments/{cid}").status_code == 204
-        r_after = client.get("/api/v1/commitments")
-        assert r_after.status_code == 200
-        assert cast(dict[str, Any], r_after.json())["total"] == 0

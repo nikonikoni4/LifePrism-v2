@@ -538,7 +538,7 @@ export function registerIpcHandlers(deps: {
     return res.result;
   });
 
-  // ==================== Values & Commitments ====================
+  // ==================== Values ====================
 
   const idSchema = z.string().trim().min(1).max(128);
   const connGuardFields = {
@@ -686,6 +686,8 @@ export function registerIpcHandlers(deps: {
     emitScopedChange(res.connectionGen, res.instanceId, 'values');
     return { deleted: true };
   });
+
+  // ==================== Commitments ====================
 
   ipcMain.handle(IPC_CHANNELS.COMMITMENTS_LIST, async (event, rawInput: unknown) => {
     authorizeSender(event, ['main']);

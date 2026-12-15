@@ -1,14 +1,12 @@
 from __future__ import annotations
 
-from lifeprism.contexts.values_commitments.application.service import (
-    CommitmentService,
+from lifeprism.contexts.values.application.service import (
     CoreValueWithScenarios,
     ValuesService,
     ValueUniverseSnapshot,
 )
 
 __all__ = [
-    "CommitmentService",
     "CoreValueWithScenarios",
     "ValueUniverseSnapshot",
     "ValuesService",

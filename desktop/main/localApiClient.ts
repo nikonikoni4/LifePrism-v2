@@ -998,7 +998,7 @@ export class LocalApiClient {
     return { result, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
   }
 
-  // ==================== Values & Commitments ====================
+  // ==================== Values ====================
 
   async getValuesUniverse(): Promise<ValueUniverseDto> {
     const conn = this.requireConnection();
@@ -1175,6 +1175,8 @@ export class LocalApiClient {
     }
     return { connectionGen: conn.connectionGen, instanceId: conn.instanceId };
   }
+
+  // ==================== Commitments ====================
 
   async listCommitments(status?: CommitmentStatus): Promise<CommitmentListDto> {
     const conn = this.requireConnection();
