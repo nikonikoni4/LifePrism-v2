@@ -361,8 +361,6 @@ export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, n
           stats={stats}
           mirrorEnabled={status.mirrorEnabled}
           reconcilingMirror={reconcilingMirror}
-          backLabel={nav.canGoBack ? (nav.backLabel ?? '返回') : null}
-          onGoBack={nav.goBack}
           onSelectDate={handleSelectDate}
           onReconcileMirror={() => void reconcileDateMirror(selectedDate, false)}
         />
@@ -385,11 +383,6 @@ export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, n
               stats={stats}
               mirrorEnabled={status.mirrorEnabled}
               reconcilingMirror={reconcilingMirror}
-              backLabel={nav.canGoBack ? (nav.backLabel ?? '返回') : null}
-              onGoBack={() => {
-                setMobileSidebarOpen(false);
-                nav.goBack();
-              }}
               onSelectDate={handleSelectDate}
               onReconcileMirror={() => void reconcileDateMirror(selectedDate, false)}
               onCloseMobile={() => setMobileSidebarOpen(false)}
@@ -410,6 +403,7 @@ export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, n
         streakDays={stats.currentStreak}
         deleting={deleting}
         onModeChange={setMode}
+        onExit={() => nav.pushTarget({ targetId: 'mindspace.entry', params: {} })}
         onContentChange={(next) => activeSessionRef.current?.updateContent(next)}
         onComposingChange={(composing) => activeSessionRef.current?.setComposing(composing)}
         onSaveNow={() => void activeSessionRef.current?.flushSaveNow()}

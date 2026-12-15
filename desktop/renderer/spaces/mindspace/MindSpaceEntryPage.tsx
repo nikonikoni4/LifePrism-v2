@@ -37,7 +37,7 @@ const PILLARS: readonly PillarItem[] = [
     metaphor: 'COMPASS',
     description: '追寻内心指南针，确定生命航向。',
     targetId: 'mindspace.values',
-    ready: false,
+    ready: true,
   },
   {
     id: 'commitment',
@@ -45,7 +45,7 @@ const PILLARS: readonly PillarItem[] = [
     metaphor: 'PATH',
     description: '言出必行，脚踏实地，坚定践行。',
     targetId: 'mindspace.commitments',
-    ready: false,
+    ready: true,
   },
 ];
 

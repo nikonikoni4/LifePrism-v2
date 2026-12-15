@@ -591,7 +591,7 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     good_sha = str(sha256_bytes(b"ok"))
 
     with _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as app:
-        assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3, 4, 5, 6]
+        assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3, 4, 5, 6, 7]
 
         bad_rows = [
             ("x1", "diary", "2026-12-08", good_sha, "exe", "png", "image/png", 1, "win#1", None),

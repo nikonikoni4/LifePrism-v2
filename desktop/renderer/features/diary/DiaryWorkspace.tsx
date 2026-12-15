@@ -12,6 +12,7 @@ import {
   Quote,
   RefreshCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import { DIARY_MAX_CONTENT_CHARS } from '@bridge/schemas';
 import { MediaStrip } from '@renderer/features/media';
@@ -33,6 +34,7 @@ interface DiaryWorkspaceProps {
   streakDays: number;
   deleting: boolean;
   onModeChange: (mode: DiaryViewMode) => void;
+  onExit?: () => void;
   onContentChange: (nextContent: string) => void;
   onComposingChange: (composing: boolean) => void;
   onSaveNow: () => void;
@@ -58,6 +60,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
   streakDays,
   deleting,
   onModeChange,
+  onExit,
   onContentChange,
   onComposingChange,
   onSaveNow,
@@ -298,6 +301,18 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
               </button>
             ))}
           </div>
+
+          {onExit && (
+            <button
+              type="button"
+              onClick={onExit}
+              aria-label="返回心灵空间"
+              title="返回心灵空间"
+              className="p-1.5 rounded-full text-[#6D6458] hover:text-[#2E2923] hover:bg-[#EBE5D8] transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </header>
 

@@ -117,6 +117,23 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
         reorderFactors: vi.fn(async () => []),
         deleteFactor: vi.fn(),
       },
+      values: {
+        getUniverse: vi.fn().mockResolvedValue({ values: [], filaments: [] }),
+        createValue: vi.fn(),
+        updateValue: vi.fn(),
+        deleteValue: vi.fn(),
+        createScenario: vi.fn(),
+        updateScenario: vi.fn(),
+        deleteScenario: vi.fn(),
+        createFilament: vi.fn(),
+        deleteFilament: vi.fn(),
+      },
+      commitments: {
+        list: vi.fn().mockResolvedValue({ items: [], total: 0 }),
+        create: vi.fn(),
+        update: vi.fn(),
+        delete: vi.fn(),
+      },
       shell: { openExternalSafe: vi.fn(async () => ({ opened: true })) },
       window: {
         onFlushBeforeQuit: vi.fn((listener) => {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
+import { z } from 'zod';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
 import {
   diaryConflictIntentListSchema,
@@ -535,6 +536,207 @@ export function registerIpcHandlers(deps: {
     );
     emitScopedChange(res.connectionGen, res.instanceId, 'mood');
     return res.result;
+  });
+
+  // ==================== Values & Commitments ====================
+
+  const idSchema = z.string().trim().min(1).max(128);
+  const connGuardFields = {
+    connectionGen: z.number().int().nonnegative(),
+    expectedInstanceId: z.string().trim().min(1).max(128).optional(),
+  };
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_GET_UNIVERSE, async (event) => {
+    authorizeSender(event, ['main']);
+    return apiClient.getValuesUniverse();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_CREATE_VALUE, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({
+        keyword: z.string().trim().min(1).max(32),
+        english: z.string().max(48).optional(),
+        essence: z.string().max(400).optional(),
+        roman: z.string().max(16).optional(),
+        accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+        halo_rgb: z.string().max(32).optional(),
+        world_x: z.number().finite().optional(),
+        world_y: z.number().finite().optional(),
+        world_z: z.number().finite().optional(),
+        mobile_x: z.number().finite().optional(),
+        mobile_y: z.number().finite().optional(),
+        ...connGuardFields,
+      })
+      .parse(rawInput);
+    const res = await apiClient.createCoreValue(input);
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return res.item;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_UPDATE_VALUE, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({
+        valueId: idSchema,
+        keyword: z.string().trim().min(1).max(32).optional(),
+        english: z.string().max(48).optional(),
+        essence: z.string().max(400).optional(),
+        roman: z.string().max(16).optional(),
+        accent: z.string().regex(/^#[0-9A-Fa-f]{6}$/).optional(),
+        halo_rgb: z.string().max(32).optional(),
+        world_x: z.number().finite().optional(),
+        world_y: z.number().finite().optional(),
+        world_z: z.number().finite().optional(),
+        mobile_x: z.number().finite().optional(),
+        mobile_y: z.number().finite().optional(),
+        sort_order: z.number().int().nonnegative().optional(),
+        ...connGuardFields,
+      })
+      .parse(rawInput);
+    const res = await apiClient.updateCoreValue(input);
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return res.item;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_DELETE_VALUE, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z.object({ valueId: idSchema, ...connGuardFields }).parse(rawInput);
+    const res = await apiClient.deleteCoreValue(
+      input.valueId,
+      input.connectionGen,
+      input.expectedInstanceId,
+    );
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return { deleted: true };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_CREATE_SCENARIO, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({
+        valueId: idSchema,
+        kind: z.enum(['situation', 'role']),
+        context: z.string().trim().min(1).max(200),
+        commitment: z.string().trim().min(1).max(400),
+        practice: z.string().max(1000).optional(),
+        quadrant: z.number().int().min(0).max(3).optional(),
+        ...connGuardFields,
+      })
+      .parse(rawInput);
+    const res = await apiClient.createValueScenario(input);
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return res.item;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_UPDATE_SCENARIO, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({
+        scenarioId: idSchema,
+        kind: z.enum(['situation', 'role']).optional(),
+        context: z.string().trim().min(1).max(200).optional(),
+        commitment: z.string().trim().min(1).max(400).optional(),
+        practice: z.string().max(1000).optional(),
+        quadrant: z.number().int().min(0).max(3).optional(),
+        sort_order: z.number().int().nonnegative().optional(),
+        ...connGuardFields,
+      })
+      .parse(rawInput);
+    const res = await apiClient.updateValueScenario(input);
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return res.item;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_DELETE_SCENARIO, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z.object({ scenarioId: idSchema, ...connGuardFields }).parse(rawInput);
+    const res = await apiClient.deleteValueScenario(
+      input.scenarioId,
+      input.connectionGen,
+      input.expectedInstanceId,
+    );
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return { deleted: true };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_CREATE_FILAMENT, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({
+        from_value_id: idSchema,
+        to_value_id: idSchema,
+        tension: z.number().min(0).max(1).optional(),
+        ...connGuardFields,
+      })
+      .parse(rawInput);
+    const res = await apiClient.createValueFilament(input);
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return res.item;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.VALUES_DELETE_FILAMENT, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z.object({ filamentId: idSchema, ...connGuardFields }).parse(rawInput);
+    const res = await apiClient.deleteValueFilament(
+      input.filamentId,
+      input.connectionGen,
+      input.expectedInstanceId,
+    );
+    emitScopedChange(res.connectionGen, res.instanceId, 'values');
+    return { deleted: true };
+  });
+
+  ipcMain.handle(IPC_CHANNELS.COMMITMENTS_LIST, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({ status: z.enum(['active', 'completed', 'archived']).optional() })
+      .optional()
+      .parse(rawInput);
+    return apiClient.listCommitments(input?.status);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.COMMITMENTS_CREATE, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({
+        content: z.string().trim().min(1).max(500),
+        value_label: z.string().max(120).optional(),
+        ...connGuardFields,
+      })
+      .parse(rawInput);
+    const res = await apiClient.createCommitment(input);
+    emitScopedChange(res.connectionGen, res.instanceId, 'commitments');
+    return res.item;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.COMMITMENTS_UPDATE, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z
+      .object({
+        commitmentId: idSchema,
+        content: z.string().trim().min(1).max(500).optional(),
+        value_label: z.string().max(120).optional(),
+        status: z.enum(['active', 'completed', 'archived']).optional(),
+        status_note: z.string().max(300).optional(),
+        ...connGuardFields,
+      })
+      .parse(rawInput);
+    const res = await apiClient.updateCommitment(input);
+    emitScopedChange(res.connectionGen, res.instanceId, 'commitments');
+    return res.item;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.COMMITMENTS_DELETE, async (event, rawInput: unknown) => {
+    authorizeSender(event, ['main']);
+    const input = z.object({ commitmentId: idSchema, ...connGuardFields }).parse(rawInput);
+    const res = await apiClient.deleteCommitment(
+      input.commitmentId,
+      input.connectionGen,
+      input.expectedInstanceId,
+    );
+    emitScopedChange(res.connectionGen, res.instanceId, 'commitments');
+    return { deleted: true };
   });
 
   ipcMain.handle(IPC_CHANNELS.SHELL_OPEN_EXTERNAL_SAFE, async (event, rawInput: unknown) => {

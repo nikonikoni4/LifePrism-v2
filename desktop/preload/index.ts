@@ -114,6 +114,43 @@ const api: DesktopBridgeApi = {
         expectedInstanceId,
       }),
   },
+  values: {
+    getUniverse: () => ipcRenderer.invoke(IPC_CHANNELS.VALUES_GET_UNIVERSE),
+    createValue: (input) => ipcRenderer.invoke(IPC_CHANNELS.VALUES_CREATE_VALUE, input),
+    updateValue: (input) => ipcRenderer.invoke(IPC_CHANNELS.VALUES_UPDATE_VALUE, input),
+    deleteValue: (valueId, connectionGen, expectedInstanceId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VALUES_DELETE_VALUE, {
+        valueId,
+        connectionGen,
+        expectedInstanceId,
+      }),
+    createScenario: (input) => ipcRenderer.invoke(IPC_CHANNELS.VALUES_CREATE_SCENARIO, input),
+    updateScenario: (input) => ipcRenderer.invoke(IPC_CHANNELS.VALUES_UPDATE_SCENARIO, input),
+    deleteScenario: (scenarioId, connectionGen, expectedInstanceId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VALUES_DELETE_SCENARIO, {
+        scenarioId,
+        connectionGen,
+        expectedInstanceId,
+      }),
+    createFilament: (input) => ipcRenderer.invoke(IPC_CHANNELS.VALUES_CREATE_FILAMENT, input),
+    deleteFilament: (filamentId, connectionGen, expectedInstanceId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.VALUES_DELETE_FILAMENT, {
+        filamentId,
+        connectionGen,
+        expectedInstanceId,
+      }),
+  },
+  commitments: {
+    list: (status) => ipcRenderer.invoke(IPC_CHANNELS.COMMITMENTS_LIST, { status }),
+    create: (input) => ipcRenderer.invoke(IPC_CHANNELS.COMMITMENTS_CREATE, input),
+    update: (input) => ipcRenderer.invoke(IPC_CHANNELS.COMMITMENTS_UPDATE, input),
+    delete: (commitmentId, connectionGen, expectedInstanceId) =>
+      ipcRenderer.invoke(IPC_CHANNELS.COMMITMENTS_DELETE, {
+        commitmentId,
+        connectionGen,
+        expectedInstanceId,
+      }),
+  },
   shell: {
     openExternalSafe: (url) => ipcRenderer.invoke(IPC_CHANNELS.SHELL_OPEN_EXTERNAL_SAFE, { url }),
   },

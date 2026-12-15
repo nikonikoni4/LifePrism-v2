@@ -1,6 +1,8 @@
+import { commitmentsModule } from '@renderer/features/commitments/module';
 import { diaryModule } from '@renderer/features/diary/module';
 import { mediaModule } from '@renderer/features/media/module';
 import { moodModule } from '@renderer/features/mood/module';
+import { valuesModule } from '@renderer/features/values/module';
 import { homeSpace } from '@renderer/spaces/home/module';
 import { mindspaceSpace } from '@renderer/spaces/mindspace/module';
 import { placeholderSpaces } from '@renderer/spaces/placeholders/module';
@@ -72,6 +74,8 @@ export const REGISTERED_MODULES: readonly ModuleDeclaration[] = [
   mindspaceSpace,
   diaryModule,
   moodModule,
+  valuesModule,
+  commitmentsModule,
   mediaModule,
   placeholderSpaces,
   settingsSpace,

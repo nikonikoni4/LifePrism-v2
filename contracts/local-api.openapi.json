@@ -1,6 +1,341 @@
 {
   "components": {
     "schemas": {
+      "CommitmentDTO": {
+        "properties": {
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "completed",
+              "archived"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "status_note": {
+            "title": "Status Note",
+            "type": "string"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "value_label": {
+            "title": "Value Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "content",
+          "value_label",
+          "status",
+          "status_note",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "CommitmentDTO",
+        "type": "object"
+      },
+      "CommitmentListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CommitmentDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "CommitmentListResponse",
+        "type": "object"
+      },
+      "CoreValueDTO": {
+        "properties": {
+          "accent": {
+            "title": "Accent",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "english": {
+            "title": "English",
+            "type": "string"
+          },
+          "essence": {
+            "title": "Essence",
+            "type": "string"
+          },
+          "halo_rgb": {
+            "title": "Halo Rgb",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "keyword": {
+            "title": "Keyword",
+            "type": "string"
+          },
+          "mobile_x": {
+            "title": "Mobile X",
+            "type": "number"
+          },
+          "mobile_y": {
+            "title": "Mobile Y",
+            "type": "number"
+          },
+          "roman": {
+            "title": "Roman",
+            "type": "string"
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/ValueScenarioDTO"
+            },
+            "title": "Scenarios",
+            "type": "array"
+          },
+          "sort_order": {
+            "title": "Sort Order",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "world_x": {
+            "title": "World X",
+            "type": "number"
+          },
+          "world_y": {
+            "title": "World Y",
+            "type": "number"
+          },
+          "world_z": {
+            "title": "World Z",
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "roman",
+          "keyword",
+          "english",
+          "essence",
+          "accent",
+          "halo_rgb",
+          "world_x",
+          "world_y",
+          "world_z",
+          "mobile_x",
+          "mobile_y",
+          "sort_order",
+          "created_at",
+          "updated_at",
+          "scenarios"
+        ],
+        "title": "CoreValueDTO",
+        "type": "object"
+      },
+      "CreateCommitmentRequest": {
+        "properties": {
+          "content": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "value_label": {
+            "default": "",
+            "maxLength": 120,
+            "title": "Value Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "title": "CreateCommitmentRequest",
+        "type": "object"
+      },
+      "CreateCoreValueRequest": {
+        "properties": {
+          "accent": {
+            "default": "#2B4C6F",
+            "maxLength": 7,
+            "minLength": 7,
+            "title": "Accent",
+            "type": "string"
+          },
+          "english": {
+            "default": "",
+            "maxLength": 48,
+            "title": "English",
+            "type": "string"
+          },
+          "essence": {
+            "default": "",
+            "maxLength": 400,
+            "title": "Essence",
+            "type": "string"
+          },
+          "halo_rgb": {
+            "default": "",
+            "maxLength": 32,
+            "title": "Halo Rgb",
+            "type": "string"
+          },
+          "keyword": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Keyword",
+            "type": "string"
+          },
+          "mobile_x": {
+            "default": 0.0,
+            "title": "Mobile X",
+            "type": "number"
+          },
+          "mobile_y": {
+            "default": 0.0,
+            "title": "Mobile Y",
+            "type": "number"
+          },
+          "roman": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roman"
+          },
+          "world_x": {
+            "default": 0.0,
+            "title": "World X",
+            "type": "number"
+          },
+          "world_y": {
+            "default": 0.0,
+            "title": "World Y",
+            "type": "number"
+          },
+          "world_z": {
+            "default": 1.0,
+            "title": "World Z",
+            "type": "number"
+          }
+        },
+        "required": [
+          "keyword"
+        ],
+        "title": "CreateCoreValueRequest",
+        "type": "object"
+      },
+      "CreateFilamentRequest": {
+        "properties": {
+          "from_value_id": {
+            "minLength": 1,
+            "title": "From Value Id",
+            "type": "string"
+          },
+          "tension": {
+            "default": 0.75,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Tension",
+            "type": "number"
+          },
+          "to_value_id": {
+            "minLength": 1,
+            "title": "To Value Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_value_id",
+          "to_value_id"
+        ],
+        "title": "CreateFilamentRequest",
+        "type": "object"
+      },
+      "CreateScenarioRequest": {
+        "properties": {
+          "commitment": {
+            "maxLength": 400,
+            "minLength": 1,
+            "title": "Commitment",
+            "type": "string"
+          },
+          "context": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Context",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "situation",
+              "role"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "practice": {
+            "default": "",
+            "maxLength": 1000,
+            "title": "Practice",
+            "type": "string"
+          },
+          "quadrant": {
+            "anyOf": [
+              {
+                "maximum": 3.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quadrant"
+          }
+        },
+        "required": [
+          "kind",
+          "context",
+          "commitment"
+        ],
+        "title": "CreateScenarioRequest",
+        "type": "object"
+      },
       "DiaryConflictResponse": {
         "properties": {
           "content_hash": {
@@ -1253,6 +1588,296 @@
         "title": "SyncHostInfoResponse",
         "type": "object"
       },
+      "UpdateCommitmentRequest": {
+        "properties": {
+          "content": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "completed",
+                  "archived"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "status_note": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Note"
+          },
+          "value_label": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Label"
+          }
+        },
+        "title": "UpdateCommitmentRequest",
+        "type": "object"
+      },
+      "UpdateCoreValueRequest": {
+        "properties": {
+          "accent": {
+            "anyOf": [
+              {
+                "maxLength": 7,
+                "minLength": 7,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accent"
+          },
+          "english": {
+            "anyOf": [
+              {
+                "maxLength": 48,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "English"
+          },
+          "essence": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Essence"
+          },
+          "halo_rgb": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Halo Rgb"
+          },
+          "keyword": {
+            "anyOf": [
+              {
+                "maxLength": 32,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Keyword"
+          },
+          "mobile_x": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mobile X"
+          },
+          "mobile_y": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mobile Y"
+          },
+          "roman": {
+            "anyOf": [
+              {
+                "maxLength": 16,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Roman"
+          },
+          "sort_order": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort Order"
+          },
+          "world_x": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "World X"
+          },
+          "world_y": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "World Y"
+          },
+          "world_z": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "World Z"
+          }
+        },
+        "title": "UpdateCoreValueRequest",
+        "type": "object"
+      },
+      "UpdateScenarioRequest": {
+        "properties": {
+          "commitment": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commitment"
+          },
+          "context": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Context"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "situation",
+                  "role"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "practice": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Practice"
+          },
+          "quadrant": {
+            "anyOf": [
+              {
+                "maximum": 3.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quadrant"
+          },
+          "sort_order": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort Order"
+          }
+        },
+        "title": "UpdateScenarioRequest",
+        "type": "object"
+      },
       "UpdateSortOrderRequest": {
         "additionalProperties": false,
         "properties": {
@@ -1327,6 +1952,120 @@
         ],
         "title": "ValidationError",
         "type": "object"
+      },
+      "ValueFilamentDTO": {
+        "properties": {
+          "from_value_id": {
+            "title": "From Value Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "tension": {
+            "title": "Tension",
+            "type": "number"
+          },
+          "to_value_id": {
+            "title": "To Value Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "from_value_id",
+          "to_value_id",
+          "tension"
+        ],
+        "title": "ValueFilamentDTO",
+        "type": "object"
+      },
+      "ValueScenarioDTO": {
+        "properties": {
+          "commitment": {
+            "title": "Commitment",
+            "type": "string"
+          },
+          "context": {
+            "title": "Context",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "situation",
+              "role"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "practice": {
+            "title": "Practice",
+            "type": "string"
+          },
+          "quadrant": {
+            "title": "Quadrant",
+            "type": "integer"
+          },
+          "sort_order": {
+            "title": "Sort Order",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "string"
+          },
+          "value_id": {
+            "title": "Value Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "value_id",
+          "kind",
+          "context",
+          "commitment",
+          "practice",
+          "quadrant",
+          "sort_order",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ValueScenarioDTO",
+        "type": "object"
+      },
+      "ValueUniverseResponse": {
+        "properties": {
+          "filaments": {
+            "items": {
+              "$ref": "#/components/schemas/ValueFilamentDTO"
+            },
+            "title": "Filaments",
+            "type": "array"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/CoreValueDTO"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "values",
+          "filaments"
+        ],
+        "title": "ValueUniverseResponse",
+        "type": "object"
       }
     }
   },
@@ -1336,6 +2075,184 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/commitments": {
+      "get": {
+        "operationId": "list_commitments_api_v1_commitments_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "active",
+                    "completed",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitmentListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Commitments",
+        "tags": [
+          "values-commitments"
+        ]
+      },
+      "post": {
+        "operationId": "create_commitment_api_v1_commitments_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCommitmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitmentDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Commitment",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
+    "/api/v1/commitments/{commitment_id}": {
+      "delete": {
+        "operationId": "delete_commitment_api_v1_commitments__commitment_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "commitment_id",
+            "required": true,
+            "schema": {
+              "title": "Commitment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Commitment",
+        "tags": [
+          "values-commitments"
+        ]
+      },
+      "patch": {
+        "operationId": "update_commitment_api_v1_commitments__commitment_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "commitment_id",
+            "required": true,
+            "schema": {
+              "title": "Commitment Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCommitmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitmentDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Commitment",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
     "/api/v1/diaries": {
       "get": {
         "operationId": "list_diaries_api_v1_diaries_get",
@@ -3246,6 +4163,366 @@
         "summary": "Refresh Sync Network",
         "tags": [
           "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/values": {
+      "post": {
+        "operationId": "create_core_value_api_v1_values_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCoreValueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoreValueDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Core Value",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
+    "/api/v1/values/filaments": {
+      "post": {
+        "operationId": "create_value_filament_api_v1_values_filaments_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateFilamentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValueFilamentDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Value Filament",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
+    "/api/v1/values/filaments/{filament_id}": {
+      "delete": {
+        "operationId": "delete_value_filament_api_v1_values_filaments__filament_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "filament_id",
+            "required": true,
+            "schema": {
+              "title": "Filament Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Value Filament",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
+    "/api/v1/values/scenarios/{scenario_id}": {
+      "delete": {
+        "operationId": "delete_value_scenario_api_v1_values_scenarios__scenario_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scenario_id",
+            "required": true,
+            "schema": {
+              "title": "Scenario Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Value Scenario",
+        "tags": [
+          "values-commitments"
+        ]
+      },
+      "patch": {
+        "operationId": "update_value_scenario_api_v1_values_scenarios__scenario_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "scenario_id",
+            "required": true,
+            "schema": {
+              "title": "Scenario Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateScenarioRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValueScenarioDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Value Scenario",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
+    "/api/v1/values/universe": {
+      "get": {
+        "operationId": "get_values_universe_api_v1_values_universe_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValueUniverseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Values Universe",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
+    "/api/v1/values/{value_id}": {
+      "delete": {
+        "operationId": "delete_core_value_api_v1_values__value_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "value_id",
+            "required": true,
+            "schema": {
+              "title": "Value Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Core Value",
+        "tags": [
+          "values-commitments"
+        ]
+      },
+      "patch": {
+        "operationId": "update_core_value_api_v1_values__value_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "value_id",
+            "required": true,
+            "schema": {
+              "title": "Value Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCoreValueRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoreValueDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Core Value",
+        "tags": [
+          "values-commitments"
+        ]
+      }
+    },
+    "/api/v1/values/{value_id}/scenarios": {
+      "post": {
+        "operationId": "create_value_scenario_api_v1_values__value_id__scenarios_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "value_id",
+            "required": true,
+            "schema": {
+              "title": "Value Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScenarioRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValueScenarioDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Value Scenario",
+        "tags": [
+          "values-commitments"
         ]
       }
     }

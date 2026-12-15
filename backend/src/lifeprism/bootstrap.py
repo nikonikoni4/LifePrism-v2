@@ -46,6 +46,18 @@ from lifeprism.contexts.sync.domain import (
     MAX_PUSH_PAGES_PER_ROUND,
 )
 from lifeprism.contexts.sync.infra import SqlitePairedPeerRepository, SqliteSyncStore
+from lifeprism.contexts.values_commitments.application import (
+    CommitmentService,
+    ValuesService,
+)
+from lifeprism.contexts.values_commitments.infra import (
+    CommitmentSyncAdapter,
+    CoreValueSyncAdapter,
+    SqliteCommitmentRepository,
+    SqliteValuesRepository,
+    ValueFilamentSyncAdapter,
+    ValueScenarioSyncAdapter,
+)
 from lifeprism.infra.config import DataDirLock, Settings
 from lifeprism.infra.db import Database
 from lifeprism.shared import ClockPort, InstanceId, LocalDate
@@ -62,6 +74,8 @@ class AppContainer:
     diary_files: LocalDiaryFileStore | None
     media_service: MediaService
     mood_service: MoodService
+    values_service: ValuesService
+    commitment_service: CommitmentService
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
@@ -176,6 +190,21 @@ class AppContainer:
                 media_cleanup=media_service,
             )
 
+            values_repo = SqliteValuesRepository(db)
+            values_service = ValuesService(
+                repo=values_repo,
+                uow=db,
+                clock=db.clock,
+                instance_id=db.instance_id,
+            )
+            commitment_repo = SqliteCommitmentRepository(db)
+            commitment_service = CommitmentService(
+                repo=commitment_repo,
+                uow=db,
+                clock=db.clock,
+                instance_id=db.instance_id,
+            )
+
             # OCP table plugin wiring: each bounded context owns its explicit-SQL sync adapter.
             media_sync_adapter = MediaSyncAdapter()
             sync_store = SqliteSyncStore(
@@ -189,6 +218,10 @@ class AppContainer:
                     MoodEntrySyncAdapter(),
                     MoodWordSyncAdapter(),
                     MoodFactorSyncAdapter(),
+                    CoreValueSyncAdapter(),
+                    ValueScenarioSyncAdapter(),
+                    ValueFilamentSyncAdapter(),
+                    CommitmentSyncAdapter(),
                     media_sync_adapter,
                 ),
                 blob_providers=(media_sync_adapter,),
@@ -228,6 +261,8 @@ class AppContainer:
                 diary_files=diary_files,
                 media_service=media_service,
                 mood_service=mood_service,
+                values_service=values_service,
+                commitment_service=commitment_service,
                 blob_store=blob_store,
                 sync_store=sync_store,
                 sync_engine=sync_engine,

@@ -42,6 +42,21 @@ export const IPC_CHANNELS = {
   MOOD_REORDER_FACTORS: 'lifeprism:mood:reorderFactors',
   MOOD_DELETE_FACTOR: 'lifeprism:mood:deleteFactor',
 
+  VALUES_GET_UNIVERSE: 'lifeprism:values:getUniverse',
+  VALUES_CREATE_VALUE: 'lifeprism:values:createValue',
+  VALUES_UPDATE_VALUE: 'lifeprism:values:updateValue',
+  VALUES_DELETE_VALUE: 'lifeprism:values:deleteValue',
+  VALUES_CREATE_SCENARIO: 'lifeprism:values:createScenario',
+  VALUES_UPDATE_SCENARIO: 'lifeprism:values:updateScenario',
+  VALUES_DELETE_SCENARIO: 'lifeprism:values:deleteScenario',
+  VALUES_CREATE_FILAMENT: 'lifeprism:values:createFilament',
+  VALUES_DELETE_FILAMENT: 'lifeprism:values:deleteFilament',
+
+  COMMITMENTS_LIST: 'lifeprism:commitments:list',
+  COMMITMENTS_CREATE: 'lifeprism:commitments:create',
+  COMMITMENTS_UPDATE: 'lifeprism:commitments:update',
+  COMMITMENTS_DELETE: 'lifeprism:commitments:delete',
+
   SHELL_OPEN_EXTERNAL_SAFE: 'lifeprism:shell:openExternalSafe',
   WINDOW_CONFIRM_QUIT_READY: 'lifeprism:window:confirmQuitReady',
 } as const;

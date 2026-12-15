@@ -29,7 +29,7 @@ interface HeatmapCalendarSidebarProps {
   stats: StreakStats;
   mirrorEnabled: boolean;
   reconcilingMirror: boolean;
-  backLabel: string | null;
+  backLabel?: string | null;
   onGoBack?: () => void;
   onSelectDate: (dateKey: string) => void;
   onReconcileMirror: () => void;

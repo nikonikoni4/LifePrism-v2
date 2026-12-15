@@ -4,6 +4,42 @@
  */
 
 export interface paths {
+    "/api/v1/commitments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Commitments */
+        get: operations["list_commitments_api_v1_commitments_get"];
+        put?: never;
+        /** Create Commitment */
+        post: operations["create_commitment_api_v1_commitments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/commitments/{commitment_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Commitment */
+        delete: operations["delete_commitment_api_v1_commitments__commitment_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Commitment */
+        patch: operations["update_commitment_api_v1_commitments__commitment_id__patch"];
+        trace?: never;
+    };
     "/api/v1/diaries": {
         parameters: {
             query?: never;
@@ -448,10 +484,286 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Core Value */
+        post: operations["create_core_value_api_v1_values_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/values/filaments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Value Filament */
+        post: operations["create_value_filament_api_v1_values_filaments_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/values/filaments/{filament_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Value Filament */
+        delete: operations["delete_value_filament_api_v1_values_filaments__filament_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/values/scenarios/{scenario_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Value Scenario */
+        delete: operations["delete_value_scenario_api_v1_values_scenarios__scenario_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Value Scenario */
+        patch: operations["update_value_scenario_api_v1_values_scenarios__scenario_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/values/universe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Values Universe */
+        get: operations["get_values_universe_api_v1_values_universe_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/values/{value_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Core Value */
+        delete: operations["delete_core_value_api_v1_values__value_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Core Value */
+        patch: operations["update_core_value_api_v1_values__value_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/values/{value_id}/scenarios": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Value Scenario */
+        post: operations["create_value_scenario_api_v1_values__value_id__scenarios_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** CommitmentDTO */
+        CommitmentDTO: {
+            /** Content */
+            content: string;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "completed" | "archived";
+            /** Status Note */
+            status_note: string;
+            /** Updated At */
+            updated_at: string;
+            /** Value Label */
+            value_label: string;
+        };
+        /** CommitmentListResponse */
+        CommitmentListResponse: {
+            /** Items */
+            items: components["schemas"]["CommitmentDTO"][];
+            /** Total */
+            total: number;
+        };
+        /** CoreValueDTO */
+        CoreValueDTO: {
+            /** Accent */
+            accent: string;
+            /** Created At */
+            created_at: string;
+            /** English */
+            english: string;
+            /** Essence */
+            essence: string;
+            /** Halo Rgb */
+            halo_rgb: string;
+            /** Id */
+            id: string;
+            /** Keyword */
+            keyword: string;
+            /** Mobile X */
+            mobile_x: number;
+            /** Mobile Y */
+            mobile_y: number;
+            /** Roman */
+            roman: string;
+            /** Scenarios */
+            scenarios: components["schemas"]["ValueScenarioDTO"][];
+            /** Sort Order */
+            sort_order: number;
+            /** Updated At */
+            updated_at: string;
+            /** World X */
+            world_x: number;
+            /** World Y */
+            world_y: number;
+            /** World Z */
+            world_z: number;
+        };
+        /** CreateCommitmentRequest */
+        CreateCommitmentRequest: {
+            /** Content */
+            content: string;
+            /**
+             * Value Label
+             * @default
+             */
+            value_label: string;
+        };
+        /** CreateCoreValueRequest */
+        CreateCoreValueRequest: {
+            /**
+             * Accent
+             * @default #2B4C6F
+             */
+            accent: string;
+            /**
+             * English
+             * @default
+             */
+            english: string;
+            /**
+             * Essence
+             * @default
+             */
+            essence: string;
+            /**
+             * Halo Rgb
+             * @default
+             */
+            halo_rgb: string;
+            /** Keyword */
+            keyword: string;
+            /**
+             * Mobile X
+             * @default 0
+             */
+            mobile_x: number;
+            /**
+             * Mobile Y
+             * @default 0
+             */
+            mobile_y: number;
+            /** Roman */
+            roman?: string | null;
+            /**
+             * World X
+             * @default 0
+             */
+            world_x: number;
+            /**
+             * World Y
+             * @default 0
+             */
+            world_y: number;
+            /**
+             * World Z
+             * @default 1
+             */
+            world_z: number;
+        };
+        /** CreateFilamentRequest */
+        CreateFilamentRequest: {
+            /** From Value Id */
+            from_value_id: string;
+            /**
+             * Tension
+             * @default 0.75
+             */
+            tension: number;
+            /** To Value Id */
+            to_value_id: string;
+        };
+        /** CreateScenarioRequest */
+        CreateScenarioRequest: {
+            /** Commitment */
+            commitment: string;
+            /** Context */
+            context: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "situation" | "role";
+            /**
+             * Practice
+             * @default
+             */
+            practice: string;
+            /** Quadrant */
+            quadrant?: number | null;
+        };
         /** DiaryConflictResponse */
         DiaryConflictResponse: {
             /** Content Hash */
@@ -884,6 +1196,59 @@ export interface components {
             /** Tls Fingerprint */
             tls_fingerprint: string | null;
         };
+        /** UpdateCommitmentRequest */
+        UpdateCommitmentRequest: {
+            /** Content */
+            content?: string | null;
+            /** Status */
+            status?: ("active" | "completed" | "archived") | null;
+            /** Status Note */
+            status_note?: string | null;
+            /** Value Label */
+            value_label?: string | null;
+        };
+        /** UpdateCoreValueRequest */
+        UpdateCoreValueRequest: {
+            /** Accent */
+            accent?: string | null;
+            /** English */
+            english?: string | null;
+            /** Essence */
+            essence?: string | null;
+            /** Halo Rgb */
+            halo_rgb?: string | null;
+            /** Keyword */
+            keyword?: string | null;
+            /** Mobile X */
+            mobile_x?: number | null;
+            /** Mobile Y */
+            mobile_y?: number | null;
+            /** Roman */
+            roman?: string | null;
+            /** Sort Order */
+            sort_order?: number | null;
+            /** World X */
+            world_x?: number | null;
+            /** World Y */
+            world_y?: number | null;
+            /** World Z */
+            world_z?: number | null;
+        };
+        /** UpdateScenarioRequest */
+        UpdateScenarioRequest: {
+            /** Commitment */
+            commitment?: string | null;
+            /** Context */
+            context?: string | null;
+            /** Kind */
+            kind?: ("situation" | "role") | null;
+            /** Practice */
+            practice?: string | null;
+            /** Quadrant */
+            quadrant?: number | null;
+            /** Sort Order */
+            sort_order?: number | null;
+        };
         /** UpdateSortOrderRequest */
         UpdateSortOrderRequest: {
             /** Sort Order */
@@ -907,6 +1272,50 @@ export interface components {
             /** Error Type */
             type: string;
         };
+        /** ValueFilamentDTO */
+        ValueFilamentDTO: {
+            /** From Value Id */
+            from_value_id: string;
+            /** Id */
+            id: string;
+            /** Tension */
+            tension: number;
+            /** To Value Id */
+            to_value_id: string;
+        };
+        /** ValueScenarioDTO */
+        ValueScenarioDTO: {
+            /** Commitment */
+            commitment: string;
+            /** Context */
+            context: string;
+            /** Created At */
+            created_at: string;
+            /** Id */
+            id: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "situation" | "role";
+            /** Practice */
+            practice: string;
+            /** Quadrant */
+            quadrant: number;
+            /** Sort Order */
+            sort_order: number;
+            /** Updated At */
+            updated_at: string;
+            /** Value Id */
+            value_id: string;
+        };
+        /** ValueUniverseResponse */
+        ValueUniverseResponse: {
+            /** Filaments */
+            filaments: components["schemas"]["ValueFilamentDTO"][];
+            /** Values */
+            values: components["schemas"]["CoreValueDTO"][];
+        };
     };
     responses: never;
     parameters: never;
@@ -916,6 +1325,134 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_commitments_api_v1_commitments_get: {
+        parameters: {
+            query?: {
+                status?: ("active" | "completed" | "archived") | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitmentListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_commitment_api_v1_commitments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCommitmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitmentDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_commitment_api_v1_commitments__commitment_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                commitment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_commitment_api_v1_commitments__commitment_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                commitment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCommitmentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CommitmentDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_diaries_api_v1_diaries_get: {
         parameters: {
             query?: {
@@ -2104,6 +2641,284 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncHostInfoResponse"];
+                };
+            };
+        };
+    };
+    create_core_value_api_v1_values_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCoreValueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreValueDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_value_filament_api_v1_values_filaments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateFilamentRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValueFilamentDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_value_filament_api_v1_values_filaments__filament_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                filament_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_value_scenario_api_v1_values_scenarios__scenario_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scenario_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_value_scenario_api_v1_values_scenarios__scenario_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                scenario_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateScenarioRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValueScenarioDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_values_universe_api_v1_values_universe_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValueUniverseResponse"];
+                };
+            };
+        };
+    };
+    delete_core_value_api_v1_values__value_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                value_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_core_value_api_v1_values__value_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                value_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateCoreValueRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoreValueDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_value_scenario_api_v1_values__value_id__scenarios_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                value_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateScenarioRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValueScenarioDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -251,7 +251,7 @@ export interface MoodUpdateFactorInputDto {
 export interface DataChangeEventDto {
   connectionGen: number;
   instanceId: string;
-  scope: 'diary' | 'media' | 'conflicts' | 'mirror' | 'mood';
+  scope: 'diary' | 'media' | 'conflicts' | 'mirror' | 'mood' | 'values' | 'commitments';
   dates?: string[];
   ownerType?: string;
   ownerId?: string;
@@ -259,6 +259,150 @@ export interface DataChangeEventDto {
 
 export interface QuitFlushRequestDto {
   requestId: string;
+}
+
+export type ScenarioKind = 'situation' | 'role';
+export type CommitmentStatus = 'active' | 'completed' | 'archived';
+
+export interface ValueScenarioDto {
+  id: string;
+  value_id: string;
+  kind: ScenarioKind;
+  context: string;
+  commitment: string;
+  practice: string;
+  quadrant: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CoreValueDto {
+  id: string;
+  roman: string;
+  keyword: string;
+  english: string;
+  essence: string;
+  accent: string;
+  halo_rgb: string;
+  world_x: number;
+  world_y: number;
+  world_z: number;
+  mobile_x: number;
+  mobile_y: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+  scenarios: ValueScenarioDto[];
+}
+
+export interface ValueFilamentDto {
+  id: string;
+  from_value_id: string;
+  to_value_id: string;
+  tension: number;
+}
+
+export interface ValueUniverseDto {
+  values: CoreValueDto[];
+  filaments: ValueFilamentDto[];
+}
+
+export interface CreateCoreValueInputDto {
+  keyword: string;
+  english?: string;
+  essence?: string;
+  roman?: string;
+  accent?: string;
+  halo_rgb?: string;
+  world_x?: number;
+  world_y?: number;
+  world_z?: number;
+  mobile_x?: number;
+  mobile_y?: number;
+  connectionGen: number;
+  expectedInstanceId?: string;
+}
+
+export interface UpdateCoreValueInputDto {
+  valueId: string;
+  keyword?: string;
+  english?: string;
+  essence?: string;
+  roman?: string;
+  accent?: string;
+  halo_rgb?: string;
+  world_x?: number;
+  world_y?: number;
+  world_z?: number;
+  mobile_x?: number;
+  mobile_y?: number;
+  sort_order?: number;
+  connectionGen: number;
+  expectedInstanceId?: string;
+}
+
+export interface CreateScenarioInputDto {
+  valueId: string;
+  kind: ScenarioKind;
+  context: string;
+  commitment: string;
+  practice?: string;
+  quadrant?: number;
+  connectionGen: number;
+  expectedInstanceId?: string;
+}
+
+export interface UpdateScenarioInputDto {
+  scenarioId: string;
+  kind?: ScenarioKind;
+  context?: string;
+  commitment?: string;
+  practice?: string;
+  quadrant?: number;
+  sort_order?: number;
+  connectionGen: number;
+  expectedInstanceId?: string;
+}
+
+export interface CreateFilamentInputDto {
+  from_value_id: string;
+  to_value_id: string;
+  tension?: number;
+  connectionGen: number;
+  expectedInstanceId?: string;
+}
+
+export interface CommitmentDto {
+  id: string;
+  content: string;
+  value_label: string;
+  status: CommitmentStatus;
+  status_note: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CommitmentListDto {
+  items: CommitmentDto[];
+  total: number;
+}
+
+export interface CreateCommitmentInputDto {
+  content: string;
+  value_label?: string;
+  connectionGen: number;
+  expectedInstanceId?: string;
+}
+
+export interface UpdateCommitmentInputDto {
+  commitmentId: string;
+  content?: string;
+  value_label?: string;
+  status?: CommitmentStatus;
+  status_note?: string;
+  connectionGen: number;
+  expectedInstanceId?: string;
 }
 
 export interface DesktopBridgeApi {
@@ -381,6 +525,39 @@ export interface DesktopBridgeApi {
       connectionGen: number,
       expectedInstanceId?: string,
     ): Promise<MoodDeleteResponseDto>;
+  };
+  values: {
+    getUniverse(): Promise<ValueUniverseDto>;
+    createValue(input: CreateCoreValueInputDto): Promise<CoreValueDto>;
+    updateValue(input: UpdateCoreValueInputDto): Promise<CoreValueDto>;
+    deleteValue(
+      valueId: string,
+      connectionGen: number,
+      expectedInstanceId?: string,
+    ): Promise<{ deleted: boolean }>;
+    createScenario(input: CreateScenarioInputDto): Promise<ValueScenarioDto>;
+    updateScenario(input: UpdateScenarioInputDto): Promise<ValueScenarioDto>;
+    deleteScenario(
+      scenarioId: string,
+      connectionGen: number,
+      expectedInstanceId?: string,
+    ): Promise<{ deleted: boolean }>;
+    createFilament(input: CreateFilamentInputDto): Promise<ValueFilamentDto>;
+    deleteFilament(
+      filamentId: string,
+      connectionGen: number,
+      expectedInstanceId?: string,
+    ): Promise<{ deleted: boolean }>;
+  };
+  commitments: {
+    list(status?: CommitmentStatus): Promise<CommitmentListDto>;
+    create(input: CreateCommitmentInputDto): Promise<CommitmentDto>;
+    update(input: UpdateCommitmentInputDto): Promise<CommitmentDto>;
+    delete(
+      commitmentId: string,
+      connectionGen: number,
+      expectedInstanceId?: string,
+    ): Promise<{ deleted: boolean }>;
   };
   shell: {
     openExternalSafe(url: string): Promise<{ opened: boolean; reason?: string }>;

@@ -16,6 +16,14 @@ import {
 } from '@bridge/schemas';
 import type {
   BackendHealthDto,
+  CommitmentDto,
+  CommitmentListDto,
+  CommitmentStatus,
+  CoreValueDto,
+  CreateCommitmentInputDto,
+  CreateCoreValueInputDto,
+  CreateFilamentInputDto,
+  CreateScenarioInputDto,
   DiaryConflictCopyDto,
   DiaryDeleteOutcomeDto,
   DiaryDeleteRequestDto,
@@ -51,6 +59,12 @@ import type {
   MoodWordUpdateHttpRequest,
   OccConflictDto,
   ResourceState,
+  UpdateCommitmentInputDto,
+  UpdateCoreValueInputDto,
+  UpdateScenarioInputDto,
+  ValueFilamentDto,
+  ValueScenarioDto,
+  ValueUniverseDto,
 } from '@bridge/types';
 import { z } from 'zod';
 import type { ActiveBackendConnection, BackendProcessManager } from './backendProcess';
@@ -982,5 +996,255 @@ export class LocalApiClient {
     }
     const result = parseOrThrow(moodDeleteResponseSchema, res.data, 'MoodDeleteResponse');
     return { result, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  // ==================== Values & Commitments ====================
+
+  async getValuesUniverse(): Promise<ValueUniverseDto> {
+    const conn = this.requireConnection();
+    const res = await this.requestJson<ValueUniverseDto>(conn, 'GET', '/api/v1/values/universe');
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'VALUES_LOAD_FAILED',
+        this.extractErrorDetail(res.data, '加载价值场失败'),
+        res.status,
+      );
+    }
+    return res.data;
+  }
+
+  async createCoreValue(
+    input: CreateCoreValueInputDto,
+  ): Promise<{ item: CoreValueDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const { connectionGen: _cg, expectedInstanceId: _ei, ...body } = input;
+    const res = await this.requestJson<CoreValueDto>(conn, 'POST', '/api/v1/values', body);
+    if (res.status !== 201) {
+      throw new LocalApiError(
+        'VALUE_CREATE_FAILED',
+        this.extractErrorDetail(res.data, '创建核心价值失败'),
+        res.status,
+      );
+    }
+    return { item: res.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateCoreValue(
+    input: UpdateCoreValueInputDto,
+  ): Promise<{ item: CoreValueDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const { valueId, connectionGen: _cg, expectedInstanceId: _ei, ...body } = input;
+    const res = await this.requestJson<CoreValueDto>(
+      conn,
+      'PATCH',
+      `/api/v1/values/${encodeURIComponent(valueId)}`,
+      body,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'VALUE_UPDATE_FAILED',
+        this.extractErrorDetail(res.data, '更新核心价值失败'),
+        res.status,
+      );
+    }
+    return { item: res.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteCoreValue(
+    valueId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/values/${encodeURIComponent(valueId)}`,
+    );
+    if (res.status !== 204) {
+      throw new LocalApiError(
+        'VALUE_DELETE_FAILED',
+        this.extractErrorDetail(res.data, '删除核心价值失败'),
+        res.status,
+      );
+    }
+    return { connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async createValueScenario(
+    input: CreateScenarioInputDto,
+  ): Promise<{ item: ValueScenarioDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const { valueId, connectionGen: _cg, expectedInstanceId: _ei, ...body } = input;
+    const res = await this.requestJson<ValueScenarioDto>(
+      conn,
+      'POST',
+      `/api/v1/values/${encodeURIComponent(valueId)}/scenarios`,
+      body,
+    );
+    if (res.status !== 201) {
+      throw new LocalApiError(
+        'SCENARIO_CREATE_FAILED',
+        this.extractErrorDetail(res.data, '创建践行条目失败'),
+        res.status,
+      );
+    }
+    return { item: res.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateValueScenario(
+    input: UpdateScenarioInputDto,
+  ): Promise<{ item: ValueScenarioDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const { scenarioId, connectionGen: _cg, expectedInstanceId: _ei, ...body } = input;
+    const res = await this.requestJson<ValueScenarioDto>(
+      conn,
+      'PATCH',
+      `/api/v1/values/scenarios/${encodeURIComponent(scenarioId)}`,
+      body,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'SCENARIO_UPDATE_FAILED',
+        this.extractErrorDetail(res.data, '更新践行条目失败'),
+        res.status,
+      );
+    }
+    return { item: res.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteValueScenario(
+    scenarioId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/values/scenarios/${encodeURIComponent(scenarioId)}`,
+    );
+    if (res.status !== 204) {
+      throw new LocalApiError(
+        'SCENARIO_DELETE_FAILED',
+        this.extractErrorDetail(res.data, '删除践行条目失败'),
+        res.status,
+      );
+    }
+    return { connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async createValueFilament(
+    input: CreateFilamentInputDto,
+  ): Promise<{ item: ValueFilamentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const { connectionGen: _cg, expectedInstanceId: _ei, ...body } = input;
+    const res = await this.requestJson<ValueFilamentDto>(
+      conn,
+      'POST',
+      '/api/v1/values/filaments',
+      body,
+    );
+    if (res.status !== 201) {
+      throw new LocalApiError(
+        'FILAMENT_CREATE_FAILED',
+        this.extractErrorDetail(res.data, '创建价值连线失败'),
+        res.status,
+      );
+    }
+    return { item: res.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteValueFilament(
+    filamentId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/values/filaments/${encodeURIComponent(filamentId)}`,
+    );
+    if (res.status !== 204) {
+      throw new LocalApiError(
+        'FILAMENT_DELETE_FAILED',
+        this.extractErrorDetail(res.data, '删除价值连线失败'),
+        res.status,
+      );
+    }
+    return { connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async listCommitments(status?: CommitmentStatus): Promise<CommitmentListDto> {
+    const conn = this.requireConnection();
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    const res = await this.requestJson<CommitmentListDto>(conn, 'GET', `/api/v1/commitments${qs}`);
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'COMMITMENTS_LIST_FAILED',
+        this.extractErrorDetail(res.data, '加载承诺列表失败'),
+        res.status,
+      );
+    }
+    return res.data;
+  }
+
+  async createCommitment(
+    input: CreateCommitmentInputDto,
+  ): Promise<{ item: CommitmentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const { connectionGen: _cg, expectedInstanceId: _ei, ...body } = input;
+    const res = await this.requestJson<CommitmentDto>(conn, 'POST', '/api/v1/commitments', body);
+    if (res.status !== 201) {
+      throw new LocalApiError(
+        'COMMITMENT_CREATE_FAILED',
+        this.extractErrorDetail(res.data, '创建承诺失败'),
+        res.status,
+      );
+    }
+    return { item: res.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateCommitment(
+    input: UpdateCommitmentInputDto,
+  ): Promise<{ item: CommitmentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const { commitmentId, connectionGen: _cg, expectedInstanceId: _ei, ...body } = input;
+    const res = await this.requestJson<CommitmentDto>(
+      conn,
+      'PATCH',
+      `/api/v1/commitments/${encodeURIComponent(commitmentId)}`,
+      body,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'COMMITMENT_UPDATE_FAILED',
+        this.extractErrorDetail(res.data, '更新承诺失败'),
+        res.status,
+      );
+    }
+    return { item: res.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteCommitment(
+    commitmentId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/commitments/${encodeURIComponent(commitmentId)}`,
+    );
+    if (res.status !== 204) {
+      throw new LocalApiError(
+        'COMMITMENT_DELETE_FAILED',
+        this.extractErrorDetail(res.data, '删除承诺失败'),
+        res.status,
+      );
+    }
+    return { connectionGen: conn.connectionGen, instanceId: conn.instanceId };
   }
 }
