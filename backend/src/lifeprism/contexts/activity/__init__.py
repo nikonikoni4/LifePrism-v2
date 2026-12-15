@@ -1,0 +1,1 @@
+"""Windows foreground activity collection."""

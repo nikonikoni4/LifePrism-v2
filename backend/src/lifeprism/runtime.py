@@ -34,7 +34,9 @@ from lifeprism.adapters.sync import (
     rotate_sync_tls_identity,
     select_lan_ipv4_addresses,
 )
+from lifeprism.adapters.windows_activity import WindowsActivitySource
 from lifeprism.bootstrap import AppContainer
+from lifeprism.contexts.activity.application import DEFAULT_IDLE_SECONDS, ActivityRecorder
 from lifeprism.infra.config import Settings
 from lifeprism.shared import ClockPort, DataIntegrityError
 
@@ -157,8 +159,12 @@ class RuntimeConfig:
     enable_diary_mirror: bool = True
     mirror_retry_interval_s: float = 5.0
     graceful_shutdown_timeout_s: int = 5
+    monitor_activity: bool = False
+    idle_seconds: int = DEFAULT_IDLE_SECONDS
 
     def __post_init__(self) -> None:
+        if self.idle_seconds <= 0:
+            raise ValueError("idle_seconds must be positive")
         cleaned_local = self.local_host.strip().lower()
         if cleaned_local not in _LOOPBACK_BIND_HOSTS:
             raise ValueError(
@@ -252,6 +258,8 @@ class BackendRuntime:
         self._server_tasks: list[asyncio.Task[None]] = []
         self._mirror_retry_task: asyncio.Task[None] | None = None
         self._mirror_stop_event: asyncio.Event | None = None
+        self._activity_thread: threading.Thread | None = None
+        self._activity_stop = threading.Event()
         self._active_mirror_future: asyncio.Future[Any] | None = None
         self._sockets: list[socket.socket] = []
         self._endpoints: RuntimeEndpoints | None = None
@@ -494,6 +502,18 @@ class BackendRuntime:
                 sync_error_code=sync_error_code,
                 sync_error_detail=sync_error_detail,
             )
+            if cfg.monitor_activity:
+                source = WindowsActivitySource(container.db.clock)
+                recorder = ActivityRecorder(container.activity_repository.save, cfg.idle_seconds)
+                self._activity_stop.clear()
+                worker = threading.Thread(
+                    target=self._collect_activity,
+                    args=(source, recorder),
+                    name="lifeprism-activity",
+                    daemon=True,
+                )
+                worker.start()
+                self._activity_thread = worker
             self._started = True
             if container.diary_mirror is not None and cfg.mirror_retry_interval_s > 0:
                 self._mirror_stop_event = asyncio.Event()
@@ -505,6 +525,35 @@ class BackendRuntime:
         except BaseException:
             await self.stop()
             raise
+
+    def _collect_activity(self, source: WindowsActivitySource, recorder: ActivityRecorder) -> None:
+        try:
+            self._poll_activity(source, recorder)
+        finally:
+            source.close()
+
+    def _poll_activity(self, source: WindowsActivitySource, recorder: ActivityRecorder) -> None:
+        stopping = False
+        while True:
+            try:
+                recorder.observe(
+                    source.sample(
+                        active=recorder.active, timeout_ms=self._config.idle_seconds * 1000
+                    )
+                )
+            except Exception:
+                _LOGGER.warning("Activity sample failed", exc_info=True)
+                try:
+                    recorder.close()
+                except Exception:
+                    _LOGGER.warning("Activity checkpoint failed", exc_info=True)
+            if stopping:
+                break
+            stopping = self._activity_stop.wait(1.0)
+        try:
+            recorder.close()
+        except Exception:
+            _LOGGER.warning("Activity shutdown checkpoint failed", exc_info=True)
 
     async def _run_mirror_retry_loop(
         self,
@@ -540,6 +589,10 @@ class BackendRuntime:
 
     async def stop(self) -> None:
         try:
+            if self._activity_thread is not None:
+                self._activity_stop.set()
+                await asyncio.to_thread(self._activity_thread.join)
+                self._activity_thread = None
             stop_event = self._mirror_stop_event
             self._mirror_stop_event = None
             if stop_event is not None:

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Self
 
+from lifeprism.contexts.activity.infra import ActivityRepository, ActivitySyncAdapter
 from lifeprism.contexts.commitments.application import CommitmentService
 from lifeprism.contexts.commitments.infra import (
     CommitmentSyncAdapter,
@@ -79,6 +80,7 @@ class AppContainer:
     values_service: ValuesService
     commitment_service: CommitmentService
     records_service: RecordsService
+    activity_repository: ActivityRepository
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
@@ -227,6 +229,7 @@ class AppContainer:
                     CommitmentSyncAdapter(),
                     RecordsSyncAdapter("custom_record_types"),
                     RecordsSyncAdapter("custom_records"),
+                    ActivitySyncAdapter(),
                     media_sync_adapter,
                 ),
                 blob_providers=(media_sync_adapter,),
@@ -268,6 +271,7 @@ class AppContainer:
                 mood_service=mood_service,
                 values_service=values_service,
                 commitment_service=commitment_service,
+                activity_repository=ActivityRepository(db),
                 records_service=RecordsService(
                     RecordsRepository(db), db, db.clock, db.instance_id, media_service
                 ),

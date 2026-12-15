@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import TextIO
 
 from lifeprism.adapters.http import DEFAULT_LOCAL_ALLOWED_HOSTS, DEFAULT_LOCAL_CORS_ORIGINS
+from lifeprism.contexts.activity.application import DEFAULT_IDLE_SECONDS
 from lifeprism.infra.config import AppPaths, Settings
 from lifeprism.runtime import (
     DEFAULT_SYNC_BIND_HOST,
@@ -125,6 +126,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Disable mDNS/Bonjour LAN discovery advertisement.",
     )
     serve.add_argument(
+        "--monitor-activity",
+        action="store_true",
+        help="Record foreground Windows usage (also LIFEPRISM_MONITOR_ACTIVITY=1).",
+    )
+    serve.add_argument(
+        "--idle-seconds",
+        type=int,
+        default=DEFAULT_IDLE_SECONDS,
+        help="Seconds without session input before idle (default: 180).",
+    )
+    serve.add_argument(
         "--disable-diary-mirror",
         action="store_true",
         default=False,
@@ -209,6 +221,8 @@ def parse_runtime_config(
         sync_port=int(args.sync_port),
         mdns_enabled=not bool(args.disable_mdns),
         enable_diary_mirror=not bool(args.disable_diary_mirror),
+        monitor_activity=args.monitor_activity or env_map.get("LIFEPRISM_MONITOR_ACTIVITY") == "1",
+        idle_seconds=args.idle_seconds,
     )
     return config, str(args.log_level), bool(args.watch_stdin)
 
