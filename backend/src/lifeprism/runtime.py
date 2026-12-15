@@ -251,6 +251,8 @@ class BackendRuntime:
         self._sync_server: _EmbeddedUvicornServer | None = None
         self._server_tasks: list[asyncio.Task[None]] = []
         self._mirror_retry_task: asyncio.Task[None] | None = None
+        self._mirror_stop_event: asyncio.Event | None = None
+        self._active_mirror_future: asyncio.Future[Any] | None = None
         self._sockets: list[socket.socket] = []
         self._endpoints: RuntimeEndpoints | None = None
         self._sync_host_info: SyncHostRuntimeInfo = SyncHostRuntimeInfo(enabled=False)
@@ -494,6 +496,7 @@ class BackendRuntime:
             )
             self._started = True
             if container.diary_mirror is not None and cfg.mirror_retry_interval_s > 0:
+                self._mirror_stop_event = asyncio.Event()
                 self._mirror_retry_task = asyncio.create_task(
                     self._run_mirror_retry_loop(container, cfg.mirror_retry_interval_s),
                     name="lifeprism-mirror-retry",
@@ -509,27 +512,48 @@ class BackendRuntime:
         interval_s: float,
     ) -> None:
         mirror = container.diary_mirror
-        if mirror is None:
+        stop_event = self._mirror_stop_event
+        if mirror is None or stop_event is None:
             return
-        while True:
-            await asyncio.sleep(interval_s)
+        while not stop_event.is_set():
             try:
-                report = await asyncio.to_thread(mirror.retry_due)
+                await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+                break
+            except TimeoutError:
+                pass
+            if stop_event.is_set():
+                break
+            worker_future = asyncio.ensure_future(asyncio.to_thread(mirror.retry_due))
+            self._active_mirror_future = worker_future
+            try:
+                report = await asyncio.shield(worker_future)
                 for err_date, msg in report.errors.items():
                     _LOGGER.warning("Background mirror retry deferred for %s: %s", err_date, msg)
             except asyncio.CancelledError:
+                await asyncio.gather(worker_future, return_exceptions=True)
                 raise
             except Exception:
                 _LOGGER.warning("Unexpected error in background mirror retry loop", exc_info=True)
+            finally:
+                if self._active_mirror_future is worker_future:
+                    self._active_mirror_future = None
 
     async def stop(self) -> None:
         try:
+            stop_event = self._mirror_stop_event
+            self._mirror_stop_event = None
+            if stop_event is not None:
+                stop_event.set()
             retry_task = self._mirror_retry_task
             self._mirror_retry_task = None
             if retry_task is not None:
-                retry_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await retry_task
+                # Wait for loop to exit AND any in-flight retry_due worker thread to finish
+                # BEFORE closing SQLite or releasing DataDirLock (P1-08 / LC-07).
+                await asyncio.gather(retry_task, return_exceptions=True)
+            active_mirror = self._active_mirror_future
+            self._active_mirror_future = None
+            if active_mirror is not None and not active_mirror.done():
+                await asyncio.gather(active_mirror, return_exceptions=True)
             advertiser = self._advertiser
             self._advertiser = None
             if advertiser is not None:

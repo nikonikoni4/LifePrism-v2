@@ -28,6 +28,13 @@ from lifeprism.contexts.media.infra import (
     MediaSyncAdapter,
     SqliteMediaRepository,
 )
+from lifeprism.contexts.mood.application import MoodService
+from lifeprism.contexts.mood.infra import (
+    MoodEntrySyncAdapter,
+    MoodFactorSyncAdapter,
+    MoodWordSyncAdapter,
+    SqliteMoodRepository,
+)
 from lifeprism.contexts.sync.application import PairingService, SyncEngine
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
@@ -39,7 +46,7 @@ from lifeprism.contexts.sync.domain import (
     MAX_PUSH_PAGES_PER_ROUND,
 )
 from lifeprism.contexts.sync.infra import SqlitePairedPeerRepository, SqliteSyncStore
-from lifeprism.infra.config import Settings
+from lifeprism.infra.config import DataDirLock, Settings
 from lifeprism.infra.db import Database
 from lifeprism.shared import ClockPort, InstanceId, LocalDate
 
@@ -54,10 +61,12 @@ class AppContainer:
     diary_mirror: DiaryMirrorService | None
     diary_files: LocalDiaryFileStore | None
     media_service: MediaService
+    mood_service: MoodService
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
     pairing_service: PairingService
+    _data_dir_lock: DataDirLock
     _mirror_bridge: DiaryMirrorSyncBridge | None = None
     _close_lock: threading.Lock = field(default_factory=threading.Lock)
     _closed: bool = False
@@ -65,6 +74,10 @@ class AppContainer:
     @property
     def instance_id(self) -> InstanceId:
         return self.db.instance_id
+
+    @property
+    def is_data_dir_locked(self) -> bool:
+        return self._data_dir_lock.is_held
 
     @property
     def mirror_health_snapshot(self) -> MirrorHealthSnapshot:
@@ -96,13 +109,15 @@ class AppContainer:
     ) -> AppContainer:
         """Assemble all repositories, services, sync plugins, and ports cleanly from Settings."""
         settings.paths.ensure_dirs()
-        db = Database(
-            settings.paths.db_path,
-            device_prefix=settings.device_prefix,
-            clock=clock,
-            allow_real_user_data=settings.allow_real_user_data,
-        )
+        data_dir_lock = DataDirLock.acquire(settings.paths.lock_path)
+        db: Database | None = None
         try:
+            db = Database(
+                settings.paths.db_path,
+                device_prefix=settings.device_prefix,
+                clock=clock,
+                allow_real_user_data=settings.allow_real_user_data,
+            )
             diary_repo = SqliteDiaryRepository(db)
             conflict_repo = SqliteDiaryConflictRepository(db)
 
@@ -152,6 +167,15 @@ class AppContainer:
                 max_blob_bytes=max_blob_bytes,
             )
 
+            mood_repo = SqliteMoodRepository(db)
+            mood_service = MoodService(
+                repo=mood_repo,
+                uow=db,
+                clock=db.clock,
+                instance_id=db.instance_id,
+                media_cleanup=media_service,
+            )
+
             # OCP table plugin wiring: each bounded context owns its explicit-SQL sync adapter.
             media_sync_adapter = MediaSyncAdapter()
             sync_store = SqliteSyncStore(
@@ -162,6 +186,9 @@ class AppContainer:
                         clock=db.clock,
                     ),
                     DiaryConflictSyncAdapter(),
+                    MoodEntrySyncAdapter(),
+                    MoodWordSyncAdapter(),
+                    MoodFactorSyncAdapter(),
                     media_sync_adapter,
                 ),
                 blob_providers=(media_sync_adapter,),
@@ -200,21 +227,26 @@ class AppContainer:
                 diary_mirror=diary_mirror,
                 diary_files=diary_files,
                 media_service=media_service,
+                mood_service=mood_service,
                 blob_store=blob_store,
                 sync_store=sync_store,
                 sync_engine=sync_engine,
                 pairing_service=pairing_service,
+                _data_dir_lock=data_dir_lock,
                 _mirror_bridge=mirror_bridge,
             )
         except BaseException:
-            db.close()
+            if db is not None:
+                db.close()
+            data_dir_lock.release()
             raise
 
     def close(self) -> None:
         with self._close_lock:
             if not self._closed:
-                # Only mark closed AFTER db.close() succeeds so active-tx errors never leak DB.
+                # Only mark closed and release dir lock AFTER db.close() succeeds.
                 self.db.close()
+                self._data_dir_lock.release()
                 self._closed = True
 
     def __enter__(self) -> Self:

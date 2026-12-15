@@ -1,0 +1,218 @@
+// @vitest-environment node
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { BackendStatusDto } from '@bridge/types';
+import {
+  diaryDeleteRequestSchema,
+  diaryDraftSaveSchema,
+  diarySaveRequestSchema,
+} from '@bridge/schemas';
+import { BackendProcessManager } from '../../main/backendProcess';
+import { LocalApiClient } from '../../main/localApiClient';
+import { assertNotRealUserDataPath } from '../../main/pathPolicy';
+
+const REPO_ROOT = resolve(__dirname, '..', '..', '..');
+
+// Minimal valid 1x1 PNG header + bytes for real media upload/streaming verification
+const SAMPLE_PNG_BYTES = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex',
+);
+
+describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
+  it('spawns real backend in isolated tmp dir, runs diary OCC + mirror + media stream + lock contention, and stops cleanly', async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), 'lifeprism-desktop-e2e-'));
+    assertNotRealUserDataPath(tempRoot, 'e2e tempRoot');
+    const dataDir = join(tempRoot, 'data');
+    const statuses: BackendStatusDto[] = [];
+
+    const manager = new BackendProcessManager({
+      repoRoot: REPO_ROOT,
+      dataDir,
+      enableSyncHost: false,
+      enableDiaryMirror: true,
+      onStatusChange: (s) => statuses.push(s),
+    });
+
+    try {
+      // 1. Real backend startup, JSON stdout ready handshake, and /api/v1/health check
+      const started = await manager.start();
+      expect(started.state).toBe('ready');
+      expect(started.instanceId).toBeTruthy();
+      expect(started.mirrorEnabled).toBe(true);
+      expect(started.connectionGen).toBe(1);
+
+      const conn = manager.getActiveConnection();
+      expect(conn).not.toBeNull();
+      const api = new LocalApiClient(manager);
+
+      const health = await api.getHealth();
+      expect(health.status).toBe('ok');
+      expect(health.instance_id).toBe(started.instanceId);
+      expect(health.mirror_enabled).toBe(true);
+
+      // 2. Second backend against SAME dataDir must immediately fail due to OS DataDirLock
+      const rival = new BackendProcessManager({
+        repoRoot: REPO_ROOT,
+        dataDir,
+        enableSyncHost: false,
+        enableDiaryMirror: true,
+        onStatusChange: () => {},
+      });
+      const rivalStatus = await rival.start();
+      expect(rivalStatus.state).toBe('error');
+      await rival.stop();
+
+      // 3. Initial diary snapshot is absent with syncSeq=0
+      const emptySnap = await api.getDiarySnapshot('2026-12-15');
+      expect(emptySnap.state).toBe('absent');
+      expect(emptySnap.syncSeq).toBe(0);
+      expect(emptySnap.instanceId).toBe(started.instanceId);
+
+      // 4. Save diary -> validate exact IPC Zod contract first, then save + verify .md mirror file
+      const contentV1 = '# 端到端实测\n今天把桌面端与本地 Python 后端彻底打通了。';
+      const savePayload = diarySaveRequestSchema.parse({
+        date: '2026-12-15',
+        contentMd: contentV1,
+        expectedState: 'absent',
+        expectedSyncSeq: 0,
+        expectedInstanceId: started.instanceId!,
+        connectionGen: started.connectionGen,
+      });
+      diaryDraftSaveSchema.parse({
+        instanceId: started.instanceId!,
+        date: '2026-12-15',
+        sessionId: 'sess-e2e-1',
+        revision: 1,
+        contentMd: contentV1,
+        baseState: 'absent',
+        baseSyncSeq: 0,
+      });
+      const saveV1 = await api.saveDiary(savePayload);
+      expect(saveV1.ok).toBe(true);
+      if (!saveV1.ok) throw new Error('Expected saveV1 to succeed');
+      expect(saveV1.entry.sync_seq).toBeGreaterThanOrEqual(1);
+      expect(saveV1.entry.mirror_status).toBe('synced');
+
+      const mirrorText = await readFile(join(dataDir, 'diary', '2026', '12', '2026-12-15.md'), 'utf-8');
+      expect(mirrorText).toBe(contentV1);
+
+      // 5. Real backend keyword search finds the saved diary
+      const searchMatches = await api.listDiaries({ keyword: 'Python 后端' });
+      expect(searchMatches).toHaveLength(1);
+      expect(searchMatches[0]?.date).toBe('2026-12-15');
+
+      // 6. Stale OCC baseline MUST return HTTP 409 conflict without silently overwriting
+      const staleSave = await api.saveDiary({
+        date: '2026-12-15',
+        contentMd: '# 过期写入尝试',
+        expectedState: 'absent',
+        expectedSyncSeq: 0,
+        expectedInstanceId: started.instanceId!,
+        connectionGen: started.connectionGen,
+      });
+      expect(staleSave.ok).toBe(false);
+      if (staleSave.ok) throw new Error('Expected stale save to conflict');
+      expect(staleSave.kind).toBe('conflict');
+      if (staleSave.kind === 'conflict') {
+        expect(staleSave.conflict.current_sync_seq).toBe(saveV1.entry.sync_seq);
+        expect(staleSave.conflict.latest?.content_md).toBe(contentV1);
+      }
+
+      // 7. Streaming media upload + list + authenticated Range streaming fetch
+      const samplePngPath = join(tempRoot, 'sample.png');
+      await writeFile(samplePngPath, SAMPLE_PNG_BYTES);
+      const { item: uploaded } = await api.streamUploadMediaFile({
+        filePath: samplePngPath,
+        ownerType: 'diary',
+        ownerId: '2026-12-15',
+        mediaKind: 'image',
+        ext: 'png',
+        mimeType: 'image/png',
+        sortOrder: 0,
+        connectionGen: started.connectionGen,
+      });
+      expect(uploaded.owner_type).toBe('diary');
+      expect(uploaded.owner_id).toBe('2026-12-15');
+      expect(uploaded.size_bytes).toBe(SAMPLE_PNG_BYTES.length);
+
+      const mediaList = await api.listMedia({ ownerType: 'diary', ownerId: '2026-12-15' });
+      expect(mediaList.map((m) => m.id)).toContain(uploaded.id);
+
+      const rangeResp = await fetch(`${conn!.localUrl}/api/v1/media/${uploaded.id}/content`, {
+        headers: {
+          'X-LifePrism-Token': conn!.localApiToken,
+          Range: 'bytes=0-7',
+        },
+      });
+      expect(rangeResp.status).toBe(206);
+      const headerChunk = Buffer.from(await rangeResp.arrayBuffer());
+      expect(headerChunk.equals(SAMPLE_PNG_BYTES.subarray(0, 8))).toBe(true);
+
+      // 8. OCC-protected delete -> validate IPC Zod contract, then delete
+      const deletePayload = diaryDeleteRequestSchema.parse({
+        date: '2026-12-15',
+        expectedState: 'active',
+        expectedSyncSeq: saveV1.entry.sync_seq,
+        expectedInstanceId: started.instanceId!,
+        connectionGen: started.connectionGen,
+      });
+      const delRes = await api.deleteDiary(deletePayload);
+      expect(delRes.ok).toBe(true);
+
+      const deletedSnap = await api.getDiarySnapshot('2026-12-15');
+      expect(deletedSnap.state).toBe('deleted');
+      expect(deletedSnap.entry).toBeNull();
+
+      // 9. Mood vertical slice: presets, entry + preallocated media, batch media fetch, cascade delete
+      const words = await api.listMoodWords();
+      const factors = await api.listMoodFactors();
+      expect(words.length).toBeGreaterThanOrEqual(7);
+      expect(factors.length).toBeGreaterThanOrEqual(18);
+
+      const preMoodId = 'mood_e2e_001';
+      await api.streamUploadMediaFile({
+        filePath: samplePngPath,
+        ownerType: 'mood_entry',
+        ownerId: preMoodId,
+        mediaKind: 'image',
+        ext: 'png',
+        mimeType: 'image/png',
+        sortOrder: 0,
+        connectionGen: started.connectionGen,
+        expectedInstanceId: started.instanceId!,
+      });
+
+      const { item: createdMood } = await api.createMoodEntry({
+        id: preMoodId,
+        score: 84,
+        moodWords: ['喜悦', '宁静'],
+        factors: ['工作'],
+        content: '端到端心情测试',
+        connectionGen: started.connectionGen,
+        expectedInstanceId: started.instanceId!,
+      });
+      expect(createdMood.id).toBe(preMoodId);
+      expect(createdMood.score).toBe(84);
+
+      const batchMoodMedia = await api.listMedia({ ownerType: 'mood_entry' });
+      expect(batchMoodMedia.some((m) => m.owner_id === preMoodId)).toBe(true);
+
+      const { result: deletedMood } = await api.deleteMoodEntry(
+        preMoodId,
+        started.connectionGen,
+        started.instanceId!,
+      );
+      expect(deletedMood.deleted).toBe(true);
+
+      const batchAfterDelete = await api.listMedia({ ownerType: 'mood_entry' });
+      expect(batchAfterDelete.some((m) => m.owner_id === preMoodId)).toBe(false);
+    } finally {
+      await manager.stop();
+      expect(manager.getStatus().state).toBe('stopped');
+      await rm(tempRoot, { recursive: true, force: true });
+    }
+  }, 30_000);
+});

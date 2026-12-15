@@ -1,4 +1,4 @@
-name: CI Verification (Backend & iOS)
+name: CI Verification (Backend, Desktop & iOS)
 
 on:
   push:
@@ -46,6 +46,46 @@ jobs:
 
       - name: Pytest suite
         run: uv --directory backend run pytest -v
+
+      - name: Verify Local API OpenAPI contract determinism
+        run: uv --directory backend run python ../scripts/export_local_openapi.py --check
+
+  desktop-windows:
+    name: Desktop Typecheck, Lint, Boundaries, Tests & Build (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.12 (for live backend integration test)
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "backend/pyproject.toml"
+          python-version: "3.12"
+
+      - name: Install backend dependencies
+        run: uv --directory backend sync
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Install desktop dependencies
+        run: pnpm --dir desktop install --frozen-lockfile
+
+      - name: Desktop typecheck, lint, contract drift check & test suite
+        run: pnpm --dir desktop run check
+
+      - name: Desktop production build
+        run: pnpm --dir desktop run build
 
   ios-verify-macos:
     name: Swift Package Tests & Unsigned iOS Build (macOS)

@@ -251,14 +251,20 @@ async def upload_media(
 def list_media(
     container: ContainerDep,
     owner_type: Annotated[str, Query()],
-    owner_id: Annotated[str, Query()],
+    owner_id: Annotated[str | None, Query()] = None,
     include_deleted: Annotated[bool, Query()] = False,
 ) -> list[MediaAttachmentResponse]:
-    items = container.media_service.list_for_owner(
-        owner_type,
-        owner_id,
-        include_deleted=include_deleted,
-    )
+    if owner_id is None:
+        items = container.media_service.list_for_owner_type(
+            owner_type,
+            include_deleted=include_deleted,
+        )
+    else:
+        items = container.media_service.list_for_owner(
+            owner_type,
+            owner_id,
+            include_deleted=include_deleted,
+        )
     return [MediaAttachmentResponse.from_entity(item) for item in items]
 
 

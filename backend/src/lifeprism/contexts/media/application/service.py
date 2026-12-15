@@ -332,6 +332,21 @@ class MediaService:
             include_deleted=include_deleted,
         )
 
+    def list_for_owner_type(
+        self,
+        owner_type: str,
+        *,
+        include_deleted: bool = False,
+    ) -> list[MediaAttachment]:
+        try:
+            clean_type = require_identifier(owner_type.strip(), "owner_type")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_MEDIA_OWNER") from exc
+        return self._media.list_by_owner_type(
+            clean_type,
+            include_deleted=include_deleted,
+        )
+
     def update_transcript(
         self,
         attachment_id: str,
@@ -398,3 +413,25 @@ class MediaService:
             )
             self._media.save(deleted)
             return True
+
+    def delete_for_owner(self, owner_type: str, owner_id: str) -> int:
+        """Soft-delete all active attachments belonging to a deleted business owner atomically."""
+        try:
+            clean_type = require_identifier(owner_type.strip(), "owner_type")
+            clean_id = require_identifier(owner_id.strip(), "owner_id")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_MEDIA_OWNER") from exc
+        with self._uow.transaction():
+            active_items = self._media.list_by_owner(
+                clean_type,
+                clean_id,
+                include_deleted=False,
+            )
+            now = self._clock.now_utc()
+            deleted_count = 0
+            for item in active_items:
+                if item.is_deleted:
+                    continue
+                self._media.save(item.soft_delete(now_utc=now, actor=self._instance_id))
+                deleted_count += 1
+            return deleted_count

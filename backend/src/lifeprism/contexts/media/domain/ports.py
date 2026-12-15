@@ -20,6 +20,13 @@ class MediaRepository(Protocol):
         include_deleted: bool = False,
     ) -> list[MediaAttachment]: ...
 
+    def list_by_owner_type(
+        self,
+        owner_type: str,
+        *,
+        include_deleted: bool = False,
+    ) -> list[MediaAttachment]: ...
+
     def active_blob_hashes(self) -> list[Sha256Hex]: ...
 
     def save(self, attachment: MediaAttachment) -> MediaAttachment: ...

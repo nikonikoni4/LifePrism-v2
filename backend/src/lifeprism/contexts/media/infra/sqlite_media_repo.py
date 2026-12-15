@@ -75,6 +75,24 @@ class SqliteMediaRepository:
             ).fetchall()
         return [self._row_to_entity(r) for r in rows]
 
+    def list_by_owner_type(
+        self,
+        owner_type: str,
+        *,
+        include_deleted: bool = False,
+    ) -> list[MediaAttachment]:
+        with self._db.read() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM media_attachments
+                WHERE owner_type = ?
+                  AND (? = 1 OR deleted_at IS NULL)
+                ORDER BY owner_id ASC, sort_order ASC, created_at ASC, id ASC
+                """,
+                (owner_type, int(include_deleted)),
+            ).fetchall()
+        return [self._row_to_entity(r) for r in rows]
+
     def active_blob_hashes(self) -> list[Sha256Hex]:
         with self._db.read() as conn:
             rows = conn.execute(

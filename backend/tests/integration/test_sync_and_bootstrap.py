@@ -591,7 +591,7 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     good_sha = str(sha256_bytes(b"ok"))
 
     with _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as app:
-        assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3, 4, 5]
+        assert [m.version for m in app.db.applied_migrations()] == [1, 2, 3, 4, 5, 6]
 
         bad_rows = [
             ("x1", "diary", "2026-12-08", good_sha, "exe", "png", "image/png", 1, "win#1", None),
@@ -708,7 +708,7 @@ class _SyntheticMoodSyncAdapter:
 
     @property
     def table_name(self) -> str:
-        return "mood_entries"
+        return "synthetic_ocp_entries"
 
     @property
     def apply_order(self) -> int:
@@ -717,7 +717,7 @@ class _SyntheticMoodSyncAdapter:
     @staticmethod
     def _sqlite_to_row(r: sqlite3.Row) -> SyncRow:
         return SyncRow(
-            table="mood_entries",
+            table="synthetic_ocp_entries",
             pk=str(r["id"]),
             payload={"score": int(r["score"]), "note": str(r["note"])},
             created_at=UtcTimestamp(str(r["created_at"])),
@@ -742,7 +742,7 @@ class _SyntheticMoodSyncAdapter:
         peer_str = require_identifier(str(target_peer_id), "target_peer_id")
         rows = conn.execute(
             """
-            SELECT * FROM mood_entries
+            SELECT * FROM synthetic_ocp_entries
             WHERE sync_seq > ?
               AND (received_from_peer IS NULL OR received_from_peer != ?)
             ORDER BY sync_seq ASC
@@ -764,7 +764,7 @@ class _SyntheticMoodSyncAdapter:
         peer_str = require_identifier(str(target_peer_id), "target_peer_id")
         cur = conn.execute(
             """
-            SELECT * FROM mood_entries
+            SELECT * FROM synthetic_ocp_entries
             WHERE sync_seq > ?
               AND sync_seq <= ?
               AND (received_from_peer IS NULL OR received_from_peer != ?)
@@ -782,10 +782,10 @@ class _SyntheticMoodSyncAdapter:
             cur.close()
 
     def validate_row(self, row: SyncRow) -> None:
-        if row.table != "mood_entries" or frozenset(row.payload.keys()) != frozenset(
+        if row.table != "synthetic_ocp_entries" or frozenset(row.payload.keys()) != frozenset(
             {"score", "note"}
         ):
-            raise ValidationError("Invalid mood_entries SyncRow", code="INVALID_SYNC_ROW")
+            raise ValidationError("Invalid synthetic_ocp_entries SyncRow", code="INVALID_SYNC_ROW")
         score = row.payload["score"]
         if isinstance(score, bool) or not isinstance(score, int) or not (1 <= score <= 5):
             raise ValidationError("mood score must be 1..5", code="INVALID_SYNC_ROW")
@@ -802,7 +802,7 @@ class _SyntheticMoodSyncAdapter:
     ) -> TableApplyOutcome:
         self.validate_row(row)
         existing = conn.execute(
-            "SELECT * FROM mood_entries WHERE id = ?",
+            "SELECT * FROM synthetic_ocp_entries WHERE id = ?",
             (row.pk,),
         ).fetchone()
         local = self._sqlite_to_row(existing) if existing is not None else None
@@ -813,7 +813,7 @@ class _SyntheticMoodSyncAdapter:
         seq = next_sync_seq()
         conn.execute(
             """
-            INSERT INTO mood_entries(
+            INSERT INTO synthetic_ocp_entries(
                 id, score, note, created_at, updated_at, updated_by,
                 deleted_at, received_from_peer, sync_seq
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -842,7 +842,7 @@ class _SyntheticMoodSyncAdapter:
         return TableApplyOutcome(
             mutated=1,
             generated_local_merges=1 if merged.received_from_peer is None else 0,
-            changed_keys_by_table={"mood_entries": frozenset({merged.pk})},
+            changed_keys_by_table={"synthetic_ocp_entries": frozenset({merged.pk})},
         )
 
 
@@ -851,7 +851,9 @@ class _RecordingMoodHook:
         self.seen_mood_ids: list[str] = []
 
     def on_sync_applied(self, changed_keys_by_table: Mapping[str, frozenset[str]]) -> bool:
-        self.seen_mood_ids.extend(sorted(changed_keys_by_table.get("mood_entries", frozenset())))
+        self.seen_mood_ids.extend(
+            sorted(changed_keys_by_table.get("synthetic_ocp_entries", frozenset()))
+        )
         return False
 
 
@@ -859,7 +861,7 @@ def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: 
     """Adding a brand-new syncable table requires ONLY a table adapter + wiring (zero sync edits)."""
     clk = _MutableClock()
     mood_ddl = """
-    CREATE TABLE mood_entries (
+    CREATE TABLE synthetic_ocp_entries (
         id TEXT PRIMARY KEY NOT NULL,
         score INTEGER NOT NULL CHECK (score BETWEEN 1 AND 5),
         note TEXT NOT NULL,
@@ -891,7 +893,7 @@ def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: 
             seq = db_a.next_sync_seq()
             conn.execute(
                 """
-                INSERT INTO mood_entries(
+                INSERT INTO synthetic_ocp_entries(
                     id, score, note, created_at, updated_at, updated_by, sync_seq
                 ) VALUES ('mood-1', 5, 'calm', ?, ?, ?, ?)
                 """,
@@ -902,7 +904,7 @@ def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: 
             seq = db_b.next_sync_seq()
             conn.execute(
                 """
-                INSERT INTO mood_entries(
+                INSERT INTO synthetic_ocp_entries(
                     id, score, note, created_at, updated_at, updated_by, deleted_at, sync_seq
                 ) VALUES ('mood-1', 2, 'deleted', ?, ?, ?, ?, ?)
                 """,
@@ -911,7 +913,7 @@ def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: 
             seq2 = db_b.next_sync_seq()
             conn.execute(
                 """
-                INSERT INTO mood_entries(
+                INSERT INTO synthetic_ocp_entries(
                     id, score, note, created_at, updated_at, updated_by, sync_seq
                 ) VALUES ('mood-2', 4, 'energized', ?, ?, ?, ?)
                 """,
@@ -926,8 +928,8 @@ def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: 
         # Both nodes converge on deleted mood-1 + active mood-2 with zero echo on next sync
         batch_a = store_a.get_changes_since(0, InstanceId("obs#1"))
         batch_b = store_b.get_changes_since(0, InstanceId("obs#1"))
-        snap_a = {r.pk: r.canonical_json() for r in batch_a.rows_for("mood_entries")}
-        snap_b = {r.pk: r.canonical_json() for r in batch_b.rows_for("mood_entries")}
+        snap_a = {r.pk: r.canonical_json() for r in batch_a.rows_for("synthetic_ocp_entries")}
+        snap_b = {r.pk: r.canonical_json() for r in batch_b.rows_for("synthetic_ocp_entries")}
         assert snap_a == snap_b
         assert len(snap_a) == 2
 
@@ -942,14 +944,14 @@ def test_sync_ocp_plugs_in_fourth_lww_table_with_zero_sync_core_edits(tmp_path: 
             seq3 = db_a.next_sync_seq()
             conn.execute(
                 """
-                INSERT INTO mood_entries(
+                INSERT INTO synthetic_ocp_entries(
                     id, score, note, created_at, updated_at, updated_by, sync_seq
                 ) VALUES ('mood-3', 5, 'great', ?, ?, ?, ?)
                 """,
                 (ts2, ts2, str(db_a.instance_id), seq3),
             )
         s2 = eng_b.sync_with(InMemorySyncTransport(eng_a))
-        assert s2.changed_keys_by_table == {"mood_entries": frozenset({"mood-3"})}
+        assert s2.changed_keys_by_table == {"synthetic_ocp_entries": frozenset({"mood-3"})}
         assert hook_b.seen_mood_ids == ["mood-3"]
 
         # Unregistered table in incoming batch is rejected fail-closed!

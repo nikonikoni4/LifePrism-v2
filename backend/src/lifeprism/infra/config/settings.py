@@ -9,9 +9,11 @@ from lifeprism.shared.validation import require_ascii_device_prefix
 
 _PROTECTED_APP_NAMES = (
     "LifePrism",
+    "LifePrism-Desktop",
     "LifeWatch-AI",
     "LifeWatch",
     "lifeprism",
+    "lifeprism-desktop",
     "lifewatch-ai",
     "lifewatch",
 )
@@ -35,7 +37,7 @@ def _resolve_clean(path: Path) -> Path:
     return Path(_strip_win_extended_prefix(str(resolved)))
 
 
-def _norm_key(path: Path) -> str:
+def canonical_path_key(path: Path) -> str:
     text = os.path.normpath(str(_resolve_clean(path)))
     if os.name == "nt" or sys.platform == "darwin":
         return text.casefold()
@@ -79,14 +81,14 @@ def guard_not_real_user_data(
 ) -> Path:
     """Refuse paths that resolve inside real OS personal data directories."""
     clean = _resolve_clean(path)
-    candidate_key = _norm_key(clean)
+    candidate_key = canonical_path_key(clean)
     subtrees, exact_bases = _default_protected_roots()
 
     for root in [*subtrees, *extra_protected_roots]:
-        if _is_same_or_child(candidate_key, _norm_key(root)):
+        if _is_same_or_child(candidate_key, canonical_path_key(root)):
             raise UnsafeDataPathError(f"Refusing to access protected real user data path: {clean}")
     for base in exact_bases:
-        if candidate_key == _norm_key(base):
+        if candidate_key == canonical_path_key(base):
             raise UnsafeDataPathError(f"Refusing to use bare OS user data root directly: {clean}")
     return clean
 
@@ -100,6 +102,10 @@ class AppPaths:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "lifeprism.db"
+
+    @property
+    def lock_path(self) -> Path:
+        return self.data_dir / ".lifeprism.lock"
 
     @property
     def diary_dir(self) -> Path:

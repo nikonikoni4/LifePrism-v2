@@ -1,0 +1,986 @@
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { Readable } from 'node:stream';
+import {
+  backendHealthResponseSchema,
+  diaryConflictCopyResponseSchema,
+  diaryDeleteResponseSchema,
+  diaryEntryResponseSchema,
+  diarySaveResponseSchema,
+  mediaAttachmentResponseSchema,
+  moodDeleteResponseSchema,
+  moodEntryResponseSchema,
+  moodFactorResponseSchema,
+  moodWordResponseSchema,
+  occConflictResponseSchema,
+} from '@bridge/schemas';
+import type {
+  BackendHealthDto,
+  DiaryConflictCopyDto,
+  DiaryDeleteOutcomeDto,
+  DiaryDeleteRequestDto,
+  DiaryDeleteResponseDto,
+  DiaryEntryDto,
+  DiarySaveHttpRequest,
+  DiarySaveOutcomeDto,
+  DiarySaveRequestDto,
+  DiarySaveResponseDto,
+  DiarySnapshotDto,
+  MediaAttachmentDto,
+  MediaDeleteResponseDto,
+  MediaKind,
+  MirrorReconcileHttpRequest,
+  MirrorReconcileResultDto,
+  MoodCreateEntryInputDto,
+  MoodCreateFactorInputDto,
+  MoodCreateWordInputDto,
+  MoodDeleteResponseDto,
+  MoodEntryCreateHttpRequest,
+  MoodEntryDto,
+  MoodEntryUpdateHttpRequest,
+  MoodFactorCreateHttpRequest,
+  MoodFactorDto,
+  MoodFactorUpdateHttpRequest,
+  MoodLexiconReorderHttpRequest,
+  MoodListEntriesParamsDto,
+  MoodUpdateEntryInputDto,
+  MoodUpdateFactorInputDto,
+  MoodUpdateWordInputDto,
+  MoodWordCreateHttpRequest,
+  MoodWordDto,
+  MoodWordUpdateHttpRequest,
+  OccConflictDto,
+  ResourceState,
+} from '@bridge/types';
+import { z } from 'zod';
+import type { ActiveBackendConnection, BackendProcessManager } from './backendProcess';
+
+export class LocalApiError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, message: string, status = 500) {
+    super(message);
+    this.name = 'LocalApiError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function assertSafeSyncSeq(value: unknown, field: string): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new LocalApiError(
+      'UNSAFE_SYNC_SEQ',
+      `后端返回的 ${field} 超出安全整数范围，拒绝继续参与版本比较`,
+      500,
+    );
+  }
+  return value;
+}
+
+function parseOrThrow<T>(schema: z.ZodType<T>, raw: unknown, label: string): T {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success) {
+    throw new LocalApiError(
+      'INVALID_BACKEND_RESPONSE',
+      `本地后端返回的 ${label} 结构校验失败`,
+      502,
+    );
+  }
+  return parsed.data;
+}
+
+const mirrorReconcileResponseSchema = z.object({
+  actions: z.record(z.string(), z.string()),
+  errors: z.record(z.string(), z.string()),
+});
+
+const mediaDeleteResponseSchema = z.object({
+  id: z.string().min(1),
+  deleted: z.boolean(),
+});
+
+export class LocalApiClient {
+  private readonly backend: BackendProcessManager;
+
+  constructor(backend: BackendProcessManager) {
+    this.backend = backend;
+  }
+
+  private requireConnection(
+    expectedConnectionGen?: number,
+    expectedInstanceId?: string,
+  ): ActiveBackendConnection {
+    const conn = this.backend.getActiveConnection();
+    if (!conn) {
+      throw new LocalApiError('BACKEND_UNAVAILABLE', '本地后端尚未就绪，请稍后重试', 503);
+    }
+    if (expectedConnectionGen !== undefined && conn.connectionGen !== expectedConnectionGen) {
+      throw new LocalApiError(
+        'STALE_CONNECTION_GEN',
+        '本地服务连接已更新，当前请求来自旧连接代次，已拒绝发送',
+        409,
+      );
+    }
+    if (expectedInstanceId !== undefined && conn.instanceId !== expectedInstanceId) {
+      throw new LocalApiError(
+        'INSTANCE_MISMATCH',
+        '当前后端数据库实例已切换，已拒绝旧实例上下文的请求',
+        409,
+      );
+    }
+    return conn;
+  }
+
+  private verifyStillSameConnection(conn: ActiveBackendConnection): void {
+    const current = this.backend.getActiveConnection();
+    if (
+      !current ||
+      current.connectionGen !== conn.connectionGen ||
+      current.instanceId !== conn.instanceId
+    ) {
+      throw new LocalApiError(
+        'STALE_CONNECTION_GEN',
+        '请求执行期间本地服务连接已切换，结果已隔离丢弃',
+        409,
+      );
+    }
+  }
+
+  private async requestJson<T>(
+    conn: ActiveBackendConnection,
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<{ status: number; data: T }> {
+    const headers: Record<string, string> = {
+      'X-LifePrism-Token': conn.localApiToken,
+    };
+    let encodedBody: string | undefined;
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      encodedBody = JSON.stringify(body);
+    }
+
+    let resp: Response;
+    try {
+      resp = await fetch(`${conn.localUrl}${path}`, {
+        method,
+        headers,
+        body: encodedBody,
+        redirect: 'error',
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch {
+      throw new LocalApiError('TRANSPORT_ERROR', '无法连接到本地后端服务，操作结果待核实', 503);
+    }
+
+    const text = await resp.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { code: `HTTP_${resp.status}`, detail: '本地服务返回了非 JSON 响应' };
+      }
+    }
+    return { status: resp.status, data: parsed as T };
+  }
+
+  async getHealth(): Promise<BackendHealthDto> {
+    const conn = this.requireConnection();
+    const res = await this.requestJson<unknown>(conn, 'GET', '/api/v1/health');
+    if (res.status !== 200) {
+      throw new LocalApiError('HEALTH_ERROR', '读取本地服务健康状态失败', res.status);
+    }
+    const parsed = parseOrThrow(backendHealthResponseSchema, res.data, 'HealthResponse');
+    this.verifyStillSameConnection(conn);
+    return parsed;
+  }
+
+  async listDiaries(params?: {
+    startDate?: string;
+    endDate?: string;
+    keyword?: string;
+  }): Promise<DiaryEntryDto[]> {
+    const conn = this.requireConnection();
+    const qs = new URLSearchParams();
+    if (params?.startDate) qs.set('start_date', params.startDate);
+    if (params?.endDate) qs.set('end_date', params.endDate);
+    if (params?.keyword) qs.set('keyword', params.keyword);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.requestJson<unknown>(conn, 'GET', `/api/v1/diaries${suffix}`);
+    if (res.status !== 200) {
+      throw new LocalApiError('DIARY_LIST_FAILED', '获取日记列表失败', res.status);
+    }
+    const entries = parseOrThrow(z.array(diaryEntryResponseSchema), res.data, 'DiaryEntry[]');
+    this.verifyStillSameConnection(conn);
+    for (const entry of entries) {
+      if (entry.instance_id !== conn.instanceId) {
+        throw new LocalApiError('INSTANCE_MISMATCH', '返回日记列表的实例标识与当前连接不匹配', 502);
+      }
+    }
+    return entries;
+  }
+
+  async getDiarySnapshot(date: string): Promise<DiarySnapshotDto> {
+    const conn = this.requireConnection();
+    const res = await this.requestJson<unknown>(conn, 'GET', `/api/v1/diaries/${encodeURIComponent(date)}`);
+    this.verifyStillSameConnection(conn);
+
+    if (res.status === 200) {
+      const entry = parseOrThrow(diaryEntryResponseSchema, res.data, 'DiaryResponse');
+      if (entry.date !== date || entry.instance_id !== conn.instanceId) {
+        throw new LocalApiError('INVALID_BACKEND_RESPONSE', '后端返回的日记快照标识与请求不一致', 502);
+      }
+      return {
+        state: 'active',
+        date: entry.date,
+        instanceId: entry.instance_id,
+        syncSeq: entry.sync_seq,
+        entry,
+      };
+    }
+
+    if (res.status === 404) {
+      const errObj = res.data as {
+        resource_state?: ResourceState;
+        sync_seq?: number;
+        instance_id?: string;
+        deleted_at?: string | null;
+      };
+      if (
+        (errObj?.resource_state === 'absent' || errObj?.resource_state === 'deleted') &&
+        typeof errObj.instance_id === 'string' &&
+        errObj.instance_id === conn.instanceId &&
+        typeof errObj.sync_seq === 'number'
+      ) {
+        const seq = assertSafeSyncSeq(errObj.sync_seq, 'sync_seq');
+        return {
+          state: errObj.resource_state,
+          date,
+          instanceId: errObj.instance_id,
+          syncSeq: seq,
+          deletedAt: typeof errObj.deleted_at === 'string' ? errObj.deleted_at : null,
+          entry: null,
+        };
+      }
+      throw new LocalApiError('INVALID_NOT_FOUND_SNAPSHOT', '后端未返回合法的空日记版本基线', 502);
+    }
+
+    throw new LocalApiError('DIARY_GET_FAILED', '读取日记失败', res.status);
+  }
+
+  async saveDiary(input: DiarySaveRequestDto): Promise<DiarySaveOutcomeDto> {
+    let conn: ActiveBackendConnection;
+    try {
+      conn = this.requireConnection(input.connectionGen);
+    } catch (err) {
+      const apiErr = err instanceof LocalApiError ? err : new LocalApiError('UNAVAILABLE', '本地服务不可用', 503);
+      return { ok: false, kind: 'unavailable', code: apiErr.code, detail: apiErr.message };
+    }
+
+    if (conn.instanceId !== input.expectedInstanceId) {
+      return {
+        ok: false,
+        kind: 'instance_mismatch',
+        code: 'INSTANCE_MISMATCH',
+        detail: '当前后端数据库实例已切换，已阻止旧草稿直接写入新库',
+      };
+    }
+
+    const payload: DiarySaveHttpRequest = {
+      content_md: input.contentMd,
+      expected_state: input.expectedState,
+      expected_sync_seq: input.expectedSyncSeq,
+      expected_instance_id: input.expectedInstanceId,
+    };
+
+    try {
+      const res = await this.requestJson<unknown>(
+        conn,
+        'PUT',
+        `/api/v1/diaries/${encodeURIComponent(input.date)}`,
+        payload,
+      );
+
+      if (res.status === 200) {
+        const saved: DiarySaveResponseDto = parseOrThrow(
+          diarySaveResponseSchema,
+          res.data,
+          'DiarySaveResponse',
+        );
+        if (saved.instance_id !== input.expectedInstanceId || saved.date !== input.date) {
+          return {
+            ok: false,
+            kind: 'instance_mismatch',
+            code: 'INSTANCE_MISMATCH',
+            detail: '后端返回的保存回执与请求实例或日期不一致',
+          };
+        }
+        return { ok: true, entry: saved };
+      }
+
+      if (res.status === 409) {
+        const body = res.data as { code?: string; detail?: string; conflict?: unknown };
+        if (body?.conflict) {
+          const conflict: OccConflictDto = parseOrThrow(
+            occConflictResponseSchema,
+            body.conflict,
+            'OccConflict',
+          );
+          if (conflict.instance_id !== input.expectedInstanceId) {
+            return {
+              ok: false,
+              kind: 'instance_mismatch',
+              code: body.code ?? 'INSTANCE_MISMATCH',
+              detail: body.detail ?? '数据库实例已变更',
+            };
+          }
+          return {
+            ok: false,
+            kind: 'conflict',
+            code: body.code ?? 'STALE_VERSION',
+            detail: body.detail ?? '日记版本已更新，请对照后再保存',
+            conflict,
+          };
+        }
+      }
+
+      const errBody = (res.data ?? {}) as { code?: string; detail?: string };
+      return {
+        ok: false,
+        kind: res.status === 400 || res.status === 422 ? 'validation' : 'unknown',
+        code: errBody.code ?? `HTTP_${res.status}`,
+        detail: typeof errBody.detail === 'string' ? errBody.detail : '保存日记失败',
+      };
+    } catch (err) {
+      const apiErr = err instanceof LocalApiError ? err : new LocalApiError('UNKNOWN', '保存日记时连接异常，结果待核实', 500);
+      return { ok: false, kind: 'unknown', code: apiErr.code, detail: apiErr.message };
+    }
+  }
+
+  async deleteDiary(input: DiaryDeleteRequestDto): Promise<DiaryDeleteOutcomeDto> {
+    let conn: ActiveBackendConnection;
+    try {
+      conn = this.requireConnection(input.connectionGen);
+    } catch (err) {
+      const apiErr = err instanceof LocalApiError ? err : new LocalApiError('UNAVAILABLE', '本地服务不可用', 503);
+      return { ok: false, kind: 'unavailable', code: apiErr.code, detail: apiErr.message };
+    }
+
+    if (conn.instanceId !== input.expectedInstanceId) {
+      return {
+        ok: false,
+        kind: 'instance_mismatch',
+        code: 'INSTANCE_MISMATCH',
+        detail: '当前后端数据库实例已切换，已阻止删除请求',
+      };
+    }
+
+    const qs = new URLSearchParams({
+      expected_state: input.expectedState,
+      expected_sync_seq: String(input.expectedSyncSeq),
+      expected_instance_id: input.expectedInstanceId,
+    });
+
+    try {
+      const res = await this.requestJson<unknown>(
+        conn,
+        'DELETE',
+        `/api/v1/diaries/${encodeURIComponent(input.date)}?${qs.toString()}`,
+      );
+
+      if (res.status === 200) {
+        const result: DiaryDeleteResponseDto = parseOrThrow(
+          diaryDeleteResponseSchema,
+          res.data,
+          'DiaryDeleteResponse',
+        );
+        if (result.instance_id !== input.expectedInstanceId || result.date !== input.date) {
+          return {
+            ok: false,
+            kind: 'instance_mismatch',
+            code: 'INSTANCE_MISMATCH',
+            detail: '删除回执的实例或日期与请求不一致',
+          };
+        }
+        return { ok: true, result };
+      }
+
+      if (res.status === 409) {
+        const body = res.data as { code?: string; detail?: string; conflict?: unknown };
+        if (body?.conflict) {
+          const conflict: OccConflictDto = parseOrThrow(
+            occConflictResponseSchema,
+            body.conflict,
+            'OccConflict',
+          );
+          if (conflict.instance_id !== input.expectedInstanceId) {
+            return {
+              ok: false,
+              kind: 'instance_mismatch',
+              code: body.code ?? 'INSTANCE_MISMATCH',
+              detail: body.detail ?? '数据库实例已变更',
+            };
+          }
+          return {
+            ok: false,
+            kind: 'conflict',
+            code: body.code ?? 'STALE_VERSION',
+            detail: body.detail ?? '日记版本已变更，无法按旧基线删除',
+            conflict,
+          };
+        }
+      }
+
+      const errBody = (res.data ?? {}) as { code?: string; detail?: string };
+      return {
+        ok: false,
+        kind: res.status === 400 || res.status === 422 ? 'validation' : 'unknown',
+        code: errBody.code ?? `HTTP_${res.status}`,
+        detail: typeof errBody.detail === 'string' ? errBody.detail : '删除日记失败',
+      };
+    } catch (err) {
+      const apiErr = err instanceof LocalApiError ? err : new LocalApiError('UNKNOWN', '删除日记时连接异常，结果待核实', 500);
+      return { ok: false, kind: 'unknown', code: apiErr.code, detail: apiErr.message };
+    }
+  }
+
+  async listConflicts(params?: {
+    diaryDate?: string;
+    unresolvedOnly?: boolean;
+  }): Promise<DiaryConflictCopyDto[]> {
+    const conn = this.requireConnection();
+    const qs = new URLSearchParams();
+    if (params?.diaryDate) qs.set('diary_date', params.diaryDate);
+    if (params?.unresolvedOnly !== undefined) {
+      qs.set('unresolved_only', String(params.unresolvedOnly));
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.requestJson<unknown>(conn, 'GET', `/api/v1/diaries/conflicts${suffix}`);
+    if (res.status !== 200) {
+      throw new LocalApiError('CONFLICT_LIST_FAILED', '获取冲突副本列表失败', res.status);
+    }
+    const copies = parseOrThrow(
+      z.array(diaryConflictCopyResponseSchema),
+      res.data,
+      'DiaryConflictCopy[]',
+    );
+    this.verifyStillSameConnection(conn);
+    return copies;
+  }
+
+  async resolveConflict(
+    conflictId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ copy: DiaryConflictCopyDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'POST',
+      `/api/v1/diaries/conflicts/${encodeURIComponent(conflictId)}/resolve`,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError('CONFLICT_RESOLVE_FAILED', '标记冲突副本已解决失败', res.status);
+    }
+    const copy = parseOrThrow(diaryConflictCopyResponseSchema, res.data, 'DiaryConflictResponse');
+    return { copy, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async reconcileMirror(params?: {
+    date?: string;
+    force?: boolean;
+    connectionGen?: number;
+    expectedInstanceId?: string;
+  }): Promise<{ result: MirrorReconcileResultDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(params?.connectionGen, params?.expectedInstanceId);
+    const body: MirrorReconcileHttpRequest = { force: Boolean(params?.force) };
+    if (params?.date) {
+      body.date = params.date;
+    }
+    const res = await this.requestJson<unknown>(
+      conn,
+      'POST',
+      '/api/v1/diaries/mirror/reconcile',
+      body,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError('MIRROR_RECONCILE_FAILED', '触发 Markdown 镜像协调失败', res.status);
+    }
+    const parsed = parseOrThrow(
+      mirrorReconcileResponseSchema,
+      res.data,
+      'MirrorReconcileResponse',
+    ) as MirrorReconcileResultDto;
+    return { result: parsed, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async listMedia(params: {
+    ownerType: string;
+    ownerId?: string;
+    includeDeleted?: boolean;
+  }): Promise<MediaAttachmentDto[]> {
+    const conn = this.requireConnection();
+    const qs = new URLSearchParams({
+      owner_type: params.ownerType,
+      include_deleted: String(Boolean(params.includeDeleted)),
+    });
+    if (params.ownerId) {
+      qs.set('owner_id', params.ownerId);
+    }
+    const res = await this.requestJson<unknown>(conn, 'GET', `/api/v1/media?${qs.toString()}`);
+    if (res.status !== 200) {
+      throw new LocalApiError('MEDIA_LIST_FAILED', '读取媒体附件列表失败', res.status);
+    }
+    const items = parseOrThrow(
+      z.array(mediaAttachmentResponseSchema),
+      res.data,
+      'MediaAttachment[]',
+    );
+    this.verifyStillSameConnection(conn);
+    return items;
+  }
+
+  async streamUploadMediaFile(params: {
+    filePath: string;
+    ownerType: string;
+    ownerId: string;
+    mediaKind: MediaKind;
+    ext: string;
+    mimeType: string;
+    sortOrder: number;
+    connectionGen: number;
+    expectedInstanceId?: string;
+    attachmentId?: string;
+  }): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(params.connectionGen, params.expectedInstanceId);
+    const fileStat = await stat(params.filePath);
+    const qs = new URLSearchParams({
+      owner_type: params.ownerType,
+      owner_id: params.ownerId,
+      media_kind: params.mediaKind,
+      ext: params.ext,
+      mime_type: params.mimeType,
+      sort_order: String(params.sortOrder),
+    });
+    if (params.attachmentId) {
+      qs.set('attachment_id', params.attachmentId);
+    }
+
+    const nodeStream = createReadStream(params.filePath);
+    const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+
+    let resp: Response;
+    try {
+      resp = await fetch(`${conn.localUrl}/api/v1/media?${qs.toString()}`, {
+        method: 'POST',
+        headers: {
+          'X-LifePrism-Token': conn.localApiToken,
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': String(fileStat.size),
+        },
+        body: webStream,
+        redirect: 'error',
+        signal: AbortSignal.timeout(120_000),
+        // Required by Node/Undici fetch for streaming request bodies.
+        duplex: 'half',
+      } as RequestInit & { duplex: 'half' });
+    } catch {
+      nodeStream.destroy();
+      throw new LocalApiError('MEDIA_UPLOAD_TRANSPORT_ERROR', '媒体上传中断或超时，请稍后核对附件列表', 503);
+    }
+
+    if (resp.status !== 201) {
+      let detail = `上传失败 (HTTP ${resp.status})`;
+      try {
+        const errJson = (await resp.json()) as { detail?: string };
+        if (typeof errJson.detail === 'string' && errJson.detail.length <= 160) {
+          detail = errJson.detail;
+        }
+      } catch {
+        // Ignore non-JSON error
+      }
+      throw new LocalApiError('MEDIA_UPLOAD_FAILED', detail, resp.status);
+    }
+    const raw = await resp.json();
+    const item = parseOrThrow(mediaAttachmentResponseSchema, raw, 'MediaAttachmentResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteMedia(
+    attachmentId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ result: MediaDeleteResponseDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/media/${encodeURIComponent(attachmentId)}`,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError('MEDIA_DELETE_FAILED', '删除附件失败', res.status);
+    }
+    const result = parseOrThrow(mediaDeleteResponseSchema, res.data, 'MediaDeleteResponse');
+    return { result, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateMediaSortOrder(
+    attachmentId: string,
+    sortOrder: number,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'PATCH',
+      `/api/v1/media/${encodeURIComponent(attachmentId)}/sort-order`,
+      { sort_order: sortOrder },
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError('MEDIA_SORT_FAILED', '更新附件排序失败', res.status);
+    }
+    const item = parseOrThrow(mediaAttachmentResponseSchema, res.data, 'MediaAttachmentResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateMediaTranscript(
+    attachmentId: string,
+    transcriptText: string | null,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'PATCH',
+      `/api/v1/media/${encodeURIComponent(attachmentId)}/transcript`,
+      { transcript_text: transcriptText },
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError('MEDIA_TRANSCRIPT_FAILED', '更新转写文本失败', res.status);
+    }
+    const item = parseOrThrow(mediaAttachmentResponseSchema, res.data, 'MediaAttachmentResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  // ==================== Mood API ====================
+
+  private extractErrorDetail(raw: unknown, fallback: string): string {
+    if (raw && typeof raw === 'object' && 'detail' in raw) {
+      const detail = (raw as { detail?: unknown }).detail;
+      if (typeof detail === 'string' && detail.trim().length > 0 && detail.length <= 200) {
+        return detail;
+      }
+    }
+    return fallback;
+  }
+
+  async listMoodEntries(params?: MoodListEntriesParamsDto): Promise<MoodEntryDto[]> {
+    const conn = this.requireConnection();
+    const qs = new URLSearchParams();
+    if (params?.startTime) qs.set('start_time', params.startTime);
+    if (params?.endTime) qs.set('end_time', params.endTime);
+    if (params?.keyword) qs.set('keyword', params.keyword);
+    if (params?.moodWord) qs.set('mood_word', params.moodWord);
+    if (params?.factor) qs.set('factor', params.factor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.requestJson<unknown>(conn, 'GET', `/api/v1/mood/entries${suffix}`);
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_ENTRY_LIST_FAILED',
+        this.extractErrorDetail(res.data, '获取心情记录失败'),
+        res.status,
+      );
+    }
+    const items = parseOrThrow(z.array(moodEntryResponseSchema), res.data, 'MoodEntry[]');
+    this.verifyStillSameConnection(conn);
+    return items;
+  }
+
+  async createMoodEntry(
+    input: MoodCreateEntryInputDto,
+  ): Promise<{ item: MoodEntryDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const payload: MoodEntryCreateHttpRequest = {
+      score: input.score,
+      mood_words: input.moodWords ?? [],
+      factors: input.factors ?? [],
+      content: input.content ?? '',
+    };
+    if (input.id) payload.id = input.id;
+    if (input.occurredAt) payload.occurred_at = input.occurredAt;
+
+    const res = await this.requestJson<unknown>(conn, 'POST', '/api/v1/mood/entries', payload);
+    if (res.status !== 201) {
+      throw new LocalApiError(
+        'MOOD_ENTRY_CREATE_FAILED',
+        this.extractErrorDetail(res.data, '保存心情记录失败'),
+        res.status,
+      );
+    }
+    const item = parseOrThrow(moodEntryResponseSchema, res.data, 'MoodEntryResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateMoodEntry(
+    input: MoodUpdateEntryInputDto,
+  ): Promise<{ item: MoodEntryDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const payload: MoodEntryUpdateHttpRequest = {};
+    if (input.score !== undefined) payload.score = input.score;
+    if (input.moodWords !== undefined) payload.mood_words = input.moodWords;
+    if (input.factors !== undefined) payload.factors = input.factors;
+    if (input.content !== undefined) payload.content = input.content;
+    if (input.occurredAt !== undefined) payload.occurred_at = input.occurredAt;
+
+    const res = await this.requestJson<unknown>(
+      conn,
+      'PATCH',
+      `/api/v1/mood/entries/${encodeURIComponent(input.entryId)}`,
+      payload,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_ENTRY_UPDATE_FAILED',
+        this.extractErrorDetail(res.data, '更新心情记录失败'),
+        res.status,
+      );
+    }
+    const item = parseOrThrow(moodEntryResponseSchema, res.data, 'MoodEntryResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteMoodEntry(
+    entryId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ result: MoodDeleteResponseDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/mood/entries/${encodeURIComponent(entryId)}`,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_ENTRY_DELETE_FAILED',
+        this.extractErrorDetail(res.data, '删除心情记录失败'),
+        res.status,
+      );
+    }
+    const result = parseOrThrow(moodDeleteResponseSchema, res.data, 'MoodDeleteResponse');
+    return { result, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async listMoodWords(): Promise<MoodWordDto[]> {
+    const conn = this.requireConnection();
+    const res = await this.requestJson<unknown>(conn, 'GET', '/api/v1/mood/words');
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_WORD_LIST_FAILED',
+        this.extractErrorDetail(res.data, '获取心情词库失败'),
+        res.status,
+      );
+    }
+    const items = parseOrThrow(z.array(moodWordResponseSchema), res.data, 'MoodWord[]');
+    this.verifyStillSameConnection(conn);
+    return items;
+  }
+
+  async createMoodWord(
+    input: MoodCreateWordInputDto,
+  ): Promise<{ item: MoodWordDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const payload: MoodWordCreateHttpRequest = {
+      name: input.name,
+      icon: input.icon ?? 'Sparkles',
+      color: input.color ?? '#94a3b8',
+      suggested_score: input.suggestedScore ?? 50,
+    };
+    if (input.sortOrder !== undefined) payload.sort_order = input.sortOrder;
+
+    const res = await this.requestJson<unknown>(conn, 'POST', '/api/v1/mood/words', payload);
+    if (res.status !== 201) {
+      throw new LocalApiError(
+        'MOOD_WORD_CREATE_FAILED',
+        this.extractErrorDetail(res.data, '新增心情词失败'),
+        res.status,
+      );
+    }
+    const item = parseOrThrow(moodWordResponseSchema, res.data, 'MoodWordResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateMoodWord(
+    input: MoodUpdateWordInputDto,
+  ): Promise<{ item: MoodWordDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const payload: MoodWordUpdateHttpRequest = {};
+    if (input.name !== undefined) payload.name = input.name;
+    if (input.icon !== undefined) payload.icon = input.icon;
+    if (input.color !== undefined) payload.color = input.color;
+    if (input.suggestedScore !== undefined) payload.suggested_score = input.suggestedScore;
+    if (input.sortOrder !== undefined) payload.sort_order = input.sortOrder;
+
+    const res = await this.requestJson<unknown>(
+      conn,
+      'PATCH',
+      `/api/v1/mood/words/${encodeURIComponent(input.wordId)}`,
+      payload,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_WORD_UPDATE_FAILED',
+        this.extractErrorDetail(res.data, '更新心情词失败'),
+        res.status,
+      );
+    }
+    const item = parseOrThrow(moodWordResponseSchema, res.data, 'MoodWordResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async reorderMoodWords(
+    orderedIds: string[],
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ items: MoodWordDto[]; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const payload: MoodLexiconReorderHttpRequest = { ordered_ids: orderedIds };
+    const res = await this.requestJson<unknown>(conn, 'PUT', '/api/v1/mood/words/order', payload);
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_WORD_REORDER_FAILED',
+        this.extractErrorDetail(res.data, '调整心情词顺序失败'),
+        res.status,
+      );
+    }
+    const items = parseOrThrow(z.array(moodWordResponseSchema), res.data, 'MoodWord[]');
+    return { items, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteMoodWord(
+    wordId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ result: MoodDeleteResponseDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/mood/words/${encodeURIComponent(wordId)}`,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_WORD_DELETE_FAILED',
+        this.extractErrorDetail(res.data, '删除心情词失败'),
+        res.status,
+      );
+    }
+    const result = parseOrThrow(moodDeleteResponseSchema, res.data, 'MoodDeleteResponse');
+    return { result, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async listMoodFactors(): Promise<MoodFactorDto[]> {
+    const conn = this.requireConnection();
+    const res = await this.requestJson<unknown>(conn, 'GET', '/api/v1/mood/factors');
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_FACTOR_LIST_FAILED',
+        this.extractErrorDetail(res.data, '获取影响因素词库失败'),
+        res.status,
+      );
+    }
+    const items = parseOrThrow(z.array(moodFactorResponseSchema), res.data, 'MoodFactor[]');
+    this.verifyStillSameConnection(conn);
+    return items;
+  }
+
+  async createMoodFactor(
+    input: MoodCreateFactorInputDto,
+  ): Promise<{ item: MoodFactorDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const payload: MoodFactorCreateHttpRequest = { name: input.name };
+    if (input.sortOrder !== undefined) payload.sort_order = input.sortOrder;
+
+    const res = await this.requestJson<unknown>(conn, 'POST', '/api/v1/mood/factors', payload);
+    if (res.status !== 201) {
+      throw new LocalApiError(
+        'MOOD_FACTOR_CREATE_FAILED',
+        this.extractErrorDetail(res.data, '新增影响因素失败'),
+        res.status,
+      );
+    }
+    const item = parseOrThrow(moodFactorResponseSchema, res.data, 'MoodFactorResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async updateMoodFactor(
+    input: MoodUpdateFactorInputDto,
+  ): Promise<{ item: MoodFactorDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(input.connectionGen, input.expectedInstanceId);
+    const payload: MoodFactorUpdateHttpRequest = {};
+    if (input.name !== undefined) payload.name = input.name;
+    if (input.sortOrder !== undefined) payload.sort_order = input.sortOrder;
+
+    const res = await this.requestJson<unknown>(
+      conn,
+      'PATCH',
+      `/api/v1/mood/factors/${encodeURIComponent(input.factorId)}`,
+      payload,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_FACTOR_UPDATE_FAILED',
+        this.extractErrorDetail(res.data, '更新影响因素失败'),
+        res.status,
+      );
+    }
+    const item = parseOrThrow(moodFactorResponseSchema, res.data, 'MoodFactorResponse');
+    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async reorderMoodFactors(
+    orderedIds: string[],
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ items: MoodFactorDto[]; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const payload: MoodLexiconReorderHttpRequest = { ordered_ids: orderedIds };
+    const res = await this.requestJson<unknown>(conn, 'PUT', '/api/v1/mood/factors/order', payload);
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_FACTOR_REORDER_FAILED',
+        this.extractErrorDetail(res.data, '调整影响因素顺序失败'),
+        res.status,
+      );
+    }
+    const items = parseOrThrow(z.array(moodFactorResponseSchema), res.data, 'MoodFactor[]');
+    return { items, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
+  async deleteMoodFactor(
+    factorId: string,
+    connectionGen: number,
+    expectedInstanceId?: string,
+  ): Promise<{ result: MoodDeleteResponseDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(connectionGen, expectedInstanceId);
+    const res = await this.requestJson<unknown>(
+      conn,
+      'DELETE',
+      `/api/v1/mood/factors/${encodeURIComponent(factorId)}`,
+    );
+    if (res.status !== 200) {
+      throw new LocalApiError(
+        'MOOD_FACTOR_DELETE_FAILED',
+        this.extractErrorDetail(res.data, '删除影响因素失败'),
+        res.status,
+      );
+    }
+    const result = parseOrThrow(moodDeleteResponseSchema, res.data, 'MoodDeleteResponse');
+    return { result, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+}

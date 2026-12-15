@@ -96,6 +96,19 @@ class FakeMediaRepo:
         ]
         return sorted(rows, key=lambda m: (m.sort_order, str(m.created_at), m.id))
 
+    def list_by_owner_type(
+        self,
+        owner_type: str,
+        *,
+        include_deleted: bool = False,
+    ) -> list[MediaAttachment]:
+        rows = [
+            m
+            for m in self._rows.values()
+            if m.owner_type == owner_type and (include_deleted or not m.is_deleted)
+        ]
+        return sorted(rows, key=lambda m: (m.owner_id, m.sort_order, str(m.created_at), m.id))
+
     def active_blob_hashes(self) -> list[Sha256Hex]:
         return sorted({m.sha256 for m in self._rows.values() if not m.is_deleted})
 

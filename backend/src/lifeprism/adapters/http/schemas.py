@@ -13,6 +13,7 @@ from lifeprism.contexts.diary.domain import (
     MirrorStatus,
 )
 from lifeprism.contexts.media.domain import MediaAttachment, MediaKind
+from lifeprism.contexts.mood.domain import MoodEntry, MoodFactor, MoodWord
 from lifeprism.contexts.sync.domain import (
     MDNS_SERVICE_TYPE,
     SYNC_PROTOCOL_VERSION,
@@ -250,6 +251,146 @@ class UpdateSortOrderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     sort_order: StrictInt
+
+
+class MoodEntryCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictStr | None = None
+    score: StrictInt
+    mood_words: list[StrictStr] = []
+    factors: list[StrictStr] = []
+    content: StrictStr = ""
+    occurred_at: StrictStr | None = None
+
+
+class MoodEntryUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    score: StrictInt | None = None
+    mood_words: list[StrictStr] | None = None
+    factors: list[StrictStr] | None = None
+    content: StrictStr | None = None
+    occurred_at: StrictStr | None = None
+
+
+class MoodEntryResponse(BaseModel):
+    id: str
+    score: int
+    mood_words: list[str]
+    factors: list[str]
+    content: str
+    occurred_at: str
+    created_at: str
+    updated_at: str
+    updated_by: str
+    sync_seq: int
+
+    @classmethod
+    def from_entity(cls, entry: MoodEntry) -> MoodEntryResponse:
+        return cls(
+            id=entry.id,
+            score=entry.score,
+            mood_words=list(entry.mood_words),
+            factors=list(entry.factors),
+            content=entry.content,
+            occurred_at=str(entry.occurred_at),
+            created_at=str(entry.created_at),
+            updated_at=str(entry.updated_at),
+            updated_by=str(entry.updated_by),
+            sync_seq=entry.sync_seq,
+        )
+
+
+class MoodDeleteResponse(BaseModel):
+    id: str
+    deleted: bool
+
+
+class MoodWordCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr
+    icon: StrictStr = "Sparkles"
+    color: StrictStr = "#94a3b8"
+    suggested_score: StrictInt = 50
+    sort_order: StrictInt | None = None
+
+
+class MoodWordUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr | None = None
+    icon: StrictStr | None = None
+    color: StrictStr | None = None
+    suggested_score: StrictInt | None = None
+    sort_order: StrictInt | None = None
+
+
+class MoodWordResponse(BaseModel):
+    id: str
+    name: str
+    icon: str
+    color: str
+    suggested_score: int
+    sort_order: int
+    created_at: str
+    updated_at: str
+    sync_seq: int
+
+    @classmethod
+    def from_entity(cls, word: MoodWord) -> MoodWordResponse:
+        return cls(
+            id=word.id,
+            name=word.name,
+            icon=word.icon,
+            color=word.color,
+            suggested_score=word.suggested_score,
+            sort_order=word.sort_order,
+            created_at=str(word.created_at),
+            updated_at=str(word.updated_at),
+            sync_seq=word.sync_seq,
+        )
+
+
+class MoodFactorCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr
+    sort_order: StrictInt | None = None
+
+
+class MoodFactorUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr | None = None
+    sort_order: StrictInt | None = None
+
+
+class MoodFactorResponse(BaseModel):
+    id: str
+    name: str
+    sort_order: int
+    created_at: str
+    updated_at: str
+    sync_seq: int
+
+    @classmethod
+    def from_entity(cls, factor: MoodFactor) -> MoodFactorResponse:
+        return cls(
+            id=factor.id,
+            name=factor.name,
+            sort_order=factor.sort_order,
+            created_at=str(factor.created_at),
+            updated_at=str(factor.updated_at),
+            sync_seq=factor.sync_seq,
+        )
+
+
+class MoodLexiconReorderRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ordered_ids: list[StrictStr]
 
 
 class PairingChallengeCreateRequest(BaseModel):
