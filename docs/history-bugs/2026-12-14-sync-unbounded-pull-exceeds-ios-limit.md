@@ -4,9 +4,9 @@ title: 同步拉取未分页导致大批量变更超过 iOS 16 MiB 上限时永�
 module: sync
 severity: P0
 kind: bug
-status: unresolved
+status: fixed
 arch_signal: architecture
-verification: pending
+verification: hardened
 ---
 
 # 同步拉取未分页导致大批量变更超过 iOS 16 MiB 上限时永久卡死在同一游标
@@ -29,7 +29,7 @@ verification: pending
 - **建议验证手段**：`property-state-machine` + `contract-fixture` + `macos-swift-ci`
 - **思路 / 缺口说明 / 不可验证理由**：
   - 已建立自动触发的 PR/Push CI（[.github/workflows/ci.yml](../../.github/workflows/ci.yml)），覆盖 `windows-latest` Python 全量检查与 `macos-15` Xcode 16 `swift test` + iOS 无签名构建，原 `macos-swift-ci` 能力缺口已补齐。
-  - Windows Python 端已通过失败复现测试（C01 17×1 MiB）与完整回归/属性状态机/精确字节边界验证（Pytest 136/136）；Swift 端测试与双端共享黄金夹具已实现并通过 Codex 静态审查，待 push/PR 触发 macOS CI 实跑绿灯后升级为 `hardened`。
+  - Windows Python 端已通过失败复现测试（C01 17×1 MiB）与完整回归/属性状态机/精确字节边界验证（Pytest 136/136）；macOS 端已于 2026-12-14 在 GitHub Actions CI（run `49295917781`，提交 `d9a6d21`）完成 `swift test`（9/9 全绿）与 Xcode 16 无签名 iOS 构建及 `Info.plist` 校验。
 - **落地位置**：
   - ADR 与共享夹具：[2026-12-14-双端同步分页与断点恢复协议.md](../adr/2026-12-14-双端同步分页与断点恢复协议.md)、[sync_canonical_v2.json](../../contracts/fixtures/sync_canonical_v2.json)、[sync_pagination_v2.json](../../contracts/fixtures/sync_pagination_v2.json)
   - Windows 后端：[test_sync_pagination.py](../../backend/tests/integration/test_sync_pagination.py)、[test_sync_golden_fixtures.py](../../backend/tests/unit/test_sync_golden_fixtures.py)
@@ -37,8 +37,8 @@ verification: pending
   - 自动化 CI：[.github/workflows/ci.yml](../../.github/workflows/ci.yml)
 
 ## 4. 处理方案与复查条件
-- **当前处理**：
-  - **协议设计与 ADR（已完成，2026-12-14）**：联合 Codex（`gpt-6.3-astra` / `high`）并经用户确认单行 >16 MiB 阻塞边界，定稿 Sync Protocol v2（保持 `/sync/v1/...` 路径，`/sync/v1/changes` GET/POST 强制 `X-LifePrism-Sync-Protocol: 2`，v1/v2 显式 `409 UNSUPPORTED_SYNC_PROTOCOL` 升级提示；8 MiB 软预算 / 16 MiB 硬上界；流式 k-way 归并 + 按传输方向精确 UTF-8 字节计费与复用；固定 `upper_seq` 并发隔离 + 逐页事务提交断点恢复；严格 Push ACK 校验与跨轮宿主序号下界；单行 >16 MiB 先提交前面正常行再以结构化 `413 PAYLOAD_TOO_LARGE` 阻断不跳过）。
-  - **Windows Python 后端（已完成并实测通过）**：已落地 `get_changes_page`、`validate_pull_page_in_context`、`validate_push_ack`、Pull/Push 双向分页循环、流式 16 MiB 响应读取上限与全套 C01–C34 / 精确边界测试；Ruff 0、Pyright strict 0、零 suppression、Pytest 136/136 全绿。
-  - **iOS / Swift 侧（代码与测试已落地，待 macOS CI 实跑）**：已完成 `LifePrismSyncCore`（流式 `SqliteQueryCursor` k-way 归并、`SyncChangesPage`/`SyncChangesPageWire`、方向感知精确计费、`validatePullPageInContext`/`validatePushAck`、`PinnedTlsSession` 协议头与 413 诊断、`SyncView` 断点提示）及 `GoldenFixturesTests`/`SyncEngineTests`，并通过 Codex 全量静态审阅（4 项 P1 与 3 项 P2 均已双端修复）。因本地为 Windows 环境无法运行 `swiftc`/`xcodebuild`，暂保持 `status: unresolved`、`verification: pending` 等待推送后 macOS CI 验证通过。
-- **复查触发条件**：推送/PR 触发 `.github/workflows/ci.yml` 且 `ios-verify-macos`（`swift test` + iOS 无签名编译）绿灯通过后，将本记录升级为 `status: fixed`、`verification: hardened`。
+- **当前处理**：已完成双端协议升级与自动化双端 CI 实测全绿（run `49295917781`）：
+  - **协议设计与 ADR**：联合 Codex（`gpt-6.3-astra` / `high`）并经用户确认单行 >16 MiB 阻塞边界，定稿 Sync Protocol v2（保持 `/sync/v1/...` 路径，`/sync/v1/changes` GET/POST 强制 `X-LifePrism-Sync-Protocol: 2`，v1/v2 显式 `409 UNSUPPORTED_SYNC_PROTOCOL` 升级提示；8 MiB 软预算 / 16 MiB 硬上界；流式 k-way 归并 + 按传输方向精确 UTF-8 字节计费与复用；固定 `upper_seq` 并发隔离 + 逐页事务提交断点恢复；严格 Push ACK 校验与跨轮宿主序号下界；单行 >16 MiB 先提交前面正常行再以结构化 `413 PAYLOAD_TOO_LARGE` 阻断不跳过）。
+  - **Windows Python 后端**：落地 `get_changes_page`、`validate_pull_page_in_context`、`validate_push_ack`、Pull/Push 双向分页循环、流式 16 MiB 响应上限与全套 C01–C34 / 精确边界测试；`backend-windows` CI 全绿（Ruff 0、Pyright strict 0、Pytest 136/136）。
+  - **iOS / Swift 侧**：落地流式 `SqliteQueryCursor` k-way 归并、`SyncChangesPage`/`SyncChangesPageWire`、方向感知精确计费、`validatePullPageInContext`/`validatePushAck`、`PinnedTlsSession` 协议头与 413 诊断、`SyncView` 断点提示及 `GoldenFixturesTests`/`SyncEngineTests`；`ios-verify-macos` CI（Xcode 16 `swift test` + `xcodegen` + 无签名 iOS 构建 + `Info.plist` 校验）实跑全绿。
+- **复查触发条件**：后续新增可同步业务表或调整分页上界/协议版本时，须同步扩展 `contracts/fixtures/sync_pagination_v2.json` 并通过双端 CI 回归。

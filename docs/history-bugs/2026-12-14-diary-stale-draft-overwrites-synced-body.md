@@ -4,9 +4,9 @@ title: 日记本地保存与删除缺少乐观并发基线校验导致旧草稿�
 module: diary
 severity: P0
 kind: bug
-status: unresolved
+status: fixed
 arch_signal: architecture
-verification: pending
+verification: hardened
 ---
 
 # 日记本地保存与删除缺少乐观并发基线校验导致旧草稿静默覆盖新同步正文
@@ -33,10 +33,10 @@ verification: pending
 - **思路 / 缺口说明 / 不可验证理由**：在 HTTP/服务层契约中以强类型显式建模本地基线与状态（未存在、活跃版本、已软删除），通过状态机/集成测试覆盖旧草稿保存、旧列表删除、软删除后重建、二次确认期间并发同步及相同内容幂等重试，断言拒绝写入返回 `409` 且不消耗 `sync_seq`、不丢失任一正文；iOS 端对齐后需纳入 macOS `swift test` 回归。
 - **落地位置**：
   - 后端已落地并实测通过：[2026-12-14-本地业务写入乐观并发控制.md](../adr/2026-12-14-本地业务写入乐观并发控制.md)、[occ.py](../../backend/src/lifeprism/shared/occ.py)、[test_shared.py](../../backend/tests/unit/test_shared.py)、[test_diary_domain_and_app.py](../../backend/tests/unit/test_diary_domain_and_app.py)、[test_http_and_sync_adapters.py](../../backend/tests/integration/test_http_and_sync_adapters.py)
-  - iOS 对齐代码与测试已落地（待 macOS CI 实跑）：[OccTypes.swift](../../ios/Packages/LifePrismSyncCore/Sources/LifePrismSyncCore/OccTypes.swift)、[SyncStore.swift](../../ios/Packages/LifePrismSyncCore/Sources/LifePrismSyncCore/SyncStore.swift)、[LifePrismApp.swift](../../ios/App/Sources/LifePrismApp.swift)、[DiaryListView.swift](../../ios/App/Sources/Views/DiaryListView.swift)、[SyncEngineTests.swift](../../ios/Packages/LifePrismSyncCore/Tests/LifePrismSyncCoreTests/SyncEngineTests.swift)、[.github/workflows/ci.yml](../../.github/workflows/ci.yml)
+  - iOS 已对齐并经 macOS CI 实跑通过（run `49295917781`，提交 `d9a6d21`）：[OccTypes.swift](../../ios/Packages/LifePrismSyncCore/Sources/LifePrismSyncCore/OccTypes.swift)、[SyncStore.swift](../../ios/Packages/LifePrismSyncCore/Sources/LifePrismSyncCore/SyncStore.swift)、[LifePrismApp.swift](../../ios/App/Sources/LifePrismApp.swift)、[DiaryListView.swift](../../ios/App/Sources/Views/DiaryListView.swift)、[SyncEngineTests.swift](../../ios/Packages/LifePrismSyncCore/Tests/LifePrismSyncCoreTests/SyncEngineTests.swift)、[.github/workflows/ci.yml](../../.github/workflows/ci.yml)
 
 ## 4. 处理方案与复查条件
-- **当前处理**：
-  - **Windows 后端（已完成并回归通过，2026-12-14）**：已落盘 ADR（[2026-12-14-本地业务写入乐观并发控制.md](../adr/2026-12-14-本地业务写入乐观并发控制.md)），采用「Service 与 HTTP 双层强制三态基线 + 必填 `expected_instance_id` + 严格版本优先 + 同事务 `409` 快照 + 零副作用拒绝与幂等」；新增 `lifeprism.shared.occ` 跨模块原语，改造 `DiaryService`、`routes_diary`、`schemas`、`errors` 并通过 Ruff 0 / Pyright strict 0 / Pytest 136/136 全绿验证。
-  - **iOS 侧（代码与测试已落地，待 macOS CI 实跑）**：已完成与 ADR A 1:1 对齐——新增 `OccTypes.swift`（`ResourceState`、`ExpectedVersion`、`VersionSnapshot`、`StaleVersionContext`、`verifyExpectedDiaryVersion`），将 `SqliteSyncStore.saveDiary` / `deleteDiary` 改为必传非可选 `expected: ExpectedVersion` 并新增 `getDiarySnapshot`；移除 `LifePrismApp` 二次查询 TOCTOU；改造 `DiaryListView` / `DiaryDetailView`（列表滑动删除带基线与冲突确认、新建改日期与会话/草稿修订号隔离、确认覆盖严格绑定 `ctx.resourceId` 与 `ctx.actualExpectedVersion()` 并防二次并发同步覆盖、同步删除不静默推进基线）并补齐 `testLocalDiaryOccFullLifecycleAndConflictSnapshots`。已通过 Codex 静态审阅并修复全部 3 项编辑器竞态/绑定 P1；因本地为 Windows 环境无法运行 `swift test`，暂保持 `status: unresolved`、`verification: pending` 等待推送后 `.github/workflows/ci.yml` 的 `ios-verify-macos` 绿灯。
-- **复查触发条件**：推送/PR 触发 `.github/workflows/ci.yml` 且 `ios-verify-macos`（`swift test` + iOS 无签名编译）绿灯通过后，将本记录更新为 `status: fixed`、`verification: hardened`；后续新增业务写入口时核查是否复用 `lifeprism.shared.occ` / `OccTypes.swift`。
+- **当前处理**：已完成 Windows 后端与 iOS 双端对齐及自动化 CI 全绿验证（run `49295917781`）：
+  - **Windows 后端**：落盘 ADR（[2026-12-14-本地业务写入乐观并发控制.md](../adr/2026-12-14-本地业务写入乐观并发控制.md)），采用「Service 与 HTTP 双层强制三态基线 + 必填 `expected_instance_id` + 严格版本优先 + 同事务 `409` 快照 + 零副作用拒绝与幂等」；新增 `lifeprism.shared.occ` 跨模块原语，改造 `DiaryService`、`routes_diary`、`schemas`、`errors`，`backend-windows` CI 全绿（Ruff 0 / Pyright strict 0 / Pytest 136/136）。
+  - **iOS 侧**：与 ADR A 1:1 对齐——新增 `OccTypes.swift`，将 `SqliteSyncStore.saveDiary` / `deleteDiary` 改为必传非可选 `expected: ExpectedVersion` 并新增 `getDiarySnapshot`；移除 `LifePrismApp` 二次查询 TOCTOU；改造 `DiaryListView` / `DiaryDetailView`（列表滑动删除带基线与冲突确认、新建改日期与会话/草稿修订号隔离、确认覆盖严格绑定 `ctx.resourceId` 与 `ctx.actualExpectedVersion()` 并防二次并发同步覆盖、同步删除不静默推进基线）；`ios-verify-macos` CI（Xcode 16 `swift test` 含 `testLocalDiaryOccFullLifecycleAndConflictSnapshots` + 无签名 iOS 构建）实跑全绿。
+- **复查触发条件**：后续新增业务写入口（如心情、习惯、自定义记录、媒体元数据编辑）时，核查是否统一复用 `lifeprism.shared.occ` 与 `OccTypes.swift`。
