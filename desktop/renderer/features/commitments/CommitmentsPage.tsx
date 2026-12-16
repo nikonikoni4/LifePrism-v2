@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { ExpandableText } from '@renderer/shared/ui/ExpandableText';
 import {
   Archive,
   ArrowRight,
@@ -481,7 +482,7 @@ export const CommitmentsPage: React.FC<PageComponentProps<'mindspace.commitments
             isAdding ? 'translate-x-0' : 'translate-x-full'
           }`}
         >
-          <div className="relative z-10 p-12 h-full flex flex-col">
+          <div className="relative z-10 p-12 h-full overflow-y-auto flex flex-col">
             <div className="flex justify-between items-center mb-12">
               <h2 className="font-editorial text-3xl text-[#2C3835]">
                 {editingId ? '修习' : '起愿'}
@@ -528,12 +529,16 @@ export const CommitmentsPage: React.FC<PageComponentProps<'mindspace.commitments
                 )}
               </div>
               <div className="group">
-                <label className="block font-editorial text-[#A64B4B] text-sm tracking-widest mb-4 opacity-70">
-                  行动 · ACTION
-                </label>
-                <textarea
+                <ExpandableText
+                  title="承诺"
+                  label="行动"
+                  caption={
+                    <span className="font-editorial text-[#A64B4B] text-sm tracking-widest opacity-70">
+                      行动 · ACTION
+                    </span>
+                  }
                   value={formAction}
-                  onChange={(e) => setFormAction(e.target.value)}
+                  onChange={setFormAction}
                   rows={4}
                   maxLength={500}
                   className="w-full bg-transparent border-b border-[#2C3835]/20 py-4 font-editorial text-xl text-[#3A4A45] placeholder-[#BCC5C1] focus:outline-none focus:border-[#2C3835] resize-none leading-loose"

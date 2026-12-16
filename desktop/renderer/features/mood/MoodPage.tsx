@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ExpandableText } from '@renderer/shared/ui/ExpandableText';
 import { Check, Clock, Plus, Settings2, Volume2, VolumeX, X } from 'lucide-react';
 import type { MediaAttachmentDto, MoodEntryDto } from '@bridge/types';
 import {
@@ -925,12 +926,14 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
 
                 {/* Scrollable Writer Body + Shared MediaStrip */}
                 <div className="px-7 sm:px-9 py-5 max-h-[56vh] overflow-y-auto lp-mood-scrollbar">
-                  <textarea
+                  <ExpandableText
+                    title="心情"
+                    label="心情备注"
+                    maxLength={50000}
                     autoFocus
                     value={note}
-                    onChange={(e) => setNote(e.target.value)}
+                    onChange={setNote}
                     placeholder="记下此刻的感受或片段（选填）…"
-                    aria-label="心情备注"
                     className="w-full bg-transparent border-none focus:ring-0 focus:outline-none text-lg font-light min-h-[165px] resize-none leading-relaxed text-stone-800 placeholder:text-stone-400 select-text"
                   />
 

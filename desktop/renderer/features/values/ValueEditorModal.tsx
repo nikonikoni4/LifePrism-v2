@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
+import { ExpandableText } from '@renderer/shared/ui/ExpandableText';
 import { X, Trash2 } from 'lucide-react';
 import type { CoreValue, ScenarioKind, ValueScenario } from './types';
+
+const textStyle =
+  'block w-full px-3 py-2 text-sm bg-white/80 border border-[#D8D1C4] rounded focus:outline-none focus:border-[#2B4C6F] resize-none';
 
 const PIGMENT_PRESETS = [
   { label: '黛蓝', hex: '#2B4C6F' },
@@ -103,7 +107,7 @@ export const ValueEditorModal: React.FC<ValueEditorModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-md bg-[#F6F3EC] border border-[#D8D1C4] shadow-xl p-6 text-[#1C1917]"
+        className="w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-md bg-[#F6F3EC] border border-[#D8D1C4] shadow-xl p-6 text-[#1C1917]"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-4 border-b border-[#E4DDD0]">
@@ -148,14 +152,15 @@ export const ValueEditorModal: React.FC<ValueEditorModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs text-[#57534E] mb-1.5">一句话本质阐述</label>
-                <textarea
+                <ExpandableText
+                  title={title}
+                  label="一句话本质阐述"
                   value={essence}
-                  onChange={(e) => setEssence(e.target.value)}
+                  onChange={setEssence}
                   placeholder="凝练呈现这项价值的核心取向……"
                   rows={3}
                   maxLength={400}
-                  className="w-full px-3 py-2 text-sm bg-white/80 border border-[#D8D1C4] rounded focus:outline-none focus:border-[#2B4C6F] resize-none"
+                  className={textStyle}
                 />
               </div>
 
@@ -200,42 +205,44 @@ export const ValueEditorModal: React.FC<ValueEditorModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs text-[#57534E] mb-1.5">
-                  {scKind === 'situation' ? '触发情景 *' : '所处角色 *'}
-                </label>
-                <input
-                  type="text"
+                <ExpandableText
+                  title={title}
+                  label={scKind === 'situation' ? '触发情景' : '所处角色'}
                   value={scContext}
-                  onChange={(e) => setScContext(e.target.value)}
+                  onChange={setScContext}
                   placeholder={scKind === 'situation' ? '当……时' : '作为……'}
+                  rows={1}
                   maxLength={200}
                   required
-                  className="w-full px-3 py-2 text-sm bg-white/80 border border-[#D8D1C4] rounded focus:outline-none focus:border-[#2B4C6F]"
+                  className={textStyle}
                 />
               </div>
 
               <div>
-                <label className="block text-xs text-[#57534E] mb-1.5">核心践行承诺 *</label>
-                <textarea
+                <ExpandableText
+                  title={title}
+                  label="核心践行承诺"
                   value={scCommitment}
-                  onChange={(e) => setScCommitment(e.target.value)}
+                  onChange={setScCommitment}
                   placeholder="在这个情景或角色下，我选择成为怎样的人……"
                   rows={2}
                   maxLength={400}
                   required
-                  className="w-full px-3 py-2 text-sm bg-white/80 border border-[#D8D1C4] rounded focus:outline-none focus:border-[#2B4C6F] resize-none"
+                  className={textStyle}
                 />
               </div>
 
               <div>
-                <label className="block text-xs text-[#57534E] mb-1.5">深入体悟（凝视层展开）</label>
-                <textarea
+                <ExpandableText
+                  title={title}
+                  label="深入体悟"
+                  caption="深入体悟（凝视层展开）"
                   value={scPractice}
-                  onChange={(e) => setScPractice(e.target.value)}
+                  onChange={setScPractice}
                   placeholder="更具体的做法或提醒……"
                   rows={3}
                   maxLength={1000}
-                  className="w-full px-3 py-2 text-sm bg-white/80 border border-[#D8D1C4] rounded focus:outline-none focus:border-[#2B4C6F] resize-none"
+                  className={textStyle}
                 />
               </div>
             </>
