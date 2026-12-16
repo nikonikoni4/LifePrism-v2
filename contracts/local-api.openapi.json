@@ -1,6 +1,71 @@
 {
   "components": {
     "schemas": {
+      "CaptureSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "idle_seconds": {
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Idle Seconds",
+            "type": "integer"
+          },
+          "interval": {
+            "maximum": 10.0,
+            "minimum": 1.0,
+            "title": "Interval",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "interval",
+          "idle_seconds"
+        ],
+        "title": "CaptureSettings",
+        "type": "object"
+      },
+      "CaptureState": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/CaptureSettings"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "status": {
+            "enum": [
+              "starting",
+              "active",
+              "idle",
+              "paused",
+              "error"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "config",
+          "status",
+          "error"
+        ],
+        "title": "CaptureState",
+        "type": "object"
+      },
       "CommitmentDTO": {
         "properties": {
           "content": {
@@ -334,6 +399,37 @@
           "commitment"
         ],
         "title": "CreateScenarioRequest",
+        "type": "object"
+      },
+      "CredentialChange": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 1024,
+                "minLength": 1,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "provider_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Provider Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "key"
+        ],
+        "title": "CredentialChange",
         "type": "object"
       },
       "CustomFieldDTO": {
@@ -1239,6 +1335,172 @@
         "title": "MirrorReconcileResponse",
         "type": "object"
       },
+      "ModelConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "max_tokens": {
+            "maximum": 131072.0,
+            "minimum": 1.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f]+$",
+            "title": "Name",
+            "type": "string"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
+          }
+        },
+        "required": [
+          "name",
+          "temperature",
+          "max_tokens"
+        ],
+        "title": "ModelConfig",
+        "type": "object"
+      },
+      "ModelRef": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f]+$",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Provider Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_id",
+          "model"
+        ],
+        "title": "ModelRef",
+        "type": "object"
+      },
+      "ModelSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/ModelsConfig"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "secured": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Secured",
+            "type": "array"
+          }
+        },
+        "required": [
+          "instance_id",
+          "revision",
+          "config",
+          "secured"
+        ],
+        "title": "ModelSnapshot",
+        "type": "object"
+      },
+      "ModelUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/ModelsConfig"
+          },
+          "credential": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CredentialChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "revision",
+          "config",
+          "credential"
+        ],
+        "title": "ModelUpdate",
+        "type": "object"
+      },
+      "ModelsConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "classification_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderConfig"
+            },
+            "maxItems": 32,
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers",
+          "default_model",
+          "classification_model"
+        ],
+        "title": "ModelsConfig",
+        "type": "object"
+      },
       "MoodDeleteResponse": {
         "properties": {
           "deleted": {
@@ -1830,12 +2092,255 @@
         "title": "PairingChallengeResponse",
         "type": "object"
       },
+      "PairingImage": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "pair_code": {
+            "title": "Pair Code",
+            "type": "string"
+          },
+          "png": {
+            "title": "Png",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "png",
+          "url",
+          "pair_code",
+          "expires_at"
+        ],
+        "title": "PairingImage",
+        "type": "object"
+      },
+      "Probe": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "test",
+              "list"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "credential": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CredentialChange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/ProviderConfig"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instance_id",
+          "revision",
+          "provider",
+          "model",
+          "credential",
+          "action"
+        ],
+        "title": "Probe",
+        "type": "object"
+      },
+      "ProbeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "elapsed_ms": {
+            "title": "Elapsed Ms",
+            "type": "integer"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "models",
+          "elapsed_ms"
+        ],
+        "title": "ProbeResult",
+        "type": "object"
+      },
+      "ProviderConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "enum": [
+              "openai",
+              "anthropic",
+              "custom"
+            ],
+            "title": "Adapter",
+            "type": "string"
+          },
+          "base_url": {
+            "maxLength": 1024,
+            "title": "Base Url",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelConfig"
+            },
+            "maxItems": 256,
+            "title": "Models",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f]+$",
+            "title": "Name",
+            "type": "string"
+          },
+          "retries": {
+            "maximum": 3.0,
+            "minimum": 0.0,
+            "title": "Retries",
+            "type": "integer"
+          },
+          "timeout": {
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Timeout",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "adapter",
+          "base_url",
+          "models",
+          "timeout",
+          "retries"
+        ],
+        "title": "ProviderConfig",
+        "type": "object"
+      },
       "Source": {
         "enum": [
           "manual",
           "external"
         ],
         "type": "string"
+      },
+      "StorageUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "database_bytes": {
+            "title": "Database Bytes",
+            "type": "integer"
+          },
+          "diary_directory": {
+            "title": "Diary Directory",
+            "type": "string"
+          },
+          "media_bytes": {
+            "title": "Media Bytes",
+            "type": "integer"
+          },
+          "screenshot_bytes": {
+            "title": "Screenshot Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "database_bytes",
+          "media_bytes",
+          "screenshot_bytes",
+          "diary_directory"
+        ],
+        "title": "StorageUsage",
+        "type": "object"
+      },
+      "SyncEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "string"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "operation": {
+            "title": "Operation",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at",
+          "device",
+          "operation",
+          "status"
+        ],
+        "title": "SyncEvent",
+        "type": "object"
+      },
+      "SyncHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/SyncEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "title": "SyncHistory",
+        "type": "object"
       },
       "SyncHostInfoResponse": {
         "properties": {
@@ -4631,6 +5136,251 @@
         "summary": "Update Mood Word",
         "tags": [
           "mood"
+        ]
+      }
+    },
+    "/api/v1/settings/capture": {
+      "get": {
+        "operationId": "capture_api_v1_settings_capture_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Capture",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "configure_capture_api_v1_settings_capture_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CaptureSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaptureState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Configure Capture",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/history": {
+      "get": {
+        "operationId": "sync_history_api_v1_settings_history_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncHistory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sync History",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/models": {
+      "get": {
+        "operationId": "get_models_api_v1_settings_models_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Models",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "update_models_api_v1_settings_models_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Models",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/models/probe": {
+      "post": {
+        "operationId": "probe_models_api_v1_settings_models_probe_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Probe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Probe Models",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/pair": {
+      "post": {
+        "operationId": "pairing_image_api_v1_settings_pair_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "address",
+            "required": true,
+            "schema": {
+              "title": "Address",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingImage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pairing Image",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/storage": {
+      "get": {
+        "operationId": "storage_usage_api_v1_settings_storage_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StorageUsage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Storage Usage",
+        "tags": [
+          "settings"
         ]
       }
     },

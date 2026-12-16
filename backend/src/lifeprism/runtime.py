@@ -38,6 +38,7 @@ from lifeprism.adapters.windows_activity import WindowsActivitySource
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.activity.application import DEFAULT_IDLE_SECONDS, ActivityRecorder
 from lifeprism.infra.config import Settings
+from lifeprism.infra.preferences import CaptureSettings, CaptureState
 from lifeprism.shared import ClockPort, DataIntegrityError
 
 _LOGGER = logging.getLogger(__name__)
@@ -260,6 +261,15 @@ class BackendRuntime:
         self._mirror_stop_event: asyncio.Event | None = None
         self._activity_thread: threading.Thread | None = None
         self._activity_stop = threading.Event()
+        self._activity_wake = threading.Event()
+        self._capture_lock = asyncio.Lock()
+        self._capture = CaptureState(
+            config=CaptureSettings(
+                enabled=config.monitor_activity, interval=1, idle_seconds=config.idle_seconds
+            ),
+            status="paused",
+            error=None,
+        )
         self._active_mirror_future: asyncio.Future[Any] | None = None
         self._sockets: list[socket.socket] = []
         self._endpoints: RuntimeEndpoints | None = None
@@ -354,6 +364,9 @@ class BackendRuntime:
                 enable_diary_mirror=cfg.enable_diary_mirror,
             )
             self._container = container
+            self._capture.config = container.preferences.capture(self._capture.config)
+            if self._capture.config.enabled:
+                self._start_activity(container)
 
             # 0. Explicit startup recovery of unfinished mirror outbox tasks & orphan backups.
             if container.diary_mirror is not None:
@@ -462,6 +475,8 @@ class BackendRuntime:
                 allowed_hosts=cfg.allowed_hosts,
                 sync_host_info=self._sync_host_info,
                 sync_network_refresher=self.refresh_sync_network,
+                capture_reader=lambda: self._capture,
+                capture_writer=self.configure_capture,
             )
             self._local_app = local_app
             local_uv_cfg = uvicorn.Config(
@@ -502,18 +517,6 @@ class BackendRuntime:
                 sync_error_code=sync_error_code,
                 sync_error_detail=sync_error_detail,
             )
-            if cfg.monitor_activity:
-                source = WindowsActivitySource(container.db.clock)
-                recorder = ActivityRecorder(container.activity_repository.save, cfg.idle_seconds)
-                self._activity_stop.clear()
-                worker = threading.Thread(
-                    target=self._collect_activity,
-                    args=(source, recorder),
-                    name="lifeprism-activity",
-                    daemon=True,
-                )
-                worker.start()
-                self._activity_thread = worker
             self._started = True
             if container.diary_mirror is not None and cfg.mirror_retry_interval_s > 0:
                 self._mirror_stop_event = asyncio.Event()
@@ -526,6 +529,57 @@ class BackendRuntime:
             await self.stop()
             raise
 
+    def _start_activity(self, container: AppContainer) -> None:
+        self._capture.status = "starting"
+        self._capture.error = None
+        try:
+            source = WindowsActivitySource(container.db.clock)
+            recorder = ActivityRecorder(
+                container.activity_repository.save,
+                self._capture.config.idle_seconds,
+                poll_interval=self._capture.config.interval,
+            )
+            self._activity_stop.clear()
+            self._activity_wake.clear()
+            worker = threading.Thread(
+                target=self._collect_activity,
+                args=(source, recorder),
+                name="lifeprism-activity",
+                daemon=True,
+            )
+            worker.start()
+            self._activity_thread = worker
+        except OSError:
+            self._capture.status = "error"
+            self._capture.error = "当前会话无法启动 Windows 采集"
+
+    async def _stop_activity(self) -> None:
+        if self._activity_thread is not None:
+            self._activity_stop.set()
+            self._activity_wake.set()
+            await asyncio.to_thread(self._activity_thread.join)
+            self._activity_thread = None
+        self._capture.status = "paused"
+        self._capture.error = None
+
+    async def configure_capture(self, config: CaptureSettings) -> CaptureState:
+        async with self._capture_lock:
+            container = self._container
+            if container is None or not self._started:
+                raise RuntimeError("Runtime is stopping")
+            await asyncio.to_thread(
+                container.preferences.write, "capture.v1", config.model_dump_json()
+            )
+            if config.enabled and self._activity_thread and self._activity_thread.is_alive():
+                self._capture.config = config
+                self._activity_wake.set()
+                return self._capture
+            await self._stop_activity()
+            self._capture.config = config
+            if config.enabled:
+                self._start_activity(container)
+            return self._capture
+
     def _collect_activity(self, source: WindowsActivitySource, recorder: ActivityRecorder) -> None:
         try:
             self._poll_activity(source, recorder)
@@ -533,15 +587,23 @@ class BackendRuntime:
             source.close()
 
     def _poll_activity(self, source: WindowsActivitySource, recorder: ActivityRecorder) -> None:
-        stopping = False
+        previous = None
         while True:
+            self._activity_wake.clear()
+            stopping = self._activity_stop.is_set()
+            config = self._capture.config
             try:
+                if config != previous:
+                    recorder.configure(config.idle_seconds, config.interval)
+                    previous = config
                 recorder.observe(
-                    source.sample(
-                        active=recorder.active, timeout_ms=self._config.idle_seconds * 1000
-                    )
+                    source.sample(active=recorder.active, timeout_ms=config.idle_seconds * 1000)
                 )
+                self._capture.status = "active" if recorder.active else "idle"
+                self._capture.error = None
             except Exception:
+                self._capture.status = "error"
+                self._capture.error = "无法采样或写入。请检查 Windows 会话与本地存储"
                 _LOGGER.warning("Activity sample failed", exc_info=True)
                 try:
                     recorder.close()
@@ -549,7 +611,7 @@ class BackendRuntime:
                     _LOGGER.warning("Activity checkpoint failed", exc_info=True)
             if stopping:
                 break
-            stopping = self._activity_stop.wait(1.0)
+            self._activity_wake.wait(config.interval)
         try:
             recorder.close()
         except Exception:
@@ -589,10 +651,9 @@ class BackendRuntime:
 
     async def stop(self) -> None:
         try:
-            if self._activity_thread is not None:
-                self._activity_stop.set()
-                await asyncio.to_thread(self._activity_thread.join)
-                self._activity_thread = None
+            self._started = False
+            async with self._capture_lock:
+                await self._stop_activity()
             stop_event = self._mirror_stop_event
             self._mirror_stop_event = None
             if stop_event is not None:

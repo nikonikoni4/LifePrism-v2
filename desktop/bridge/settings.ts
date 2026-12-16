@@ -1,0 +1,102 @@
+import { z } from 'zod';
+import type { components } from './generated/local-api';
+
+type Api = components['schemas'];
+export type Provider = Api['ProviderConfig'];
+export type Model = Api['ModelConfig'];
+export type Binding = Api['ModelRef'];
+export type Configuration = Api['ModelsConfig'];
+export type ModelSnapshot = Api['ModelSnapshot'];
+export type Capture = Api['CaptureSettings'];
+export type ShellOptions = {
+  tray: boolean;
+  sync: boolean;
+  mirror: boolean;
+  autostart: boolean;
+  canAutostart: boolean;
+};
+
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const name = z.string().trim().min(1).max(160);
+const model = z.strictObject({
+  name,
+  temperature: z.number().min(0).max(2).nullable(),
+  max_tokens: z.int().min(1).max(131072),
+});
+const provider = z.strictObject({
+  id,
+  name,
+  adapter: z.enum(['openai', 'anthropic', 'custom']),
+  base_url: z.string().min(1).max(1024),
+  models: z.array(model).max(256),
+  timeout: z.int().min(1).max(120),
+  retries: z.int().min(0).max(3),
+});
+const ref = z.strictObject({ provider_id: id, model: name }).nullable();
+const revision = {
+  instance_id: z.string().min(1),
+  revision: z.int().nonnegative(),
+  credential: z
+    .strictObject({ provider_id: id, key: z.string().min(1).max(1024).nullable() })
+    .nullable(),
+};
+const config = z.strictObject({
+  providers: z.array(provider).max(32),
+  default_model: ref,
+  classification_model: ref,
+});
+export const settingsCommand = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('models') }),
+  z.strictObject({ kind: z.literal('save'), data: z.strictObject({ ...revision, config }) }),
+  z.strictObject({
+    kind: z.literal('probe'),
+    data: z.strictObject({
+      ...revision,
+      provider,
+      model: name.nullable(),
+      action: z.enum(['test', 'list']),
+    }),
+  }),
+  z.strictObject({ kind: z.literal('shell') }),
+  z.strictObject({
+    kind: z.literal('setShell'),
+    key: z.enum(['sync', 'mirror', 'tray', 'autostart']),
+    enabled: z.boolean(),
+  }),
+  z.strictObject({ kind: z.literal('capture') }),
+  z.strictObject({
+    kind: z.literal('setCapture'),
+    data: z.strictObject({
+      enabled: z.boolean(),
+      interval: z.int().min(1).max(10),
+      idle_seconds: z.int().min(1).max(86400),
+    }),
+  }),
+  z.strictObject({ kind: z.literal('storage') }),
+  z.strictObject({ kind: z.literal('host') }),
+  z.strictObject({ kind: z.literal('network') }),
+  z.strictObject({ kind: z.literal('peers') }),
+  z.strictObject({ kind: z.literal('history') }),
+  z.strictObject({ kind: z.literal('revoke'), peer: z.string().regex(/^[a-zA-Z0-9_#-]{1,128}$/) }),
+  z.strictObject({ kind: z.literal('pair'), address: z.string().min(1).max(128) }),
+]);
+export type SettingsCommand = z.infer<typeof settingsCommand>;
+export type Results = {
+  models: ModelSnapshot;
+  save: ModelSnapshot;
+  probe: Api['ProbeResult'];
+  shell: ShellOptions;
+  setShell: ShellOptions;
+  storage: Api['StorageUsage'];
+  host: Api['SyncHostInfoResponse'];
+  network: Api['SyncHostInfoResponse'];
+  peers: Api['PairedPeerResponse'][];
+  revoke: Api['PairedPeerResponse'];
+  pair: Api['PairingImage'];
+  history: Api['SyncHistory'];
+  capture: Api['CaptureState'];
+  setCapture: Api['CaptureState'];
+};
+export type SettingsRequest = <C extends SettingsCommand>(
+  command: C,
+) => Promise<Results[C['kind']]>;

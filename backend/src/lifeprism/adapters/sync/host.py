@@ -224,6 +224,7 @@ ContainerDep = Annotated[AppContainer, Depends(_get_container)]
 
 
 def _require_paired_peer(
+    request: Request,
     container: ContainerDep,
     authorization: Annotated[str | None, Header()] = None,
 ) -> PairedPeer:
@@ -251,6 +252,7 @@ def _require_paired_peer(
             code="SYNC_UNAUTHORIZED",
             headers=auth_headers,
         )
+    request.state.sync_device = peer.display_name
     return peer
 
 
@@ -274,6 +276,41 @@ def _require_sync_protocol_header(
 ProtocolHeaderDep = Annotated[None, Depends(_require_sync_protocol_header)]
 
 
+class _SyncHistoryMiddleware:
+    """Track authenticated change requests, never tokens, query strings or payloads."""
+
+    def __init__(self, app: ASGIApp, container: AppContainer):
+        self.app = app
+        self.container = container
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["path"] != "/sync/v1/changes":
+            await self.app(scope, receive, send)
+            return
+        status = 500
+
+        async def observe(message: Message) -> None:
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        try:
+            await self.app(scope, receive, observe)
+        finally:
+            device = scope.get("state", {}).get("sync_device")
+            if device:
+                try:
+                    await run_in_threadpool(
+                        self.container.preferences.record,
+                        device,
+                        "pull" if scope["method"] == "GET" else "push",
+                        status,
+                    )
+                except Exception:
+                    logging.getLogger(__name__).warning("Unable to update sync history")
+
+
 def create_sync_app(
     container: AppContainer,
     *,
@@ -295,6 +332,7 @@ def create_sync_app(
         openapi_url=None,
     )
     app.state.container = container
+    app.add_middleware(_SyncHistoryMiddleware, container=container)
     pair_limiter = _PairFailureRateLimiter(
         clock=container.db.clock,
         max_failures=max_failed_pair_attempts,

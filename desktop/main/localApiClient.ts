@@ -168,6 +168,7 @@ export class LocalApiClient {
     method: string,
     path: string,
     body?: unknown,
+    timeoutMs = 15_000,
   ): Promise<{ status: number; data: T }> {
     const headers: Record<string, string> = {
       'X-LifePrism-Token': conn.localApiToken,
@@ -185,7 +186,7 @@ export class LocalApiClient {
         headers,
         body: encodedBody,
         redirect: 'error',
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch {
       throw new LocalApiError('TRANSPORT_ERROR', '无法连接到本地后端服务，操作结果待核实', 503);
@@ -201,6 +202,54 @@ export class LocalApiClient {
       }
     }
     return { status: resp.status, data: parsed as T };
+  }
+
+  async settings(
+    cmd: Exclude<import('@bridge/settings').SettingsCommand, { kind: 'shell' | 'setShell' }>,
+  ): Promise<unknown> {
+    const conn = this.requireConnection();
+    const routes = {
+      models: ['GET', 'settings/models'],
+      save: ['PUT', 'settings/models'],
+      probe: ['POST', 'settings/models/probe'],
+      capture: ['GET', 'settings/capture'],
+      setCapture: ['PUT', 'settings/capture'],
+      storage: ['GET', 'settings/storage'],
+      host: ['GET', 'sync/host-info'],
+      network: ['POST', 'sync/refresh-network'],
+      peers: ['GET', 'sync/pairing/peers'],
+      history: ['GET', 'settings/history'],
+      pair: ['POST', 'settings/pair'],
+      revoke: ['DELETE', 'sync/pairing/peers'],
+    } as const;
+    const [method, path] = routes[cmd.kind];
+    const suffix =
+      cmd.kind === 'revoke'
+        ? '/' + encodeURIComponent(cmd.peer)
+        : cmd.kind === 'pair'
+          ? '?address=' + encodeURIComponent(cmd.address)
+          : '';
+    const timeout =
+      cmd.kind === 'probe'
+        ? 30000 + 1000 * cmd.data.provider.timeout * (1 + cmd.data.provider.retries)
+        : 30000;
+    const result = await this.requestJson<unknown>(
+      conn,
+      method,
+      '/api/v1/' + path + suffix,
+      'data' in cmd ? cmd.data : undefined,
+      timeout,
+    );
+    this.verifyStillSameConnection(conn);
+    if (result.status < 200 || result.status >= 300) {
+      const parsed = z.object({ detail: z.string() }).safeParse(result.data);
+      throw new LocalApiError(
+        'SETTINGS_ERROR',
+        parsed.success ? parsed.data.detail : '设置请求失败',
+        result.status,
+      );
+    }
+    return result.data;
   }
 
   async getHealth(): Promise<BackendHealthDto> {

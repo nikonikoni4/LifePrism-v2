@@ -421,6 +421,7 @@ export interface UpdateCommitmentInputDto {
 }
 
 export interface DesktopBridgeApi {
+  settings: import('./settings').SettingsRequest;
   backend: {
     getStatus(): Promise<BackendStatusDto>;
     getHealth(): Promise<BackendHealthDto>;

@@ -145,6 +145,7 @@ function createMoodMockBridge() {
   });
 
   const bridge: DesktopBridgeApi = {
+    settings: vi.fn(),
     backend: {
       getStatus: vi.fn(async () => ({
         state: 'ready' as const,

@@ -53,6 +53,20 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
       expect(health.status).toBe('ok');
       expect(health.instance_id).toBe(started.instanceId);
       expect(health.mirror_enabled).toBe(true);
+      expect(await api.settings({ kind: 'models' })).toMatchObject({
+        instance_id: started.instanceId,
+        revision: 0,
+        config: { providers: [] },
+      });
+      expect(await api.settings({ kind: 'host' })).toMatchObject({ enabled: false });
+      expect(await api.settings({ kind: 'history' })).toEqual({ events: [] });
+      expect(await api.settings({ kind: 'peers' })).toEqual([]);
+      const capture = { enabled: false, interval: 10, idle_seconds: 180 };
+      await api.settings({ kind: 'setCapture', data: capture });
+      expect(await api.settings({ kind: 'capture' })).toMatchObject({
+        config: capture,
+        status: 'paused',
+      });
 
       // 2. Second backend against SAME dataDir must immediately fail due to OS DataDirLock
       const rival = new BackendProcessManager({

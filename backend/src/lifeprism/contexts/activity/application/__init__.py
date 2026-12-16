@@ -32,16 +32,33 @@ class Segment:
 class ActivityRecorder:
     """One session. Keep contiguous spans together and checkpoint the same row."""
 
-    def __init__(self, save: Callable[[Segment], None], idle_seconds: int = DEFAULT_IDLE_SECONDS):
-        if idle_seconds <= 0:
-            raise ValueError("Idle timeout must be positive")
+    def __init__(
+        self,
+        save: Callable[[Segment], None],
+        idle_seconds: int = DEFAULT_IDLE_SECONDS,
+        *,
+        poll_interval: int = 1,
+    ):
         self._save = save
-        self._timeout = idle_seconds * 1000
         self._state: ActivityState | None = None
         self._origin: datetime | None = None
         self._open: Segment | None = None
         self._saved_end: datetime | None = None
         self._accounted_until: datetime | None = None
+        self.configure(idle_seconds, poll_interval)
+
+    def configure(self, idle_seconds: int, poll_interval: int) -> None:
+        if idle_seconds <= 0 or poll_interval <= 0:
+            raise ValueError("Idle timeout and poll interval must be positive")
+        self._timeout = idle_seconds * 1000
+        # A scheduled poll also includes sampling, persistence and OS scheduling time.
+        self._max_gap_ms = max(_MAX_POLL_GAP_MS, (poll_interval + 2) * 1000)
+        state = self._state
+        if state and state.owner and state.seen_input is not None:
+            remaining = max(0, state.seen_input + self._timeout - state.tick_ms)
+            self._state = replace(
+                state, remaining_ms=remaining, owner=state.owner if remaining else None
+            )
 
     @property
     def active(self) -> bool:
@@ -88,7 +105,7 @@ class ActivityRecorder:
             return
 
         # Map ticks onto one fixed UTC timeline. Never fill a sleep or clock jump.
-        if not 0 <= tick - state.tick_ms <= _MAX_POLL_GAP_MS or abs(
+        if not 0 <= tick - state.tick_ms <= self._max_gap_ms or abs(
             origin - self._origin
         ) > timedelta(seconds=2):
             self.close()

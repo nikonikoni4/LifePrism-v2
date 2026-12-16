@@ -1,0 +1,304 @@
+"""Windows model services. Import heavyweight SDKs only on first inference."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from typing import Any, Protocol
+
+import httpx
+from pydantic import Field
+
+from lifeprism.infra.preferences import (
+    CredentialChange,
+    LocalModel,
+    ModelConfig,
+    ModelsConfig,
+    ModelSnapshot,
+    ModelUpdate,
+    Preferences,
+    Probe,
+    ProbeResult,
+    ProviderConfig,
+)
+from lifeprism.shared import ConflictError, ValidationError, new_uuid7
+
+_LOG = logging.getLogger(__name__)
+
+
+class Vault(Protocol):
+    def read(self, ref: str) -> str: ...
+    def write(self, ref: str, secret: str) -> None: ...
+    def delete(self, ref: str) -> None: ...
+
+
+class WindowsVault:
+    @staticmethod
+    def _backend() -> Any:
+        from keyring.backends.Windows import WinVaultKeyring
+
+        backend = WinVaultKeyring()
+        backend.persist = "local_machine"
+        return backend
+
+    def read(self, ref: str) -> str:
+        value = self._backend().get_password("LifePrism/" + ref, "api-key")
+        if not value:
+            raise ValueError("Missing credential")
+        return str(value)
+
+    def write(self, ref: str, secret: str) -> None:
+        self._backend().set_password("LifePrism/" + ref, "api-key", secret)
+
+    def delete(self, ref: str) -> None:
+        self._backend().delete_password("LifePrism/" + ref, "api-key")
+
+
+class Stored(LocalModel):
+    revision: int = 0
+    config: ModelsConfig = Field(
+        default_factory=lambda: ModelsConfig(
+            providers=[], default_model=None, classification_model=None
+        )
+    )
+    refs: dict[str, str] = Field(default_factory=dict)
+
+
+class LLMProviderPort(Protocol):
+    def complete(
+        self, provider: ProviderConfig, model: ModelConfig, key: str, prompt: str
+    ) -> str: ...
+    def discover(self, provider: ProviderConfig, key: str) -> list[str]: ...
+
+
+def _headers(p: ProviderConfig, key: str) -> dict[str, str]:
+    if p.adapter == "anthropic":
+        return {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    return {"Authorization": "Bearer " + key} if key else {}
+
+
+def _lite(p: ProviderConfig, params: dict[str, Any], key: str) -> str:
+    # Avoid fetching provider metadata or reading .env on the first local request.
+    os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
+    os.environ["LITELLM_MODE"] = "PRODUCTION"
+    import httpx2
+    import litellm
+    from openai import OpenAI
+
+    sdk = OpenAI(
+        api_key=key or "local",
+        base_url=p.base_url,
+        http_client=httpx2.Client(timeout=p.timeout, trust_env=False, follow_redirects=False),
+        max_retries=0,
+        timeout=p.timeout,
+    )
+    # Fix the provider explicitly. A user-entered model ID must never select another endpoint.
+    llm: Any = litellm
+    llm.suppress_debug_info = True
+    with sdk:
+        response = llm.completion(
+            custom_llm_provider="openai",
+            client=sdk,
+            api_base=p.base_url,
+            api_key=key or "local",
+            timeout=p.timeout,
+            num_retries=0,
+            **params,
+        )
+    return str(response.choices[0].message.content or "")
+
+
+class Gateway:
+    def discover(self, provider: ProviderConfig, key: str) -> list[str]:
+        with httpx.Client(timeout=provider.timeout, trust_env=False) as client:
+            response = client.get(
+                provider.base_url.rstrip("/") + "/models", headers=_headers(provider, key)
+            )
+            data: Any = response.raise_for_status().json()["data"]
+            names = [
+                str(m["id"]) for m in data if isinstance(m["id"], str) and 0 < len(m["id"]) <= 160
+            ]
+            return sorted(set(names))[:1000]
+
+    def complete(self, provider: ProviderConfig, model: ModelConfig, key: str, prompt: str) -> str:
+        params: dict[str, Any] = {
+            "model": model.name,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": model.max_tokens,
+        }
+        if model.temperature is not None:
+            params["temperature"] = model.temperature
+        with httpx.Client(timeout=provider.timeout, trust_env=False) as client:
+            if provider.adapter == "openai":
+                return _lite(provider, params, key)
+            anthropic = provider.adapter == "anthropic"
+            path = "/messages" if anthropic else "/chat/completions"
+            res = client.post(
+                provider.base_url.rstrip("/") + path, json=params, headers=_headers(provider, key)
+            )
+            data: Any = res.raise_for_status().json()
+            text = (
+                data["content"][0]["text"]
+                if anthropic
+                else data["choices"][0]["message"]["content"]
+            )
+            if not isinstance(text, str):
+                raise ValueError("No text")
+            return text
+
+
+class ModelService:
+    def __init__(self, prefs: Preferences, vault: Vault, gateway: LLMProviderPort):
+        self.prefs = prefs
+        self.vault = vault
+        self.gateway = gateway
+        self._lock = threading.RLock()
+
+    def _load(self) -> Stored:
+        raw = self.prefs.read("models.v1")
+        return Stored.model_validate_json(raw) if raw else Stored()
+
+    def _snapshot(self, data: Stored) -> ModelSnapshot:
+        return ModelSnapshot(
+            instance_id=str(self.prefs.db.instance_id),
+            revision=data.revision,
+            config=data.config,
+            secured=sorted(data.refs),
+        )
+
+    def snapshot(self) -> ModelSnapshot:
+        with self._lock:
+            return self._snapshot(self._load())
+
+    def _checked(self, command: ModelUpdate | Probe) -> Stored:
+        current = self._load()
+        if command.instance_id != self.prefs.db.instance_id or command.revision != current.revision:
+            raise ConflictError("模型配置已更新。请刷新后重试")
+        return current
+
+    def _credential(
+        self, current: Stored, provider: ProviderConfig, change: CredentialChange | None
+    ) -> str:
+        if change:
+            if change.provider_id != provider.id:
+                raise ValidationError("密钥与服务商不匹配")
+            key = change.key.get_secret_value() if change.key else ""
+            if key and (not key.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in key)):
+                raise ValidationError("密钥包含无效字符")
+            return key
+        if provider.id not in current.refs:
+            return ""
+        old = next(p for p in current.config.providers if p.id == provider.id)
+        if (old.base_url, old.adapter) != (provider.base_url, provider.adapter):
+            raise ValidationError("接口地址或协议已更改。请重新填写或移除密钥")
+        try:
+            return self.vault.read(current.refs[provider.id])
+        except Exception:
+            raise ValidationError("无法读取 Windows 凭据。请重新配置密钥") from None
+
+    def _discard(self, ref: str) -> None:
+        try:
+            self.vault.delete(ref)
+        except Exception:
+            _LOG.warning("Could not remove superseded Windows credential")
+
+    def save(self, command: ModelUpdate) -> ModelSnapshot:
+        with self._lock:
+            old = self._checked(command)
+            change = command.credential
+            providers = {p.id: p for p in command.config.providers}
+            refs = {pid: r for pid, r in old.refs.items() if pid in providers}
+            new_ref = None
+            for prev in old.config.providers:
+                nxt = providers.get(prev.id)
+                if (
+                    nxt
+                    and prev.id in refs
+                    and (not change or change.provider_id != prev.id)
+                    and (prev.base_url, prev.adapter) != (nxt.base_url, nxt.adapter)
+                ):
+                    raise ValidationError("接口地址或协议已更改。请重新填写或移除密钥")
+            if change:
+                if change.provider_id not in providers:
+                    raise ValidationError("服务商不存在")
+                key = self._credential(old, providers[change.provider_id], change)
+                refs.pop(change.provider_id, None)
+                if key:
+                    new_ref = new_uuid7()
+                    try:
+                        self.vault.write(new_ref, key)
+                    except Exception:
+                        raise ValidationError("Windows 凭据管理器写入失败。配置未保存") from None
+                    refs[change.provider_id] = new_ref
+            updated = Stored(revision=old.revision + 1, config=command.config, refs=refs)
+            try:
+                self.prefs.write("models.v1", updated.model_dump_json())
+            except Exception:
+                if new_ref:
+                    self._discard(new_ref)
+                raise
+            for retired in set(old.refs.values()) - set(refs.values()):
+                self._discard(retired)
+            return self._snapshot(updated)
+
+    def _invoke(
+        self, provider: ProviderConfig, key: str, model_name: str | None, prompt: str
+    ) -> list[str]:
+        selected = next((m for m in provider.models if m.name == model_name), None)
+        if model_name is not None and selected is None:
+            raise ValidationError("请选择已配置的模型")
+        for attempt in range(provider.retries + 1):
+            try:
+                if selected is None:
+                    names = self.gateway.discover(provider, key)
+                    return [name for name in names if not key or key not in name]
+                text = self.gateway.complete(provider, selected, key, prompt)
+                if not text.strip():
+                    raise ValidationError("模型返回空内容。请检查输出上限")
+                return [text]
+            except ValidationError:
+                raise
+            except Exception as err:
+                status = getattr(err, "status_code", None)
+                if isinstance(err, httpx.HTTPStatusError):
+                    status = err.response.status_code
+                if status in (401, 403):
+                    raise ValidationError("认证失败。请检查密钥和访问权限") from None
+                if status in (400, 404, 422):
+                    raise ValidationError("请检查接口地址、模型名称及模型参数") from None
+                if attempt == provider.retries:
+                    raise ValidationError("请求超时或服务不可用。请检查连接及响应格式") from None
+                time.sleep(0.25 * 2**attempt)
+        raise ValidationError("模型请求失败")
+
+    def probe(self, command: Probe) -> ProbeResult:
+        with self._lock:
+            current = self._checked(command)
+            key = self._credential(current, command.provider, command.credential)
+        if command.action == "test" and not command.model:
+            raise ValidationError("请先添加并选择一个模型")
+        start = time.monotonic()
+        result = self._invoke(
+            command.provider,
+            key,
+            command.model if command.action == "test" else None,
+            "Reply with just OK.",
+        )
+        return ProbeResult(
+            models=result if command.action == "list" else [],
+            elapsed_ms=round((time.monotonic() - start) * 1000),
+        )
+
+    def complete(self, prompt: str, *, classification: bool = False) -> str:
+        with self._lock:
+            data = self._load()
+            ref = (
+                data.config.classification_model if classification else None
+            ) or data.config.default_model
+            if not ref:
+                raise ValidationError("尚未指定模型")
+            provider = next(p for p in data.config.providers if p.id == ref.provider_id)
+            key = self._credential(data, provider, None)
+        return self._invoke(provider, key, ref.model, prompt)[0]

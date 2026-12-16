@@ -75,8 +75,8 @@ function resolvePythonExecutable(repoRoot: string): { command: string; prefixArg
 export class BackendProcessManager {
   private readonly repoRoot: string;
   private readonly dataDir: string;
-  private readonly enableSyncHost: boolean;
-  private readonly enableDiaryMirror: boolean;
+  private enableSyncHost: boolean;
+  private enableDiaryMirror: boolean;
   private readonly onStatusChange: (status: BackendStatusDto) => void;
 
   private managed: ManagedChild | null = null;
@@ -135,6 +135,12 @@ export class BackendProcessManager {
   start(): Promise<BackendStatusDto> {
     const requestedEpoch = this.stopEpoch;
     return this.enqueueLifecycle(() => this.startInternal(requestedEpoch));
+  }
+
+  reconfigure(sync: boolean, mirror: boolean): Promise<BackendStatusDto> {
+    this.enableSyncHost = sync;
+    this.enableDiaryMirror = mirror;
+    return this.restart();
   }
 
   restart(): Promise<BackendStatusDto> {

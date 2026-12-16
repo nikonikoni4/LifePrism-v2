@@ -107,7 +107,11 @@ def register_domain_error_handlers(app: FastAPI) -> None:
             status_code=422,
             content={
                 "code": "REQUEST_VALIDATION_ERROR",
-                "detail": jsonable_encoder(exc.errors()),
+                "detail": (
+                    "设置格式无效。请检查接口地址、参数范围、重复名称和模型分配"
+                    if _request.url.path.startswith("/api/v1/settings/")
+                    else jsonable_encoder(exc.errors())
+                ),
             },
         )
 

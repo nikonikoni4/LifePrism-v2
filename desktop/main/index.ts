@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { ShellPreferences } from './shellPreferences';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -138,11 +139,15 @@ function notifyFocusRevalidate(): void {
   }
 }
 
+const preferences = new ShellPreferences(
+  resolvedPaths.userDataDir,
+  resolvedPaths.mode === 'packaged',
+);
 const backend = new BackendProcessManager({
   repoRoot,
   dataDir: resolvedPaths.dataDir,
-  enableSyncHost: false,
-  enableDiaryMirror: true,
+  enableSyncHost: preferences.flags.sync,
+  enableDiaryMirror: preferences.flags.mirror,
   onStatusChange: broadcastBackendStatus,
 });
 const apiClient = new LocalApiClient(backend);
@@ -230,7 +235,7 @@ function createMainWindow(): BrowserWindow {
       return;
     }
     event.preventDefault();
-    if (tray !== null) {
+    if (tray !== null && preferences.flags.tray) {
       win.hide();
       if (!trayHideNotified) {
         trayHideNotified = true;
@@ -396,6 +401,7 @@ void app.whenReady().then(async () => {
   installMediaProtocolHandler(backend);
 
   registerIpcHandlers({
+    preferences,
     backend,
     apiClient,
     draftStore,

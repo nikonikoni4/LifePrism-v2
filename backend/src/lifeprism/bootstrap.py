@@ -63,6 +63,8 @@ from lifeprism.contexts.values.infra import (
 )
 from lifeprism.infra.config import DataDirLock, Settings
 from lifeprism.infra.db import Database
+from lifeprism.infra.llm import Gateway, ModelService, WindowsVault
+from lifeprism.infra.preferences import Preferences
 from lifeprism.shared import ClockPort, InstanceId, LocalDate
 
 
@@ -81,6 +83,8 @@ class AppContainer:
     commitment_service: CommitmentService
     records_service: RecordsService
     activity_repository: ActivityRepository
+    preferences: Preferences
+    models: ModelService
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
@@ -138,6 +142,7 @@ class AppContainer:
                 allow_real_user_data=settings.allow_real_user_data,
             )
             diary_repo = SqliteDiaryRepository(db)
+            preferences = Preferences(db)
             conflict_repo = SqliteDiaryConflictRepository(db)
 
             diary_files: LocalDiaryFileStore | None = None
@@ -272,6 +277,8 @@ class AppContainer:
                 values_service=values_service,
                 commitment_service=commitment_service,
                 activity_repository=ActivityRepository(db),
+                preferences=preferences,
+                models=ModelService(preferences, WindowsVault(), Gateway()),
                 records_service=RecordsService(
                     RecordsRepository(db), db, db.clock, db.instance_id, media_service
                 ),

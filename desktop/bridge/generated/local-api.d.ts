@@ -484,6 +484,110 @@ export interface paths {
         patch: operations["update_mood_word_api_v1_mood_words__word_id__patch"];
         trace?: never;
     };
+    "/api/v1/settings/capture": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Capture */
+        get: operations["capture_api_v1_settings_capture_get"];
+        /** Configure Capture */
+        put: operations["configure_capture_api_v1_settings_capture_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Sync History */
+        get: operations["sync_history_api_v1_settings_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Models */
+        get: operations["get_models_api_v1_settings_models_get"];
+        /** Update Models */
+        put: operations["update_models_api_v1_settings_models_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/models/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe Models */
+        post: operations["probe_models_api_v1_settings_models_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/pair": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pairing Image */
+        post: operations["pairing_image_api_v1_settings_pair_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Storage Usage */
+        get: operations["storage_usage_api_v1_settings_storage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/host-info": {
         parameters: {
             query?: never;
@@ -694,6 +798,26 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** CaptureSettings */
+        CaptureSettings: {
+            /** Enabled */
+            enabled: boolean;
+            /** Idle Seconds */
+            idle_seconds: number;
+            /** Interval */
+            interval: number;
+        };
+        /** CaptureState */
+        CaptureState: {
+            config: components["schemas"]["CaptureSettings"];
+            /** Error */
+            error: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "starting" | "active" | "idle" | "paused" | "error";
+        };
         /** CommitmentDTO */
         CommitmentDTO: {
             /** Content */
@@ -848,6 +972,13 @@ export interface components {
             practice: string;
             /** Quadrant */
             quadrant?: number | null;
+        };
+        /** CredentialChange */
+        CredentialChange: {
+            /** Key */
+            key: string | null;
+            /** Provider Id */
+            provider_id: string;
         };
         /** CustomFieldDTO */
         CustomFieldDTO: {
@@ -1187,6 +1318,48 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** ModelConfig */
+        ModelConfig: {
+            /** Max Tokens */
+            max_tokens: number;
+            /** Name */
+            name: string;
+            /** Temperature */
+            temperature: number | null;
+        };
+        /** ModelRef */
+        ModelRef: {
+            /** Model */
+            model: string;
+            /** Provider Id */
+            provider_id: string;
+        };
+        /** ModelSnapshot */
+        ModelSnapshot: {
+            config: components["schemas"]["ModelsConfig"];
+            /** Instance Id */
+            instance_id: string;
+            /** Revision */
+            revision: number;
+            /** Secured */
+            secured: string[];
+        };
+        /** ModelUpdate */
+        ModelUpdate: {
+            config: components["schemas"]["ModelsConfig"];
+            credential: components["schemas"]["CredentialChange"] | null;
+            /** Instance Id */
+            instance_id: string;
+            /** Revision */
+            revision: number;
+        };
+        /** ModelsConfig */
+        ModelsConfig: {
+            classification_model: components["schemas"]["ModelRef"] | null;
+            default_model: components["schemas"]["ModelRef"] | null;
+            /** Providers */
+            providers: components["schemas"]["ProviderConfig"][];
+        };
         /** MoodDeleteResponse */
         MoodDeleteResponse: {
             /** Deleted */
@@ -1384,8 +1557,89 @@ export interface components {
             /** Protocol Version */
             protocol_version: number;
         };
+        /** PairingImage */
+        PairingImage: {
+            /** Expires At */
+            expires_at: string;
+            /** Pair Code */
+            pair_code: string;
+            /** Png */
+            png: string;
+            /** Url */
+            url: string;
+        };
+        /** Probe */
+        Probe: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "test" | "list";
+            credential: components["schemas"]["CredentialChange"] | null;
+            /** Instance Id */
+            instance_id: string;
+            /** Model */
+            model: string | null;
+            provider: components["schemas"]["ProviderConfig"];
+            /** Revision */
+            revision: number;
+        };
+        /** ProbeResult */
+        ProbeResult: {
+            /** Elapsed Ms */
+            elapsed_ms: number;
+            /** Models */
+            models: string[];
+        };
+        /** ProviderConfig */
+        ProviderConfig: {
+            /**
+             * Adapter
+             * @enum {string}
+             */
+            adapter: "openai" | "anthropic" | "custom";
+            /** Base Url */
+            base_url: string;
+            /** Id */
+            id: string;
+            /** Models */
+            models: components["schemas"]["ModelConfig"][];
+            /** Name */
+            name: string;
+            /** Retries */
+            retries: number;
+            /** Timeout */
+            timeout: number;
+        };
         /** @enum {string} */
         Source: "manual" | "external";
+        /** StorageUsage */
+        StorageUsage: {
+            /** Database Bytes */
+            database_bytes: number;
+            /** Diary Directory */
+            diary_directory: string;
+            /** Media Bytes */
+            media_bytes: number;
+            /** Screenshot Bytes */
+            screenshot_bytes: number;
+        };
+        /** SyncEvent */
+        SyncEvent: {
+            /** At */
+            at: string;
+            /** Device */
+            device: string;
+            /** Operation */
+            operation: string;
+            /** Status */
+            status: number;
+        };
+        /** SyncHistory */
+        SyncHistory: {
+            /** Events */
+            events: components["schemas"]["SyncEvent"][];
+        };
         /** SyncHostInfoResponse */
         SyncHostInfoResponse: {
             /** Enabled */
@@ -2880,6 +3134,216 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    capture_api_v1_settings_capture_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureState"];
+                };
+            };
+        };
+    };
+    configure_capture_api_v1_settings_capture_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CaptureSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaptureState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    sync_history_api_v1_settings_history_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncHistory"];
+                };
+            };
+        };
+    };
+    get_models_api_v1_settings_models_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelSnapshot"];
+                };
+            };
+        };
+    };
+    update_models_api_v1_settings_models_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelSnapshot"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    probe_models_api_v1_settings_models_probe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Probe"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pairing_image_api_v1_settings_pair_post: {
+        parameters: {
+            query: {
+                address: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PairingImage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    storage_usage_api_v1_settings_storage_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageUsage"];
                 };
             };
         };

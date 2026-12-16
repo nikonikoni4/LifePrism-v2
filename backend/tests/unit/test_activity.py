@@ -60,6 +60,32 @@ def test_new_input_delivered_on_previous_poll_tick() -> None:
     assert [(s.start, s.end) for s in saved] == [(epoch, epoch + timedelta(seconds=3))]
 
 
+def test_slow_poll_keeps_jitter_but_excludes_sleep_and_idle() -> None:
+    saved: list[Segment] = []
+    recorder = ActivityRecorder(saved.append, idle_seconds=15, poll_interval=10)
+    epoch = datetime(2026, 1, 1, tzinfo=UTC)
+    for tick in (0, 10020, 20050, 90000):
+        recorder.observe(Sample(tick, 0, CODEX, epoch + timedelta(milliseconds=tick)))
+    recorder.close()
+    assert [(s.start, s.end) for s in saved] == [(epoch, epoch + timedelta(seconds=15))]
+
+
+def test_live_timeout_change_keeps_original_input_and_never_revives_idle() -> None:
+    saved: list[Segment] = []
+    recorder = ActivityRecorder(saved.append, idle_seconds=30)
+    epoch = datetime(2026, 1, 1, tzinfo=UTC)
+    recorder.observe(Sample(0, 0, CODEX, epoch))
+    recorder.observe(Sample(5000, 0, CODEX, epoch + timedelta(seconds=5)))
+    recorder.configure(idle_seconds=8, poll_interval=10)
+    recorder.observe(Sample(15020, 0, CODEX, epoch + timedelta(milliseconds=15020)))
+    assert not recorder.active
+    recorder.configure(idle_seconds=60, poll_interval=1)
+    recorder.observe(Sample(16000, 0, CODEX, epoch + timedelta(seconds=16)))
+    assert not recorder.active
+    recorder.close()
+    assert [(s.start, s.end) for s in saved] == [(epoch, epoch + timedelta(seconds=8))]
+
+
 def test_last_input_wraps_every_49_days() -> None:
     assert input_tick(2**32 + 500, 2**32 - 100) == 2**32 - 100
     assert input_tick(2**33 + 500, 450) == 2**33 + 450

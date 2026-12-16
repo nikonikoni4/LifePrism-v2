@@ -1,4 +1,5 @@
 export const IPC_CHANNELS = {
+  SETTINGS: 'lifeprism:settings:request',
   BACKEND_GET_STATUS: 'lifeprism:backend:getStatus',
   BACKEND_GET_HEALTH: 'lifeprism:backend:getHealth',
   BACKEND_RESTART: 'lifeprism:backend:restart',

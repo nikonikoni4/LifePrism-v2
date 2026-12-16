@@ -1,0 +1,130 @@
+from __future__ import annotations
+
+import io
+import json
+from base64 import b64encode
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import segno
+from fastapi import APIRouter, Request, Response
+
+from lifeprism.adapters.http.routes_sync_admin import ContainerDep, SyncHostInfoDep
+from lifeprism.infra.preferences import (
+    CaptureSettings,
+    CaptureState,
+    LocalModel,
+    ModelSnapshot,
+    ModelUpdate,
+    Probe,
+    ProbeResult,
+    SyncHistory,
+    disk_usage,
+)
+from lifeprism.shared import ConflictError, ValidationError
+
+router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
+
+
+@router.get("/models")
+def get_models(container: ContainerDep) -> ModelSnapshot:
+    return container.models.snapshot()
+
+
+@router.put("/models")
+def update_models(body: ModelUpdate, container: ContainerDep) -> ModelSnapshot:
+    return container.models.save(body)
+
+
+@router.post("/models/probe")
+def probe_models(body: Probe, container: ContainerDep) -> ProbeResult:
+    return container.models.probe(body)
+
+
+@router.get("/capture")
+def capture(request: Request) -> CaptureState:
+    read: Callable[[], CaptureState] | None = request.app.state.capture_reader
+    if not read:
+        raise ConflictError("采集运行时不可用")
+    return read()
+
+
+@router.put("/capture")
+async def configure_capture(body: CaptureSettings, request: Request) -> CaptureState:
+    write: Callable[[CaptureSettings], Awaitable[CaptureState]] | None = (
+        request.app.state.capture_writer
+    )
+    if not write:
+        raise ConflictError("采集运行时不可用")
+    return await write(body)
+
+
+class StorageUsage(LocalModel):
+    database_bytes: int
+    media_bytes: int
+    screenshot_bytes: int
+    diary_directory: str
+
+
+@router.get("/storage")
+def storage_usage(container: ContainerDep) -> StorageUsage:
+    paths = container.settings.paths
+    size = 0
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            size += paths.db_path.with_name(paths.db_path.name + suffix).stat().st_size
+        except FileNotFoundError:
+            continue
+    return StorageUsage(
+        database_bytes=size,
+        media_bytes=disk_usage(paths.media_dir),
+        screenshot_bytes=disk_usage(paths.screenshots_dir),
+        diary_directory=str(paths.diary_dir),
+    )
+
+
+@router.get("/history")
+def sync_history(container: ContainerDep) -> SyncHistory:
+    return container.preferences.history()
+
+
+class PairingImage(LocalModel):
+    png: str
+    url: str
+    pair_code: str
+    expires_at: str
+
+
+@router.post("/pair")
+def pairing_image(
+    container: ContainerDep, sync_host_info: SyncHostInfoDep, response: Response, address: str
+) -> PairingImage:
+    host = sync_host_info
+    if not host or not host.enabled or not host.tls_fingerprint or not host.port:
+        raise ConflictError("局域网同步服务未开启")
+    if address not in host.lan_addresses:
+        raise ValidationError("请选择本机局域网地址")
+    challenge = container.pairing_service.create_challenge(
+        ttl_seconds=300, cert_fingerprint=host.tls_fingerprint
+    )
+    authority = f"[{address}]" if ":" in address else address
+    url = f"https://{authority}:{host.port}"
+    payload = json.dumps(
+        dict(
+            url=url,
+            pair_code=challenge.pair_code,
+            cert_fingerprint=host.tls_fingerprint,
+            host_instance_id=str(container.instance_id),
+        ),
+        separators=(",", ":"),
+    )
+    image = io.BytesIO()
+    qr: Any = segno.make_qr(payload)
+    qr.save(image, kind="png", scale=5)
+    response.headers["Cache-Control"] = "no-store"
+    return PairingImage(
+        png=b64encode(image.getvalue()).decode("ascii"),
+        url=url,
+        pair_code=challenge.pair_code,
+        expires_at=challenge.expires_at,
+    )

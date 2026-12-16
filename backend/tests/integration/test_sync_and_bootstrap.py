@@ -1576,7 +1576,7 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         self._all_written: set[str] = set()
         self._superseded: set[str] = set()
         self._wiped_unbacked: set[str] = set()
-        self._deleted_media_ts: dict[str, str] = {}
+        self._wiped_blobs: set[Sha256Hex] = set()
         self._node_deleted_media_ts: dict[str, dict[str, str]] = {
             "win": {},
             "ios": {},
@@ -1702,6 +1702,7 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
                 mime_type="audio/mp4",
                 attachment_id=mid,
             )
+            self._wiped_blobs.discard(sha256_bytes(data))
         else:
             self._counter += 1
             text = "" if self._counter % 3 == 0 else f"tr-{node}-{self._counter}"
@@ -1714,9 +1715,9 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         if app.media_service.delete_attachment(mid):
             row = SqliteMediaRepository(app.db).get(mid)
             assert row is not None
-            prev_ts = self._deleted_media_ts.get(mid)
+            prev_ts = self._node_deleted_media_ts[node].get(mid)
             if prev_ts is None or str(row.updated_at) > prev_ts:
-                self._deleted_media_ts[mid] = str(row.updated_at)
+                self._node_deleted_media_ts[node][mid] = str(row.updated_at)
 
     @rule(node=st.sampled_from(["win", "ios", "ipad"]))
     def resolve_first_conflict(self, node: str) -> None:
@@ -1782,10 +1783,23 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
             and not self._content_present_on_node("ios", t)
         }
         self._wiped_unbacked.update(only_here)
+        # Metadata can arrive before bytes. A reset can destroy the sole complete
+        # copy while another device still holds the metadata and a partial file.
+        ipad = self._nodes["ipad"]
+        for sha in set[Sha256Hex]().union(
+            *(app.sync_store.active_blob_hashes() for app in self._nodes.values())
+        ):
+            if ipad.blob_store.get(sha, verify=True) is not None and all(
+                self._nodes[n].blob_store.get(sha, verify=True) is None for n in ("win", "ios")
+            ):
+                self._wiped_blobs.add(sha)
         self._nodes["ipad"].close()
         self._epoch["ipad"] += 1
         self._node_deleted_media_ts["ipad"] = {}
         self._nodes["ipad"] = self._open("ipad", self._epoch["ipad"], enable_mirror=False)
+
+    def node(self, name: str) -> AppContainer:
+        return self._nodes[name]
 
     def _assert_full_convergence(self) -> None:
         win = self._nodes["win"]
@@ -1820,6 +1834,10 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
         for name, app in self._nodes.items():
             assert app.sync_store.active_blob_hashes() == active_hashes
             for sha in active_hashes:
+                if sha in self._wiped_blobs:
+                    assert app.sync_engine.missing_blobs([sha]) == [sha]
+                    assert app.blob_store.get(sha, verify=True) is None
+                    continue
                 assert app.blob_store.get(sha, verify=True) is not None, f"{name} missing {sha}"
                 assert app.blob_store.partial_size(sha) == 0
 
@@ -1837,9 +1855,10 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
 
         win_batch = win.sync_store.get_changes_since(0, InstanceId("observer#conv"))
         for m in win_batch.rows_for("media_attachments"):
-            global_del_ts = self._deleted_media_ts.get(m.pk)
-            if global_del_ts is not None and not m.is_deleted:
-                assert str(m.updated_at) > global_del_ts
+            # Only deletions observed by a surviving replica can propagate after reset.
+            for seen in self._node_deleted_media_ts.values():
+                if m.pk in seen and not m.is_deleted:
+                    assert str(m.updated_at) > seen[m.pk]
 
     @rule()
     def converge_all_and_assert_strong_eventual_consistency(self) -> None:
@@ -1915,6 +1934,39 @@ class _ThreeNodeSyncStateMachine(RuleBasedStateMachine):
                 with contextlib.suppress(RuntimeError):
                     app.close()
             self._tmp.cleanup()
+
+
+@pytest.mark.parametrize("replicated", [False, True])
+def test_reset_only_preserves_replicated_media_deletions(replicated: bool) -> None:
+    state = _ThreeNodeSyncStateMachine()
+    try:
+        state.attach_or_transcribe_media("win", 0, 1)
+        state.attach_or_transcribe_media("ipad", 0, 1)
+        state.delete_media("ipad", 0)
+        if replicated:
+            state.sync_pair(("ios", "ipad"), drop_ack=False, mid_race=False, drop_blob_chunk=False)
+            state.quint_safety_invariants_hold_on_every_step()
+        state.reset_ipad_once()
+        state.converge_all_and_assert_strong_eventual_consistency()
+        assert (state.node("win").media_service.get_attachment("med-slot-1") is None) == replicated
+    finally:
+        state.teardown()
+
+
+def test_reset_after_partial_download_requires_another_complete_source() -> None:
+    state = _ThreeNodeSyncStateMachine()
+    try:
+        state.attach_or_transcribe_media("ipad", 0, 1)
+        state.sync_pair(("ios", "ipad"), drop_ack=False, mid_race=False, drop_blob_chunk=True)
+        sha = sha256_bytes(b"blob-payload-chunked-1")
+        assert state.node("ios").blob_store.partial_size(sha) == 7
+        state.reset_ipad_once()
+        state.converge_all_and_assert_strong_eventual_consistency()
+        assert state.node("win").sync_engine.missing_blobs([sha]) == [sha]
+        # Reintroducing the same bytes must restore ordinary full convergence.
+        state.attach_or_transcribe_media("ios", 1, 1)
+    finally:
+        state.teardown()
 
 
 TestThreeNodeSyncStateMachine = _ThreeNodeSyncStateMachine.TestCase

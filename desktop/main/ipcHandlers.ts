@@ -3,6 +3,8 @@ import { stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
+import { settingsCommand } from '@bridge/settings';
+import type { ShellPreferences } from './shellPreferences';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
 import {
   recordChangeSchema,
@@ -87,6 +89,7 @@ function sanitizeRendererError(err: unknown, fallback: string): string {
 }
 
 export function registerIpcHandlers(deps: {
+  preferences: ShellPreferences;
   backend: BackendProcessManager;
   apiClient: LocalApiClient;
   draftStore: EmergencyDraftStore;
@@ -139,6 +142,16 @@ export function registerIpcHandlers(deps: {
       ...extra,
     });
   }
+
+  ipcMain.handle(IPC_CHANNELS.SETTINGS, async (event, raw: unknown) => {
+    authorizeSender(event, ['main']);
+    const parsed = settingsCommand.safeParse(raw);
+    if (!parsed.success) throw new Error('设置参数无效，请检查名称、地址和数值范围');
+    const cmd = parsed.data;
+    if (cmd.kind === 'shell') return deps.preferences.read();
+    if (cmd.kind === 'setShell') return deps.preferences.update(cmd.key, cmd.enabled, backend);
+    return apiClient.settings(cmd);
+  });
 
   ipcMain.handle(IPC_CHANNELS.BACKEND_GET_STATUS, (event) => {
     authorizeSender(event, ['main']);

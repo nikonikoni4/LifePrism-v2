@@ -476,9 +476,10 @@ def test_http_api_media_binary_streaming_xss_range_head_and_single_fd(
 
         r_latin1_range = client.get(
             "/api/v1/media/att-video-1/content",
-            headers=httpx.Headers(
-                [(b"x-lifeprism-token", local_key.encode("ascii")), (b"range", b"bytes=\xb2-5")]
-            ),
+            headers=[
+                (b"x-lifeprism-token", local_key.encode("ascii")),
+                (b"range", b"bytes=\xb2-5"),
+            ],
         )
         assert r_latin1_range.status_code == 200
         assert r_latin1_range.content == payload
@@ -641,6 +642,12 @@ def test_pairing_strong_binding_rate_limit_docs_disabled_and_lan_scrubbing(
         )
         assert r_impersonate_push.status_code == 403
         assert _json_obj(r_impersonate_push)["code"] == "PEER_INSTANCE_MISMATCH"
+        log = admin_client.get("/api/v1/settings/history")
+        assert bearer_a not in log.text
+        assert [(e["device"], e["operation"], e["status"]) for e in log.json()["events"]] == [
+            ("My iPhone 16", "push", 403),
+            ("My iPhone 16", "pull", 403),
+        ]
 
         # Active duplicate pairing for same instance_id -> 409 PEER_ALREADY_PAIRED
         ch_dup = _json_obj(

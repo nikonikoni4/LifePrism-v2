@@ -14,10 +14,12 @@ from lifeprism.adapters.http.routes_diary import router as diary_router
 from lifeprism.adapters.http.routes_media import router as media_router
 from lifeprism.adapters.http.routes_mood import router as mood_router
 from lifeprism.adapters.http.routes_records import router as records_router
+from lifeprism.adapters.http.routes_settings import router as settings_router
 from lifeprism.adapters.http.routes_sync_admin import router as sync_admin_router
 from lifeprism.adapters.http.routes_values import router as values_router
 from lifeprism.adapters.http.schemas import HealthResponse, SyncHostRuntimeInfo
 from lifeprism.bootstrap import AppContainer
+from lifeprism.infra.preferences import CaptureSettings, CaptureState
 
 DEFAULT_LOCAL_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
 DEFAULT_LOCAL_CORS_ORIGINS: tuple[str, ...] = ()
@@ -143,6 +145,8 @@ def create_http_app(
     allowed_hosts: Sequence[str] = DEFAULT_LOCAL_ALLOWED_HOSTS,
     sync_host_info: SyncHostRuntimeInfo | None = None,
     sync_network_refresher: Callable[[], Awaitable[SyncHostRuntimeInfo]] | None = None,
+    capture_reader: Callable[[], CaptureState] | None = None,
+    capture_writer: Callable[[CaptureSettings], Awaitable[CaptureState]] | None = None,
 ) -> FastAPI:
     """Create the Electron-facing local REST API FastAPI application (Fail-Closed by default).
 
@@ -168,6 +172,8 @@ def create_http_app(
 
     app = FastAPI(title="LifePrism Local API", version="2.0.0")
     app.state.container = container
+    app.state.capture_reader = capture_reader
+    app.state.capture_writer = capture_writer
     app.state.sync_host_info = sync_host_info
     app.state.sync_network_refresher = sync_network_refresher
     register_domain_error_handlers(app)
@@ -208,4 +214,5 @@ def create_http_app(
     app.include_router(commitments_router)
     app.include_router(records_router)
     app.include_router(sync_admin_router)
+    app.include_router(settings_router)
     return app
