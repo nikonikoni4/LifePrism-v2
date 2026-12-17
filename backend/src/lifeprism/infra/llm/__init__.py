@@ -6,6 +6,7 @@ import logging
 import os
 import threading
 import time
+from collections.abc import Callable
 from typing import Any, Protocol
 
 import httpx
@@ -244,12 +245,19 @@ class ModelService:
             return self._snapshot(updated)
 
     def _invoke(
-        self, provider: ProviderConfig, key: str, model_name: str | None, prompt: str
+        self,
+        provider: ProviderConfig,
+        key: str,
+        model_name: str | None,
+        prompt: str,
+        permitted: Callable[[], bool] | None = None,
     ) -> list[str]:
         selected = next((m for m in provider.models if m.name == model_name), None)
         if model_name is not None and selected is None:
             raise ValidationError("请选择已配置的模型")
         for attempt in range(provider.retries + 1):
+            if permitted is not None and not permitted():
+                raise ValidationError("分类已停止")
             try:
                 if selected is None:
                     names = self.gateway.discover(provider, key)
@@ -291,7 +299,13 @@ class ModelService:
             elapsed_ms=round((time.monotonic() - start) * 1000),
         )
 
-    def complete(self, prompt: str, *, classification: bool = False) -> str:
+    def complete(
+        self,
+        prompt: str,
+        *,
+        classification: bool = False,
+        permitted: Callable[[], bool] | None = None,
+    ) -> str:
         with self._lock:
             data = self._load()
             ref = (
@@ -301,4 +315,4 @@ class ModelService:
                 raise ValidationError("尚未指定模型")
             provider = next(p for p in data.config.providers if p.id == ref.provider_id)
             key = self._credential(data, provider, None)
-        return self._invoke(provider, key, ref.model, prompt)[0]
+        return self._invoke(provider, key, ref.model, prompt, permitted)[0]

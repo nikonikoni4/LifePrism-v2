@@ -1,0 +1,311 @@
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from datetime import timedelta
+from typing import Literal
+
+from lifeprism.contexts.activity.domain.classification import Category, Item, Label, app_key, clean
+from lifeprism.infra.db import Database
+from lifeprism.infra.preferences import ClassificationSettings
+from lifeprism.shared import (
+    InstanceId,
+    SyncRow,
+    TableApplyOutcome,
+    ValidationError,
+    format_utc_us,
+    hlc_next,
+    parse_utc_us,
+)
+
+_DEFAULTS = (
+    ("work", "工作", "#5B8FF9"),
+    ("study", "学习", "#5AD8A6"),
+    ("entertainment", "娱乐", "#F6BD16"),
+    ("other", "其他", "#E8684A"),
+)
+PAGE = 100
+
+
+@dataclass
+class Batch:
+    tree: dict[str, Category]
+    size: int
+    items: list[Item] = field(default_factory=list[Item])
+    descriptions: dict[str, str] = field(default_factory=dict[str, str])
+
+    def unique(self) -> list[Item]:
+        # Pick the longest actual span, never sum separate visits into a long one.
+        return list({it.key: it for it in sorted(self.items, key=lambda x: x.seconds)}.values())
+
+
+class ClassificationRepository:
+    def __init__(self, db: Database):
+        self.db = db
+
+    def tree(self, conn: sqlite3.Connection) -> dict[str, Category]:
+        if not conn.execute("SELECT 1 FROM activity_categories LIMIT 1").fetchone():
+            now = format_utc_us(self.db.clock.now_utc())
+            for key, name, color in _DEFAULTS:
+                parent = "cat-" + key
+                for cid, pid, title in (
+                    (parent, None, name),
+                    ("subcat-" + key + "-other", parent, "其他"),
+                ):
+                    conn.execute(
+                        """INSERT INTO activity_categories
+                        (id,parent_id,name,color,created_at,updated_at,updated_by,sync_seq)
+                        VALUES (?,?,?,?,?,?,?,?)""",
+                        (
+                            cid,
+                            pid,
+                            title,
+                            color,
+                            now,
+                            now,
+                            self.db.instance_id,
+                            self.db.next_sync_seq(),
+                        ),
+                    )
+        return {
+            r["id"]: Category(r["id"], r["name"], r["parent_id"], r["color"])
+            for r in conn.execute("SELECT * FROM activity_categories WHERE deleted_at IS NULL")
+        }
+
+    def automatic_tree(self, conn: sqlite3.Connection) -> dict[str, Category]:
+        tree = self.tree(conn)
+        disabled = {
+            r[0] for r in conn.execute("SELECT id FROM activity_categories WHERE enabled=0")
+        }
+        return {k: v for k, v in tree.items() if k not in disabled and v.parent_id not in disabled}
+
+    def counts(self) -> tuple[int, int, int]:
+        with self.db.read() as conn:
+            counts = dict(conn.execute("SELECT state,count(*) FROM activity_queue GROUP BY state"))
+            done = conn.execute(
+                "SELECT count(*) FROM activity_labels WHERE deleted_at IS NULL"
+            ).fetchone()[0]
+            return (
+                counts.get("pending", 0) + counts.get("waiting", 0),
+                counts.get("failed", 0),
+                done,
+            )
+
+    def requeue(self, *, include_filtered: bool = False) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                """UPDATE activity_queue SET state='pending', attempts=0, due=''
+                            WHERE state!='filtered' OR ?""",
+                (include_filtered,),
+            )
+
+    def _assign(self, conn: sqlite3.Connection, key: str, label: Label, source: str) -> None:
+        old = conn.execute("SELECT updated_at FROM activity_labels WHERE id=?", (key,)).fetchone()
+        now = hlc_next(self.db.clock.now_utc(), old[0] if old else None)
+        conn.execute(
+            """INSERT INTO activity_labels
+            (id,category_id,subcategory_id,source,created_at,updated_at,updated_by,sync_seq)
+            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            category_id=excluded.category_id, subcategory_id=excluded.subcategory_id,
+            source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
+            deleted_at=NULL, sync_seq=excluded.sync_seq
+            WHERE activity_labels.source!='manual' OR activity_labels.deleted_at IS NOT NULL OR excluded.source='manual'""",
+            (
+                key,
+                label.category_id,
+                label.subcategory_id,
+                source,
+                now,
+                now,
+                self.db.instance_id,
+                self.db.next_sync_seq(),
+            ),
+        )
+        conn.execute("DELETE FROM activity_queue WHERE id=?", (key,))
+
+    def correct(self, key: str, label: Label) -> None:
+        self.correct_many([key], label)
+
+    def correct_many(self, keys: list[str], label: Label, *, multi: set[str] | None = None) -> None:
+        with self.db.transaction() as conn:
+            if not label.valid(self.tree(conn)):
+                raise ValidationError("分类不存在或层级不匹配")
+            for key in dict.fromkeys(keys):
+                row = conn.execute(
+                    "SELECT app,title FROM window_activity WHERE id=? AND deleted_at IS NULL",
+                    (key,),
+                ).fetchone()
+                if not row:
+                    raise ValidationError("活动记录不存在")
+                self._assign(conn, key, label, "manual")
+                if multi is None:
+                    continue
+                item = clean(key, 0, row[0], row[1], 0, 0, multi)
+                if not item:
+                    raise ValidationError("无法为该活动建立映射")
+                conn.execute(
+                    "INSERT OR REPLACE INTO activity_mappings(app,title,category_id,subcategory_id) VALUES (?,?,?,?)",
+                    (*item.key, label.category_id, label.subcategory_id),
+                )
+
+    def take(self, config: ClassificationSettings) -> Batch:
+        now = self.db.clock.now_utc()
+        # The recorder checkpoints live spans every 30s. Allow for a 10s polling interval.
+        cutoff = format_utc_us(now - timedelta(seconds=45))
+        multi = {app_key(app) for app in config.multipurpose}
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """SELECT w.* FROM activity_queue q JOIN window_activity w USING(id)
+                WHERE q.state='pending' AND q.due<=? AND w.ended_at<=?
+                AND w.deleted_at IS NULL AND w.received_from_peer IS NULL
+                ORDER BY q.due LIMIT ?""",
+                (format_utc_us(now), cutoff, PAGE),
+            ).fetchall()
+            batch = Batch(self.automatic_tree(conn) if rows else {}, len(rows))
+            for row in rows:
+                key = row["id"]
+                duration = parse_utc_us(row["ended_at"]) - parse_utc_us(row["started_at"])
+                item = clean(
+                    key,
+                    row["sync_seq"],
+                    row["app"],
+                    row["title"],
+                    duration // timedelta(seconds=1),
+                    config.minimum_seconds,
+                    multi,
+                )
+                if item is None:
+                    conn.execute("UPDATE activity_queue SET state='filtered' WHERE id=?", (key,))
+                    continue
+                hit = conn.execute(
+                    "SELECT category_id,subcategory_id FROM activity_mappings WHERE app=? AND title=?",
+                    item.key,
+                ).fetchone()
+                if hit and (label := Label(*hit)).valid(batch.tree):
+                    self._assign(conn, key, label, "cache")
+                elif not config.enabled:
+                    conn.execute("UPDATE activity_queue SET state='waiting' WHERE id=?", (key,))
+                else:
+                    batch.items.append(item)
+            for app in {it.app for it in batch.items}:
+                desc = conn.execute(
+                    "SELECT description FROM activity_descriptions WHERE app=?", (app,)
+                ).fetchone()
+                if desc:
+                    batch.descriptions[app] = desc[0]
+            return batch
+
+    def finish(self, batch: Batch, results: dict[str, Label], interval: int) -> int:
+        labels = {it.key: results[it.id] for it in batch.unique() if it.id in results}
+        failures = 0
+        with self.db.transaction() as conn:
+            tree = self.automatic_tree(conn)
+            if tree != batch.tree:
+                return 0
+            for item in batch.items:
+                # A correction removes the work item. Checkpoint updates advance sync_seq.
+                row = conn.execute(
+                    """SELECT q.attempts FROM activity_queue q JOIN window_activity w USING(id)
+                        WHERE q.id=? AND w.sync_seq=? AND q.state='pending' AND w.deleted_at IS NULL""",
+                    (item.id, item.seq),
+                ).fetchone()
+                if not row:
+                    continue
+                if desc := batch.descriptions.get(item.app):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO activity_descriptions(app,description) VALUES (?,?)",
+                        (item.app, desc),
+                    )
+                # A manual mapping may have been saved while the model was running.
+                override = conn.execute(
+                    "SELECT category_id,subcategory_id FROM activity_mappings WHERE app=? AND title=?",
+                    item.key,
+                ).fetchone()
+                if override and (current := Label(*override)).valid(tree):
+                    self._assign(conn, item.id, current, "cache")
+                    continue
+                label = labels.get(item.key)
+                if label and label.valid(tree):
+                    self._assign(conn, item.id, label, "model")
+                    conn.execute(
+                        """INSERT OR REPLACE INTO activity_mappings
+                        (app,title,category_id,subcategory_id) VALUES (?,?,?,?)""",
+                        (*item.key, label.category_id, label.subcategory_id),
+                    )
+                else:
+                    failures += 1
+                    attempts = row[0] + 1
+                    due = self.db.clock.now_utc() + timedelta(
+                        minutes=interval * 2 ** (attempts - 1)
+                    )
+                    conn.execute(
+                        "UPDATE activity_queue SET attempts=?,due=?,state=? WHERE id=?",
+                        (
+                            attempts,
+                            format_utc_us(due),
+                            "failed" if attempts >= 3 else "pending",
+                            item.id,
+                        ),
+                    )
+        return failures
+
+
+class ClassificationSyncAdapter:
+    """Windows publishes labels and taxonomy. Mobile peers cannot edit these tables."""
+
+    def __init__(self, table: Literal["activity_categories", "activity_labels"]):
+        self.table_name = table
+        self.apply_order = 50 if table == "activity_categories" else 51
+
+    def extract_changes(
+        self, conn: sqlite3.Connection, since_seq: int, target_peer_id: InstanceId
+    ) -> tuple[SyncRow, ...]:
+        return tuple(
+            self.iter_changes(
+                conn, since_seq=since_seq, upper_seq=2**63 - 1, target_peer_id=target_peer_id
+            )
+        )
+
+    def iter_changes(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        since_seq: int,
+        upper_seq: int,
+        target_peer_id: InstanceId,
+    ) -> Iterator[SyncRow]:
+        if self.table_name == "activity_categories":
+            sql = "SELECT * FROM activity_categories WHERE sync_seq>? AND sync_seq<=? ORDER BY sync_seq"
+            fields = ("parent_id", "name", "color")
+        else:
+            sql = "SELECT * FROM activity_labels WHERE sync_seq>? AND sync_seq<=? ORDER BY sync_seq"
+            fields = ("category_id", "subcategory_id", "source")
+        cursor = conn.execute(sql, (since_seq, upper_seq))
+        try:
+            for r in cursor:
+                yield SyncRow(
+                    table=self.table_name,
+                    pk=r["id"],
+                    payload={k: r[k] for k in fields},
+                    created_at=r["created_at"],
+                    updated_at=r["updated_at"],
+                    updated_by=r["updated_by"],
+                    deleted_at=r["deleted_at"],
+                    sync_seq=r["sync_seq"],
+                )
+        finally:
+            cursor.close()
+
+    def validate_row(self, row: SyncRow) -> None:
+        raise ValidationError("活动分类仅允许在 Windows 修改")
+
+    def apply_row(
+        self,
+        conn: sqlite3.Connection,
+        row: SyncRow,
+        *,
+        peer_instance_id: InstanceId,
+        next_sync_seq: Callable[[], int],
+    ) -> TableApplyOutcome:
+        raise ValidationError("活动分类仅允许在 Windows 修改")

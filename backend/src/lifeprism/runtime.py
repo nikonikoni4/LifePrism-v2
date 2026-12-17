@@ -518,6 +518,7 @@ class BackendRuntime:
                 sync_error_detail=sync_error_detail,
             )
             self._started = True
+            container.classification.start()
             if container.diary_mirror is not None and cfg.mirror_retry_interval_s > 0:
                 self._mirror_stop_event = asyncio.Event()
                 self._mirror_retry_task = asyncio.create_task(
@@ -652,6 +653,8 @@ class BackendRuntime:
     async def stop(self) -> None:
         try:
             self._started = False
+            if self._container is not None:
+                await asyncio.to_thread(self._container.classification.stop)
             async with self._capture_lock:
                 await self._stop_activity()
             stop_event = self._mirror_stop_event

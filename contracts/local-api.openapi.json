@@ -1,6 +1,287 @@
 {
   "components": {
     "schemas": {
+      "ActivityCategory": {
+        "properties": {
+          "color": {
+            "title": "Color",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          }
+        },
+        "required": [
+          "id",
+          "parent_id",
+          "name",
+          "color",
+          "enabled"
+        ],
+        "title": "ActivityCategory",
+        "type": "object"
+      },
+      "ActivityEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "app_description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App Description"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "ended_at": {
+            "title": "Ended At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "started_at": {
+            "title": "Started At",
+            "type": "string"
+          },
+          "subcategory_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "app",
+          "title",
+          "started_at",
+          "ended_at",
+          "category_id",
+          "subcategory_id",
+          "app_description"
+        ],
+        "title": "ActivityEntry",
+        "type": "object"
+      },
+      "ActivityFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "end": {
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "title": "End",
+            "type": "integer"
+          },
+          "limit": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "order": {
+            "enum": [
+              "oldest",
+              "recent",
+              "longest",
+              "shortest"
+            ],
+            "title": "Order",
+            "type": "string"
+          },
+          "search": {
+            "maxLength": 256,
+            "title": "Search",
+            "type": "string"
+          },
+          "start": {
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "title": "Start",
+            "type": "integer"
+          },
+          "sub": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sub"
+          }
+        },
+        "required": [
+          "search",
+          "limit",
+          "offset",
+          "start",
+          "end",
+          "category",
+          "sub",
+          "order"
+        ],
+        "title": "ActivityFilter",
+        "type": "object"
+      },
+      "ActivityIds": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ids"
+        ],
+        "title": "ActivityIds",
+        "type": "object"
+      },
+      "ActivityMapping": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "title": "App",
+            "type": "string"
+          },
+          "category_id": {
+            "title": "Category Id",
+            "type": "string"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "subcategory_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory Id"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "title",
+          "category_id",
+          "subcategory_id",
+          "description"
+        ],
+        "title": "ActivityMapping",
+        "type": "object"
+      },
+      "ActivityPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityEntry"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ActivityPage",
+        "type": "object"
+      },
       "CaptureSettings": {
         "additionalProperties": false,
         "properties": {
@@ -64,6 +345,98 @@
           "error"
         ],
         "title": "CaptureState",
+        "type": "object"
+      },
+      "ClassificationSettings": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "interval_minutes": {
+            "maximum": 1440.0,
+            "minimum": 1.0,
+            "title": "Interval Minutes",
+            "type": "integer"
+          },
+          "long_seconds": {
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Long Seconds",
+            "type": "integer"
+          },
+          "minimum_seconds": {
+            "maximum": 3600.0,
+            "minimum": 1.0,
+            "title": "Minimum Seconds",
+            "type": "integer"
+          },
+          "multipurpose": {
+            "items": {
+              "maxLength": 160,
+              "minLength": 1,
+              "pattern": "^[^\\x00-\\x1f]+$",
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Multipurpose",
+            "type": "array"
+          }
+        },
+        "required": [
+          "enabled",
+          "interval_minutes",
+          "minimum_seconds",
+          "long_seconds",
+          "multipurpose"
+        ],
+        "title": "ClassificationSettings",
+        "type": "object"
+      },
+      "ClassificationState": {
+        "additionalProperties": false,
+        "properties": {
+          "classified": {
+            "title": "Classified",
+            "type": "integer"
+          },
+          "config": {
+            "$ref": "#/components/schemas/ClassificationSettings"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "config",
+          "running",
+          "pending",
+          "failed",
+          "classified",
+          "error"
+        ],
+        "title": "ClassificationState",
         "type": "object"
       },
       "CommitmentDTO": {
@@ -768,6 +1141,36 @@
         "title": "CustomTypeWrite",
         "type": "object"
       },
+      "Destination": {
+        "additionalProperties": false,
+        "properties": {
+          "category_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Category Id",
+            "type": "string"
+          },
+          "subcategory_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory Id"
+          }
+        },
+        "required": [
+          "category_id",
+          "subcategory_id"
+        ],
+        "title": "Destination",
+        "type": "object"
+      },
       "DiaryConflictResponse": {
         "properties": {
           "content_hash": {
@@ -1088,6 +1491,59 @@
         "title": "DiarySaveResponse",
         "type": "object"
       },
+      "EditActivities": {
+        "additionalProperties": false,
+        "properties": {
+          "ids": {
+            "items": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Ids",
+            "type": "array"
+          },
+          "remember": {
+            "title": "Remember",
+            "type": "boolean"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Destination"
+          }
+        },
+        "required": [
+          "ids",
+          "target",
+          "remember"
+        ],
+        "title": "EditActivities",
+        "type": "object"
+      },
+      "EditMappings": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/MappingKey"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Keys",
+            "type": "array"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Destination"
+          }
+        },
+        "required": [
+          "keys",
+          "target"
+        ],
+        "title": "EditMappings",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -1153,6 +1609,134 @@
           "mirror_errors"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "ManualLabel": {
+        "additionalProperties": false,
+        "properties": {
+          "category_id": {
+            "title": "Category Id",
+            "type": "string"
+          },
+          "subcategory_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory Id"
+          }
+        },
+        "required": [
+          "category_id",
+          "subcategory_id"
+        ],
+        "title": "ManualLabel",
+        "type": "object"
+      },
+      "MappingFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "maximum": 1000.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "all",
+              "single",
+              "multi"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "offset": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "search": {
+            "maxLength": 256,
+            "title": "Search",
+            "type": "string"
+          }
+        },
+        "required": [
+          "search",
+          "limit",
+          "offset",
+          "mode"
+        ],
+        "title": "MappingFilter",
+        "type": "object"
+      },
+      "MappingKey": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "maxLength": 780,
+            "minLength": 1,
+            "title": "App",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 12288,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "title"
+        ],
+        "title": "MappingKey",
+        "type": "object"
+      },
+      "MappingKeys": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/MappingKey"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "title": "MappingKeys",
+        "type": "object"
+      },
+      "MappingPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ActivityMapping"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "MappingPage",
         "type": "object"
       },
       "MediaAttachmentResponse": {
@@ -2260,6 +2844,88 @@
         "title": "ProviderConfig",
         "type": "object"
       },
+      "RemoveCategory": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Destination"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "target"
+        ],
+        "title": "RemoveCategory",
+        "type": "object"
+      },
+      "SaveCategory": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "title": "Color",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "parent_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Id"
+          }
+        },
+        "required": [
+          "id",
+          "parent_id",
+          "name",
+          "color",
+          "enabled"
+        ],
+        "title": "SaveCategory",
+        "type": "object"
+      },
       "Source": {
         "enum": [
           "manual",
@@ -2936,6 +3602,346 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/activity/categories": {
+      "get": {
+        "operationId": "activity_categories_api_v1_activity_categories_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ActivityCategory"
+                  },
+                  "title": "Response Activity Categories Api V1 Activity Categories Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Activity Categories",
+        "tags": [
+          "activity"
+        ]
+      },
+      "put": {
+        "operationId": "save_activity_category_api_v1_activity_categories_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SaveCategory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "title": "Response Save Activity Category Api V1 Activity Categories Put",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Activity Category",
+        "tags": [
+          "activity"
+        ]
+      }
+    },
+    "/api/v1/activity/categories/delete": {
+      "post": {
+        "operationId": "delete_activity_category_api_v1_activity_categories_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RemoveCategory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Activity Category",
+        "tags": [
+          "activity"
+        ]
+      }
+    },
+    "/api/v1/activity/delete": {
+      "post": {
+        "operationId": "delete_activities_api_v1_activity_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivityIds"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Activities",
+        "tags": [
+          "activity"
+        ]
+      }
+    },
+    "/api/v1/activity/labels": {
+      "put": {
+        "operationId": "edit_activities_api_v1_activity_labels_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditActivities"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Edit Activities",
+        "tags": [
+          "activity"
+        ]
+      }
+    },
+    "/api/v1/activity/logs": {
+      "post": {
+        "operationId": "list_activities_api_v1_activity_logs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActivityFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Activities",
+        "tags": [
+          "activity"
+        ]
+      }
+    },
+    "/api/v1/activity/mappings": {
+      "post": {
+        "operationId": "list_activity_mappings_api_v1_activity_mappings_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MappingFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MappingPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Activity Mappings",
+        "tags": [
+          "activity"
+        ]
+      },
+      "put": {
+        "operationId": "update_activity_mappings_api_v1_activity_mappings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EditMappings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Activity Mappings",
+        "tags": [
+          "activity"
+        ]
+      }
+    },
+    "/api/v1/activity/mappings/delete": {
+      "post": {
+        "operationId": "delete_activity_mappings_api_v1_activity_mappings_delete_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MappingKeys"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Activity Mappings",
+        "tags": [
+          "activity"
+        ]
+      }
+    },
     "/api/v1/commitments": {
       "get": {
         "operationId": "list_commitments_api_v1_commitments_get",
@@ -5194,6 +6200,160 @@
           }
         },
         "summary": "Configure Capture",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/classification": {
+      "get": {
+        "operationId": "classification_api_v1_settings_classification_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Classification",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "configure_classification_api_v1_settings_classification_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassificationSettings"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Configure Classification",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/classification/labels/{activity_id}": {
+      "put": {
+        "operationId": "correct_activity_api_v1_settings_classification_labels__activity_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "activity_id",
+            "required": true,
+            "schema": {
+              "title": "Activity Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManualLabel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManualLabel"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Correct Activity",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/classification/retry": {
+      "post": {
+        "operationId": "retry_classification_api_v1_settings_classification_retry_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Retry Classification",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/classification/run": {
+      "post": {
+        "operationId": "run_classification_api_v1_settings_classification_run_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Run Classification",
         "tags": [
           "settings"
         ]

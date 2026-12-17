@@ -56,6 +56,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
     };
 
     const mockBridge: DesktopBridgeApi = {
+      activity: vi.fn(),
       settings: vi.fn(),
       backend: {
         getStatus: vi.fn(async () => ({

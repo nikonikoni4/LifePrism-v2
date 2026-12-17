@@ -1,0 +1,121 @@
+import { dayStats, historyDays } from '@renderer/features/activity/dashboardData';
+import { categoryTree } from '@renderer/features/activity/data';
+import { softenColor } from '@renderer/features/activity/colors';
+import { overviewData, timeBars } from '@renderer/features/activity/overviewData';
+import { expect, it } from 'vitest';
+import { asLog, blocks, groupLogsByHour, hourAt } from '@renderer/features/activity/timelineModel';
+import { activityCommand } from '@bridge/activity';
+
+it('counts only the visible part of a cross-midnight record, once per hour', () => {
+  const day = '2026-12-16';
+  const iso = (hour: number) => new Date(hourAt(day, hour)).toISOString();
+  const row = asLog({
+    id: 'a',
+    app: 'Code',
+    title: '',
+    started_at: iso(-1),
+    ended_at: iso(2),
+    category_id: null,
+    subcategory_id: null,
+    app_description: null,
+  });
+  const groups = groupLogsByHour([row], day);
+  expect(groups.get(0)).toEqual([row]);
+  expect(groups.get(1)).toEqual([row]);
+  expect(groups.get(2)).toEqual([]);
+  const [first, second] = blocks(
+    [row],
+    [],
+    day,
+    { enabled: true, categoryLevel: 'main', maxCategories: 3, hourGranularity: 3 },
+    (color) => color,
+  );
+  expect(first?.categories[0]?.duration).toBe(7200);
+  expect(first?.empty_percentage).toBeCloseTo(100 / 3);
+  expect(second?.empty_percentage).toBe(100);
+});
+it('rejects empty, oversized and range-based deletion at the IPC boundary', () => {
+  for (const data of [{ ids: [] }, { ids: Array(201).fill('a') }, { ids: ['a'], start: 0, end: 42 }]) {
+    expect(activityCommand.safeParse({ kind: 'remove', data }).success).toBe(false);
+  }
+});
+
+it('uses the LifeWatch palette only for seed colors and keeps settings editable', () => {
+  const category = { id: 'cat-work', name: '工作', parent_id: null, color: '#5B8FF9', enabled: true };
+  const [work] = categoryTree([category]);
+  expect(work?.storedColor).toBe(category.color);
+  expect(work?.color).toBe('#3B82F6');
+  expect(softenColor(work!.color)).toBe('#93C5FD');
+  expect(categoryTree([{ ...category, color: '#123456' }])[0]?.color).toBe('#123456');
+  expect(categoryTree([{ ...category, id: 'custom' }])[0]?.color).toBe(category.color);
+});
+
+it('matches LifeWatch thumbnail truncation and detail rounding for custom colors', () => {
+  expect(softenColor('#123456', 'thumbnail')).toBe('#9bb7d3');
+  expect(softenColor('#5c5fee', 'thumbnail')).toBe('#a5a7e0');
+  expect(softenColor('#123456')).toBe('#9cb8d4');
+  expect(softenColor('#3b82f6', 'thumbnail')).toBe('#93C5FD');
+});
+
+it('keeps active and idle time consistent across the chart and the six stacked bars', () => {
+  const day = '2026-12-16';
+  const start = hourAt(day, 9);
+  const row = asLog({
+    id: 'a',
+    app: 'Editor',
+    title: '',
+    started_at: new Date(start - 60000).toISOString(),
+    ended_at: new Date(start + 48 * 60000).toISOString(),
+    category_id: 'cat-work',
+    subcategory_id: null,
+    app_description: null,
+  });
+  const data = overviewData(day, 9, 10, [row], []);
+  expect(data.active).toBe(48 * 60);
+  expect(data.groups.map((group) => group.seconds)).toEqual([48 * 60, 12 * 60]);
+  expect(data.groups[0]?.children?.[0]?.name).toBe('Editor');
+  const bars = timeBars(data.groups, start, data.end);
+  expect(bars.map((slot) => slot.g0)).toEqual([10, 10, 10, 10, 8, 0]);
+  expect(bars.map((slot) => slot.g1)).toEqual([0, 0, 0, 0, 2, 10]);
+});
+
+it('uses the original 30-day window, daily ranking denominator and two-hour chart intervals', () => {
+  const day = '2026-12-16';
+  const days = historyDays(day);
+  expect(days).toHaveLength(30);
+  expect([days[0], days[15], days.at(-1)]).toEqual(['2026-12-01', day, '2026-12-30']);
+  const row = {
+    id: 'a',
+    app: 'Editor',
+    title: '标题',
+    category_id: 'cat-work',
+    subcategory_id: 'sub-work',
+    app_description: null,
+    started_at: new Date(hourAt(day, -1)).toISOString(),
+    ended_at: new Date(hourAt(day, 3)).toISOString(),
+  };
+  const logs = [
+    asLog(row),
+    asLog({
+      ...row,
+      id: 'b',
+      category_id: null,
+      subcategory_id: null,
+      title: '',
+      started_at: row.ended_at,
+      ended_at: new Date(hourAt(day, 4)).toISOString(),
+    }),
+  ];
+  expect(dayStats(day, logs, 'sub-work')).toEqual({
+    filtered: 10800,
+    apps: [{ name: 'Editor', seconds: 14400, percent: 100 }],
+    titles: [{ name: '标题', seconds: 10800, percent: 75 }],
+  });
+  const data = overviewData(day, 0, 24, logs, [], false);
+  expect(data.groups.some((g) => g.id === 'idle')).toBe(false);
+  const bars = timeBars(data.groups, data.start, data.end, day);
+  expect(bars).toHaveLength(12);
+  expect(bars[0]?.g0).toBe(120);
+  expect(bars[1]?.g0).toBe(60);
+  expect(bars[1]?.g1).toBe(60);
+});

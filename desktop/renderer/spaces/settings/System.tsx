@@ -1,15 +1,8 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  Power,
-  PanelsTopLeft,
-  FolderOpen,
-  RefreshCw,
-  Server,
-  Monitor,
-  ChevronRight,
-} from 'lucide-react';
+import { Power, PanelsTopLeft, FolderOpen, RefreshCw, Server, Monitor } from 'lucide-react';
 import type { Capture, ShellOptions } from '@bridge/settings';
+import { ClassificationPanel } from './ClassificationPanel';
 import { useReconcileAllDiaryMirror } from '@renderer/features/diary';
 import { backendAdapter } from '@renderer/platform/backendAdapter';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
@@ -253,14 +246,7 @@ export function Activity({ models }: { models: () => void }) {
           </p>
         )}
       </Panel>
-      <Panel title="相关设置">
-        <Row label="窗口自动分类" description="可先指定模型，当前不会发送窗口信息。">
-          <button className="plain" onClick={models}>
-            模型服务
-            <ChevronRight />
-          </button>
-        </Row>
-      </Panel>
+      <ClassificationPanel models={models} />
     </>
   );
 }

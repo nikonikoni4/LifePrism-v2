@@ -20,11 +20,15 @@
     "check": "pnpm typecheck && pnpm lint && pnpm gen:api:check && pnpm test"
   },
   "dependencies": {
+    "@fontsource/inter": "5.2.8",
+    "@fontsource/jetbrains-mono": "5.2.8",
     "@tanstack/react-query": "^5.90.0",
+    "echarts": "6.0.0",
     "lucide-react": "^0.563.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
+    "recharts": "3.8.1",
     "remark-gfm": "^4.0.1",
     "zod": "^4.6.7",
     "zustand": "^5.0.8"

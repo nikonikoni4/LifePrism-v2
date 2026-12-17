@@ -10,9 +10,12 @@ import segno
 from fastapi import APIRouter, Request, Response
 
 from lifeprism.adapters.http.routes_sync_admin import ContainerDep, SyncHostInfoDep
+from lifeprism.contexts.activity.domain.classification import Label
 from lifeprism.infra.preferences import (
     CaptureSettings,
     CaptureState,
+    ClassificationSettings,
+    ClassificationState,
     LocalModel,
     ModelSnapshot,
     ModelUpdate,
@@ -64,6 +67,39 @@ class StorageUsage(LocalModel):
     media_bytes: int
     screenshot_bytes: int
     diary_directory: str
+
+
+@router.get("/classification")
+def classification(container: ContainerDep) -> ClassificationState:
+    return container.classification.state()
+
+
+@router.put("/classification")
+def configure_classification(
+    body: ClassificationSettings, container: ContainerDep
+) -> ClassificationState:
+    return container.classification.configure(body)
+
+
+@router.post("/classification/run")
+def run_classification(container: ContainerDep) -> ClassificationState:
+    return container.classification.request_run(retry=False)
+
+
+@router.post("/classification/retry")
+def retry_classification(container: ContainerDep) -> ClassificationState:
+    return container.classification.request_run(retry=True)
+
+
+class ManualLabel(LocalModel):
+    category_id: str
+    subcategory_id: str | None
+
+
+@router.put("/classification/labels/{activity_id}")
+def correct_activity(activity_id: str, body: ManualLabel, container: ContainerDep) -> ManualLabel:
+    container.classification.repo.correct(activity_id, Label(body.category_id, body.subcategory_id))
+    return body
 
 
 @router.get("/storage")

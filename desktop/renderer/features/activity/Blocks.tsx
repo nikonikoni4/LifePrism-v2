@@ -1,0 +1,276 @@
+import React, { useState } from 'react';
+import type { ActivityLogItem, TimelineBlockStats } from './timelineModel';
+import { formatDuration } from './data';
+/** 事件悬停浮窗组件 */
+interface EventTooltipProps {
+  event: ActivityLogItem;
+  position: { x: number; y: number };
+}
+
+export const EventTooltip: React.FC<EventTooltipProps> = ({ event, position }) => {
+  const startDate = new Date(event.started_at);
+  const endDate = new Date(event.ended_at);
+
+  const formatTimeStr = (date: Date) => {
+    return date.toTimeString().slice(0, 8);
+  };
+
+  const formatDurationStr = (seconds: number) => {
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = Math.floor(seconds % 60);
+    if (hours > 0) {
+      return `${hours}小时 ${minutes}分 ${secs}秒`;
+    }
+    return `${minutes}分 ${secs}秒`;
+  };
+
+  return (
+    <div
+      className="fixed z-[100] bg-amber-50 border border-amber-300 rounded-md shadow-lg p-3 text-xs pointer-events-none"
+      style={{
+        left: `${position.x + 10}px`,
+        top: `${position.y + 10}px`,
+        minWidth: '200px',
+        maxWidth: '320px',
+      }}
+    >
+      <div className="grid gap-y-1" style={{ gridTemplateColumns: 'auto 1fr' }}>
+        <span className="font-bold text-amber-800 pr-3">开始</span>
+        <span className="text-amber-900">{formatTimeStr(startDate)}</span>
+        <span className="font-bold text-amber-800 pr-3">结束</span>
+        <span className="text-amber-900">{formatTimeStr(endDate)}</span>
+        <span className="font-bold text-amber-800 pr-3">时长</span>
+        <span className="text-amber-900">{formatDurationStr(event.duration)}</span>
+        <span className="font-bold text-amber-800 pr-3">应用</span>
+        <span className="text-amber-900 truncate" title={event.app}>
+          {event.app}
+        </span>
+        <span className="font-bold text-amber-800 pr-3">窗口标题</span>
+        <span className="text-amber-900 truncate" title={event.title}>
+          {event.title}
+        </span>
+      </div>
+    </div>
+  );
+};
+
+interface ThumbnailBlockProps {
+  blockData: TimelineBlockStats;
+  height: number;
+  maxCategories: number;
+  isSelected: boolean;
+  onClick: () => void;
+}
+
+/** 单个分类色块组件 */
+interface CategoryBlockProps {
+  name: string;
+  color: string;
+  percentage: number;
+  duration: number;
+  isLast?: boolean;
+}
+
+const CategoryBlock: React.FC<CategoryBlockProps> = ({
+  name,
+  color,
+  percentage,
+  duration,
+  isLast = false,
+}) => {
+  const [showTooltip, setShowTooltip] = useState(false);
+
+  const showText = percentage > 15;
+
+  const showSimpleText = percentage > 10 && percentage <= 15;
+
+  return (
+    <div
+      className="relative group/block"
+      style={{
+        width: `calc(${percentage}% - 2px)`, // 减去间隙
+        marginRight: isLast ? '0' : '2px', // 色块间隙
+      }}
+      onMouseEnter={() => setShowTooltip(true)}
+      onMouseLeave={() => setShowTooltip(false)}
+    >
+      {/* 色块本体 */}
+      <div
+        className="h-full rounded-md overflow-hidden transition-all duration-200
+                           group-hover/block:scale-[1.02] group-hover/block:shadow-lg
+                           group-hover/block:z-10 relative"
+        style={{
+          background: `linear-gradient(135deg, ${color} 0%, ${adjustBrightness(color, -15)} 100%)`,
+          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.2), inset 0 -1px 0 rgba(0,0,0,0.1)`,
+        }}
+      >
+        {/* 玻璃质感高光层 */}
+        <div
+          className="absolute inset-0 opacity-30 pointer-events-none"
+          style={{
+            background: 'linear-gradient(180deg, rgba(255,255,255,0.4) 0%, transparent 50%)',
+          }}
+        />
+
+        {/* 文字内容 */}
+        <div className="h-full flex items-center justify-center">
+          {showText && (
+            <div className="px-2 text-center leading-tight text-white">
+              <div
+                className="font-bold truncate text-[10px]"
+                style={{
+                  textShadow: '0 1px 3px rgba(0,0,0,0.5), 0 0 8px rgba(0,0,0,0.3)',
+                }}
+              >
+                {name}
+              </div>
+              <div
+                className="text-[9px] opacity-90 font-medium"
+                style={{
+                  textShadow: '0 1px 2px rgba(0,0,0,0.4)',
+                }}
+              >
+                {formatDuration(duration)}
+              </div>
+              <div
+                className="text-[8px] opacity-75"
+                style={{
+                  textShadow: '0 1px 2px rgba(0,0,0,0.3)',
+                }}
+              >
+                {percentage.toFixed(0)}%
+              </div>
+            </div>
+          )}
+          {showSimpleText && (
+            <div
+              className="text-[9px] font-bold text-white truncate px-1"
+              style={{
+                textShadow: '0 1px 3px rgba(0,0,0,0.5)',
+              }}
+            >
+              {name}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Tooltip */}
+      {showTooltip && (
+        <div
+          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50
+                                pointer-events-none animate-fade-in"
+        >
+          <div
+            className="bg-slate-900/95 backdrop-blur-sm text-white text-xs
+                                    rounded-lg px-3 py-2 shadow-xl whitespace-nowrap
+                                    border border-white/10"
+          >
+            <div className="font-bold text-sm">{name}</div>
+            <div className="text-slate-300 mt-0.5">
+              {formatDuration(duration)} · {percentage.toFixed(1)}%
+            </div>
+            {/* 小三角 */}
+            <div
+              className="absolute top-full left-1/2 -translate-x-1/2
+                                        border-4 border-transparent border-t-slate-900/95"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** 调整颜色亮度的辅助函数 */
+export const adjustBrightness = (hex: string, percent: number): string => {
+  const color = hex.replace('#', '');
+  const r = Math.max(0, Math.min(255, parseInt(color.slice(0, 2), 16) + percent));
+  const g = Math.max(0, Math.min(255, parseInt(color.slice(2, 4), 16) + percent));
+  const b = Math.max(0, Math.min(255, parseInt(color.slice(4, 6), 16) + percent));
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
+};
+export const ThumbnailBlock: React.FC<ThumbnailBlockProps> = ({
+  blockData,
+  height,
+  maxCategories,
+  isSelected,
+  onClick,
+}) => {
+  const topCategories = blockData.categories.slice(0, maxCategories);
+  const otherCategories = blockData.categories.slice(maxCategories);
+
+  let otherPercentage = 0;
+  let otherDuration = 0;
+  let otherName = '其他';
+  let otherColor = '#9CA3AF';
+
+  if (otherCategories.length > 0) {
+    otherDuration = otherCategories.reduce((sum, cat) => sum + cat.duration, 0);
+    otherPercentage = otherCategories.reduce((sum, cat) => sum + cat.percentage, 0);
+    const firstOther = otherCategories[0]!;
+    otherName = `${firstOther.name}等...`;
+    otherColor = firstOther.color;
+  }
+
+  return (
+    <div
+      className={`relative group cursor-pointer transition-all duration-200 z-[1] ${
+        isSelected
+          ? 'ring-2 ring-indigo-500 ring-inset bg-indigo-50/50 shadow-inner'
+          : 'hover:bg-white/30 hover:shadow-sm'
+      }`}
+      style={{
+        height: `${height}px`,
+
+        background: isSelected ? 'rgba(238, 242, 255, 0.5)' : 'transparent',
+      }}
+      onClick={onClick}
+    >
+      {/* 底部分隔线 */}
+      <div className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-gray-200 to-transparent" />
+
+      {/* 横向堆叠条容器 */}
+      <div className="absolute inset-2 flex items-stretch">
+        {/* Top N 分类 */}
+        {topCategories.map((cat, index) => (
+          <CategoryBlock
+            key={cat.id}
+
+            name={cat.name}
+            color={cat.color}
+            percentage={cat.percentage}
+            duration={cat.duration}
+            isLast={
+              index === topCategories.length - 1 && otherPercentage === 0 && blockData.empty_percentage === 0
+            }
+          />
+        ))}
+
+        {/* 其他分类 */}
+        {otherPercentage > 0 && (
+          <CategoryBlock
+            name={otherName}
+            color={otherColor}
+            percentage={otherPercentage}
+            duration={otherDuration}
+            isLast={blockData.empty_percentage === 0}
+          />
+        )}
+
+        {/* 空白时间 */}
+        {blockData.empty_percentage > 0 && (
+          <div
+            className="rounded-md transition-all duration-200"
+            style={{
+              width: `calc(${blockData.empty_percentage}% - 2px)`,
+              background: 'repeating-linear-gradient(45deg, #f3f4f6, #f3f4f6 4px, #e5e7eb 4px, #e5e7eb 8px)',
+              opacity: 0.6,
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+};

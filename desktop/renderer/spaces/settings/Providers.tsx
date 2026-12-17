@@ -667,7 +667,11 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
                     onChange={(v) => setConfig({ ...config, default_model: v })}
                   />
                 </Row>
-                <Row label="窗口自动分类" description="仅预设，暂未开启分类" icon={<AppWindow />}>
+                <Row
+                  label="窗口自动分类"
+                  description="在「活动采集」中开启或关闭"
+                  icon={<AppWindow />}
+                >
                   <Assignment
                     label="窗口自动分类"
                     value={config.classification_model}

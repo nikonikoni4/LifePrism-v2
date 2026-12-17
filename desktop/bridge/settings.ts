@@ -8,6 +8,7 @@ export type Binding = Api['ModelRef'];
 export type Configuration = Api['ModelsConfig'];
 export type ModelSnapshot = Api['ModelSnapshot'];
 export type Capture = Api['CaptureSettings'];
+export type Classification = Api['ClassificationSettings'];
 export type ShellOptions = {
   tray: boolean;
   sync: boolean;
@@ -64,6 +65,19 @@ export const settingsCommand = z.discriminatedUnion('kind', [
     enabled: z.boolean(),
   }),
   z.strictObject({ kind: z.literal('capture') }),
+  z.strictObject({ kind: z.literal('classification') }),
+  z.strictObject({ kind: z.literal('runClassification') }),
+  z.strictObject({ kind: z.literal('retryClassification') }),
+  z.strictObject({
+    kind: z.literal('setClassification'),
+    data: z.strictObject({
+      enabled: z.boolean(),
+      interval_minutes: z.int().min(1).max(1440),
+      minimum_seconds: z.int().min(1).max(3600),
+      long_seconds: z.int().min(1).max(86400),
+      multipurpose: z.array(name).max(128),
+    }),
+  }),
   z.strictObject({
     kind: z.literal('setCapture'),
     data: z.strictObject({
@@ -96,6 +110,10 @@ export type Results = {
   history: Api['SyncHistory'];
   capture: Api['CaptureState'];
   setCapture: Api['CaptureState'];
+  classification: Api['ClassificationState'];
+  setClassification: Api['ClassificationState'];
+  runClassification: Api['ClassificationState'];
+  retryClassification: Api['ClassificationState'];
 };
 export type SettingsRequest = <C extends SettingsCommand>(
   command: C,

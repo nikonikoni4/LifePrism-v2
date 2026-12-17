@@ -6,7 +6,15 @@ import { requestSettings } from '@renderer/platform/settingsAdapter';
 import type { Results } from '@bridge/settings';
 
 export function useSettings<
-  K extends 'shell' | 'storage' | 'capture' | 'host' | 'peers' | 'history' | 'models',
+  K extends
+    | 'shell'
+    | 'storage'
+    | 'capture'
+    | 'host'
+    | 'peers'
+    | 'history'
+    | 'models'
+    | 'classification',
 >(kind: K, interval?: number) {
   const status = useBackendStatusStore((s) => s.status);
   return useQuery<Results[K]>({

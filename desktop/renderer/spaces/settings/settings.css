@@ -549,6 +549,17 @@
   .row input[type='number'] {
     width: 94px;
   }
+  .row > .flex:has(> input[type='number']) {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .row:has(> .multipurpose-apps) {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+  .row > .multipurpose-apps {
+    flex-basis: 240px;
+  }
   .row > .flex:first-child {
     gap: 14px;
   }
@@ -970,6 +981,9 @@
     }
   }
   @container settings (max-width: 680px) {
+    .row > .multipurpose-apps {
+      flex-basis: 100%;
+    }
     .presets {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }

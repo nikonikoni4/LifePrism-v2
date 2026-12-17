@@ -62,6 +62,26 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
       expect(await api.settings({ kind: 'history' })).toEqual({ events: [] });
       expect(await api.settings({ kind: 'peers' })).toEqual([]);
       const capture = { enabled: false, interval: 10, idle_seconds: 180 };
+      const classification = {
+        enabled: false,
+        interval_minutes: 5,
+        minimum_seconds: 10,
+        long_seconds: 600,
+        multipurpose: ['chrome', 'msedge', 'firefox'],
+      };
+      expect(await api.settings({ kind: 'classification' })).toMatchObject({
+        config: classification,
+      });
+      expect(await api.activity({kind: 'categories'})).toHaveLength(8);
+      expect(await api.activity({
+        kind: 'logs',
+        data: {start: 0, end: 86400000, search: '', order: 'oldest', category: null, sub: null, offset: 0, limit: 50},
+      })).toEqual({ items: [], total: 0 });
+      await expect(api.activity({kind: 'remove', data: {ids: ['unknown']}})).rejects.toThrow();
+      const changed = { ...classification, minimum_seconds: 15 };
+      await api.settings({ kind: 'setClassification', data: changed });
+      expect(await api.settings({ kind: 'runClassification' })).toMatchObject({ config: changed });
+      await expect(api.settings({ kind: 'retryClassification' })).rejects.toThrow();
       await api.settings({ kind: 'setCapture', data: capture });
       expect(await api.settings({ kind: 'capture' })).toMatchObject({
         config: capture,
@@ -111,7 +131,10 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
       expect(saveV1.entry.sync_seq).toBeGreaterThanOrEqual(1);
       expect(saveV1.entry.mirror_status).toBe('synced');
 
-      const mirrorText = await readFile(join(dataDir, 'diary', '2026', '12', '2026-12-15.md'), 'utf-8');
+      const mirrorText = await readFile(
+        join(dataDir, 'diary', '2026', '12', '2026-12-15.md'),
+        'utf-8',
+      );
       expect(mirrorText).toBe(contentV1);
 
       // 5. Real backend keyword search finds the saved diary
@@ -228,7 +251,10 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
       // Exercise the generated records contract with the live isolated backend.
       const records = await api.loadRecords();
       expect(records.types[0]?.name).toBe('随手记');
-      const guard = { connectionGen: started.connectionGen, expectedInstanceId: health.instance_id };
+      const guard = {
+        connectionGen: started.connectionGen,
+        expectedInstanceId: health.instance_id,
+      };
       const note = recordChangeSchema.parse({
         ...guard,
         id: 'record-e2e',
@@ -250,8 +276,11 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
       const savedRecord = (await api.loadRecords()).entries[0]!;
       expect(savedRecord.value_snapshot).toBe('专注');
       await api.changeRecord({
-        ...guard, id: savedRecord.id, action: 'delete',
-        collection: 'entries', syncSeq: savedRecord.sync_seq,
+        ...guard,
+        id: savedRecord.id,
+        action: 'delete',
+        collection: 'entries',
+        syncSeq: savedRecord.sync_seq,
       });
       expect((await api.loadRecords()).entries).toEqual([]);
     } finally {

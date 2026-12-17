@@ -125,6 +125,7 @@ function createMockBridge(initialEntry: DiaryEntryDto): DesktopBridgeApi {
       createFilament: vi.fn(),
       deleteFilament: vi.fn(),
     },
+    activity: vi.fn(),
     settings: vi.fn(),
     records: { load: vi.fn(), change: vi.fn() },
     commitments: {

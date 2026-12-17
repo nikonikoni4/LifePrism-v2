@@ -1,0 +1,56 @@
+@import '@fontsource/inter/300.css';
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+
+/* LifeWatch theme, scoped so switching spaces keeps the other pages' typography. */
+.activity-space {
+  --font-sans: 'Inter', sans-serif;
+  --font-mono: 'JetBrains Mono', monospace;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.25rem;
+  --shadow-inner-light: inset 0 2px 4px 0 rgb(0 0 0 / 5%);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+.activity-space .font-mono {
+  font-family: var(--font-mono);
+}
+.activity-space .activity-logo {
+  background: center / cover no-repeat url('./lifeprism.svg');
+}
+.activity-space .animate-fade-in {
+  animation: activity-fade-in 0.2s ease-out forwards;
+}
+@keyframes activity-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.activity-space * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 0, 0, 0.2) transparent;
+}
+.activity-space ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.activity-space ::-webkit-scrollbar-track {
+  background: transparent;
+  border-radius: 4px;
+}
+.activity-space ::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 4px;
+}
+.activity-space ::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.3);
+}

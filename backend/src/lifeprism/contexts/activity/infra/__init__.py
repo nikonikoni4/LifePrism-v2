@@ -41,7 +41,7 @@ def _get(conn: sqlite3.Connection, key: str) -> SyncRow | None:
     return _read(row) if row else None
 
 
-def _write(conn: sqlite3.Connection, row: SyncRow) -> None:
+def _write(conn: sqlite3.Connection, row: SyncRow, next_sync_seq: Callable[[], int]) -> None:
     conn.execute(
         """INSERT INTO window_activity
         (id,app,title,started_at,ended_at,created_at,updated_at,updated_by,deleted_at,received_from_peer,sync_seq)
@@ -66,11 +66,45 @@ def _write(conn: sqlite3.Connection, row: SyncRow) -> None:
             row.sync_seq,
         ),
     )
+    # A revised input and the removal of its old derived result must sync together.
+    previous = conn.execute(
+        """SELECT updated_at FROM activity_labels WHERE id=? AND deleted_at IS NULL
+           AND (source!='manual' OR ?)""",
+        (row.pk, row.is_deleted),
+    ).fetchone()
+    if previous:
+        stamp = hlc_next(parse_utc_us(row.updated_at), previous["updated_at"])
+        conn.execute(
+            """UPDATE activity_labels SET updated_at=?,deleted_at=?,sync_seq=? WHERE id=?""",
+            (stamp, stamp, next_sync_seq(), row.pk),
+        )
 
 
 class ActivityRepository:
     def __init__(self, db: Database):
         self._db = db
+
+    def delete(self, keys: list[str]) -> None:
+        with self._db.transaction() as conn:
+            for key in dict.fromkeys(keys):
+                row = _get(conn, key)
+                if row is None:
+                    raise ValidationError("活动记录不存在")
+                if row.is_deleted:
+                    continue
+                stamp = hlc_next(self._db.clock.now_utc(), row.updated_at)
+                _write(
+                    conn,
+                    replace(
+                        row,
+                        updated_at=stamp,
+                        deleted_at=stamp,
+                        updated_by=self._db.instance_id,
+                        received_from_peer=None,
+                        sync_seq=self._db.next_sync_seq(),
+                    ),
+                    self._db.next_sync_seq,
+                )
 
     def save(self, segment: Segment) -> None:
         with self._db.transaction() as conn:
@@ -94,6 +128,7 @@ class ActivityRepository:
                     updated_by=self._db.instance_id,
                     sync_seq=self._db.next_sync_seq(),
                 ),
+                self._db.next_sync_seq,
             )
 
 
@@ -175,7 +210,7 @@ class ActivitySyncAdapter:
         merged, changed = merge_lww_row(_get(conn, row.pk), row, peer_instance_id)
         if not changed:
             return TableApplyOutcome(0, 0)
-        _write(conn, replace(merged, sync_seq=next_sync_seq()))
+        _write(conn, replace(merged, sync_seq=next_sync_seq()), next_sync_seq)
         return TableApplyOutcome(
             1, int(merged.received_from_peer is None), {_TABLE: frozenset({row.pk})}
         )

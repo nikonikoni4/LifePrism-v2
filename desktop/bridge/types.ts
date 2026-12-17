@@ -421,6 +421,7 @@ export interface UpdateCommitmentInputDto {
 }
 
 export interface DesktopBridgeApi {
+  activity: import('./activity').ActivityRequest;
   settings: import('./settings').SettingsRequest;
   backend: {
     getStatus(): Promise<BackendStatusDto>;

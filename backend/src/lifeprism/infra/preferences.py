@@ -119,6 +119,29 @@ class ProbeResult(LocalModel):
     elapsed_ms: int
 
 
+class ClassificationSettings(LocalModel):
+    enabled: bool
+    interval_minutes: int = Field(ge=1, le=1440)
+    minimum_seconds: int = Field(ge=1, le=3600)
+    long_seconds: int = Field(ge=1, le=86400)
+    multipurpose: list[Name] = Field(max_length=128)
+
+    @model_validator(mode="after")
+    def check_thresholds(self) -> Self:
+        if self.minimum_seconds > self.long_seconds:
+            raise ValueError("长时活动阈值不能小于最短时长")
+        return self
+
+
+class ClassificationState(LocalModel):
+    config: ClassificationSettings
+    running: bool
+    pending: int
+    failed: int
+    classified: int
+    error: str | None
+
+
 class CaptureSettings(LocalModel):
     enabled: bool
     interval: int = Field(ge=1, le=10)

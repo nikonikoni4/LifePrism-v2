@@ -105,6 +105,9 @@ LOCAL_ONLY_TABLES = frozenset(
         "diary_file_mirror_state",
         "diary_mirror_outbox",
         "screen_captures",
+        "activity_mappings",
+        "activity_descriptions",
+        "activity_queue",
     }
 )
 # Mandatory sync columns for every syncable table: col_name -> (sqlite_type, must_be_not_null)

@@ -3,6 +3,7 @@ import { stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
 import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
+import { activityCommand } from '@bridge/activity';
 import { settingsCommand } from '@bridge/settings';
 import type { ShellPreferences } from './shellPreferences';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
@@ -142,6 +143,13 @@ export function registerIpcHandlers(deps: {
       ...extra,
     });
   }
+
+  ipcMain.handle(IPC_CHANNELS.ACTIVITY, (event, raw: unknown) => {
+    authorizeSender(event, ['main']);
+    const parsed = activityCommand.safeParse(raw);
+    if (!parsed.success) throw new Error('请检查活动筛选条件或分类信息');
+    return apiClient.activity(parsed.data);
+  });
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS, async (event, raw: unknown) => {
     authorizeSender(event, ['main']);

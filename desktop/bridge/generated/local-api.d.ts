@@ -4,6 +4,127 @@
  */
 
 export interface paths {
+    "/api/v1/activity/categories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Activity Categories */
+        get: operations["activity_categories_api_v1_activity_categories_get"];
+        /** Save Activity Category */
+        put: operations["save_activity_category_api_v1_activity_categories_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity/categories/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete Activity Category */
+        post: operations["delete_activity_category_api_v1_activity_categories_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete Activities */
+        post: operations["delete_activities_api_v1_activity_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Edit Activities */
+        put: operations["edit_activities_api_v1_activity_labels_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** List Activities */
+        post: operations["list_activities_api_v1_activity_logs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity/mappings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Activity Mappings */
+        put: operations["update_activity_mappings_api_v1_activity_mappings_put"];
+        /** List Activity Mappings */
+        post: operations["list_activity_mappings_api_v1_activity_mappings_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/activity/mappings/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete Activity Mappings */
+        post: operations["delete_activity_mappings_api_v1_activity_mappings_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/commitments": {
         parameters: {
             query?: never;
@@ -502,6 +623,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/classification": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Classification */
+        get: operations["classification_api_v1_settings_classification_get"];
+        /** Configure Classification */
+        put: operations["configure_classification_api_v1_settings_classification_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/classification/labels/{activity_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Correct Activity */
+        put: operations["correct_activity_api_v1_settings_classification_labels__activity_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/classification/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Classification */
+        post: operations["retry_classification_api_v1_settings_classification_retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/classification/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Run Classification */
+        post: operations["run_classification_api_v1_settings_classification_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/history": {
         parameters: {
             query?: never;
@@ -798,6 +988,85 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActivityCategory */
+        ActivityCategory: {
+            /** Color */
+            color: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Parent Id */
+            parent_id: string | null;
+        };
+        /** ActivityEntry */
+        ActivityEntry: {
+            /** App */
+            app: string;
+            /** App Description */
+            app_description: string | null;
+            /** Category Id */
+            category_id: string | null;
+            /** Ended At */
+            ended_at: string;
+            /** Id */
+            id: string;
+            /** Started At */
+            started_at: string;
+            /** Subcategory Id */
+            subcategory_id: string | null;
+            /** Title */
+            title: string;
+        };
+        /** ActivityFilter */
+        ActivityFilter: {
+            /** Category */
+            category: string | null;
+            /** End */
+            end: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /**
+             * Order
+             * @enum {string}
+             */
+            order: "oldest" | "recent" | "longest" | "shortest";
+            /** Search */
+            search: string;
+            /** Start */
+            start: number;
+            /** Sub */
+            sub: string | null;
+        };
+        /** ActivityIds */
+        ActivityIds: {
+            /** Ids */
+            ids: string[];
+        };
+        /** ActivityMapping */
+        ActivityMapping: {
+            /** App */
+            app: string;
+            /** Category Id */
+            category_id: string;
+            /** Description */
+            description: string | null;
+            /** Subcategory Id */
+            subcategory_id: string | null;
+            /** Title */
+            title: string;
+        };
+        /** ActivityPage */
+        ActivityPage: {
+            /** Items */
+            items: components["schemas"]["ActivityEntry"][];
+            /** Total */
+            total: number;
+        };
         /** CaptureSettings */
         CaptureSettings: {
             /** Enabled */
@@ -817,6 +1086,33 @@ export interface components {
              * @enum {string}
              */
             status: "starting" | "active" | "idle" | "paused" | "error";
+        };
+        /** ClassificationSettings */
+        ClassificationSettings: {
+            /** Enabled */
+            enabled: boolean;
+            /** Interval Minutes */
+            interval_minutes: number;
+            /** Long Seconds */
+            long_seconds: number;
+            /** Minimum Seconds */
+            minimum_seconds: number;
+            /** Multipurpose */
+            multipurpose: string[];
+        };
+        /** ClassificationState */
+        ClassificationState: {
+            /** Classified */
+            classified: number;
+            config: components["schemas"]["ClassificationSettings"];
+            /** Error */
+            error: string | null;
+            /** Failed */
+            failed: number;
+            /** Pending */
+            pending: number;
+            /** Running */
+            running: boolean;
         };
         /** CommitmentDTO */
         CommitmentDTO: {
@@ -1106,6 +1402,13 @@ export interface components {
             /** Expected Sync Seq */
             expected_sync_seq: number;
         };
+        /** Destination */
+        Destination: {
+            /** Category Id */
+            category_id: string;
+            /** Subcategory Id */
+            subcategory_id: string | null;
+        };
         /** DiaryConflictResponse */
         DiaryConflictResponse: {
             /** Content Hash */
@@ -1222,6 +1525,20 @@ export interface components {
             /** Word Count */
             word_count: number;
         };
+        /** EditActivities */
+        EditActivities: {
+            /** Ids */
+            ids: string[];
+            /** Remember */
+            remember: boolean;
+            target: components["schemas"]["Destination"];
+        };
+        /** EditMappings */
+        EditMappings: {
+            /** Keys */
+            keys: components["schemas"]["MappingKey"][];
+            target: components["schemas"]["Destination"];
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1253,6 +1570,46 @@ export interface components {
             registered_tables: string[];
             /** Status */
             status: string;
+        };
+        /** ManualLabel */
+        ManualLabel: {
+            /** Category Id */
+            category_id: string;
+            /** Subcategory Id */
+            subcategory_id: string | null;
+        };
+        /** MappingFilter */
+        MappingFilter: {
+            /** Limit */
+            limit: number;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "all" | "single" | "multi";
+            /** Offset */
+            offset: number;
+            /** Search */
+            search: string;
+        };
+        /** MappingKey */
+        MappingKey: {
+            /** App */
+            app: string;
+            /** Title */
+            title: string;
+        };
+        /** MappingKeys */
+        MappingKeys: {
+            /** Keys */
+            keys: components["schemas"]["MappingKey"][];
+        };
+        /** MappingPage */
+        MappingPage: {
+            /** Items */
+            items: components["schemas"]["ActivityMapping"][];
+            /** Total */
+            total: number;
         };
         /** MediaAttachmentResponse */
         MediaAttachmentResponse: {
@@ -1611,6 +1968,25 @@ export interface components {
             /** Timeout */
             timeout: number;
         };
+        /** RemoveCategory */
+        RemoveCategory: {
+            /** Id */
+            id: string;
+            target: components["schemas"]["Destination"] | null;
+        };
+        /** SaveCategory */
+        SaveCategory: {
+            /** Color */
+            color: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Id */
+            id: string | null;
+            /** Name */
+            name: string;
+            /** Parent Id */
+            parent_id: string | null;
+        };
         /** @enum {string} */
         Source: "manual" | "external";
         /** StorageUsage */
@@ -1793,6 +2169,290 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    activity_categories_api_v1_activity_categories_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityCategory"][];
+                };
+            };
+        };
+    };
+    save_activity_category_api_v1_activity_categories_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SaveCategory"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_activity_category_api_v1_activity_categories_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemoveCategory"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_activities_api_v1_activity_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityIds"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    edit_activities_api_v1_activity_labels_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditActivities"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_activities_api_v1_activity_logs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActivityFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_activity_mappings_api_v1_activity_mappings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditMappings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_activity_mappings_api_v1_activity_mappings_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MappingFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MappingPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_activity_mappings_api_v1_activity_mappings_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MappingKeys"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_commitments_api_v1_commitments_get: {
         parameters: {
             query?: {
@@ -3187,6 +3847,134 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    classification_api_v1_settings_classification_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationState"];
+                };
+            };
+        };
+    };
+    configure_classification_api_v1_settings_classification_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClassificationSettings"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    correct_activity_api_v1_settings_classification_labels__activity_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                activity_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManualLabel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManualLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_classification_api_v1_settings_classification_retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationState"];
+                };
+            };
+        };
+    };
+    run_classification_api_v1_settings_classification_run_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationState"];
                 };
             };
         };

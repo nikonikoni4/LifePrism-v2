@@ -8,6 +8,8 @@ from types import TracebackType
 from typing import Self
 
 from lifeprism.contexts.activity.infra import ActivityRepository, ActivitySyncAdapter
+from lifeprism.contexts.activity.infra.classification import ClassificationSyncAdapter
+from lifeprism.contexts.activity.infra.worker import ClassificationWorker
 from lifeprism.contexts.commitments.application import CommitmentService
 from lifeprism.contexts.commitments.infra import (
     CommitmentSyncAdapter,
@@ -83,6 +85,7 @@ class AppContainer:
     commitment_service: CommitmentService
     records_service: RecordsService
     activity_repository: ActivityRepository
+    classification: ClassificationWorker
     preferences: Preferences
     models: ModelService
     blob_store: LocalBlobStore
@@ -143,6 +146,7 @@ class AppContainer:
             )
             diary_repo = SqliteDiaryRepository(db)
             preferences = Preferences(db)
+            models = ModelService(preferences, WindowsVault(), Gateway())
             conflict_repo = SqliteDiaryConflictRepository(db)
 
             diary_files: LocalDiaryFileStore | None = None
@@ -235,6 +239,8 @@ class AppContainer:
                     RecordsSyncAdapter("custom_record_types"),
                     RecordsSyncAdapter("custom_records"),
                     ActivitySyncAdapter(),
+                    ClassificationSyncAdapter("activity_categories"),
+                    ClassificationSyncAdapter("activity_labels"),
                     media_sync_adapter,
                 ),
                 blob_providers=(media_sync_adapter,),
@@ -278,7 +284,13 @@ class AppContainer:
                 commitment_service=commitment_service,
                 activity_repository=ActivityRepository(db),
                 preferences=preferences,
-                models=ModelService(preferences, WindowsVault(), Gateway()),
+                models=models,
+                classification=ClassificationWorker(
+                    preferences,
+                    lambda prompt, permitted: models.complete(
+                        prompt, classification=True, permitted=permitted
+                    ),
+                ),
                 records_service=RecordsService(
                     RecordsRepository(db), db, db.clock, db.instance_id, media_service
                 ),
@@ -299,6 +311,7 @@ class AppContainer:
         with self._close_lock:
             if not self._closed:
                 # Only mark closed and release dir lock AFTER db.close() succeeds.
+                self.classification.stop()
                 self.db.close()
                 self._data_dir_lock.release()
                 self._closed = True

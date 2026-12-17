@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from lifeprism.adapters.http.errors import register_domain_error_handlers
+from lifeprism.adapters.http.routes_activity import router as activity_router
 from lifeprism.adapters.http.routes_commitments import router as commitments_router
 from lifeprism.adapters.http.routes_diary import router as diary_router
 from lifeprism.adapters.http.routes_media import router as media_router
@@ -214,5 +215,6 @@ def create_http_app(
     app.include_router(commitments_router)
     app.include_router(records_router)
     app.include_router(sync_admin_router)
+    app.include_router(activity_router)
     app.include_router(settings_router)
     return app

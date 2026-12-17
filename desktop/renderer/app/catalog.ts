@@ -6,7 +6,7 @@ import { recordsModule } from '@renderer/features/records/module';
 import { valuesModule } from '@renderer/features/values/module';
 import { homeSpace } from '@renderer/spaces/home/module';
 import { mindspaceSpace } from '@renderer/spaces/mindspace/module';
-import { placeholderSpaces } from '@renderer/spaces/placeholders/module';
+import { activityModule } from '@renderer/features/activity/module';
 import { reportSpace } from '@renderer/spaces/report/module';
 import { settingsSpace } from '@renderer/spaces/settings/module';
 import type {
@@ -56,7 +56,7 @@ export const DEFAULT_DOCK_ENTRIES: readonly DockEntryDeclaration[] = [
   {
     spaceId: 'activity',
     label: '电脑活动',
-    shortDescription: '窗口时间线、统计与本地截图',
+    shortDescription: '窗口时间线与分类管理',
     defaultTarget: { targetId: 'activity.home', params: {} },
     accentColor: '#4F46E5',
   },
@@ -79,7 +79,7 @@ export const REGISTERED_MODULES: readonly ModuleDeclaration[] = [
   commitmentsModule,
   mediaModule,
   recordsModule,
-  placeholderSpaces,
+  activityModule,
   settingsSpace,
 ];
 

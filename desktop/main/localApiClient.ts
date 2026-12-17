@@ -204,6 +204,31 @@ export class LocalApiClient {
     return { status: resp.status, data: parsed as T };
   }
 
+  async activity(cmd: import('@bridge/activity').ActivityCommand): Promise<unknown> {
+    const conn = this.requireConnection();
+    const routes = {
+      categories: ['GET', 'categories'],
+      saveCategory: ['PUT', 'categories'],
+      removeCategory: ['POST', 'categories/delete'],
+      logs: ['POST', 'logs'],
+      labels: ['PUT', 'labels'],
+      remove: ['POST', 'delete'],
+      mappings: ['POST', 'mappings'],
+      editMappings: ['PUT', 'mappings'],
+      removeMappings: ['POST', 'mappings/delete'],
+    } as const;
+    const [method, path] = routes[cmd.kind];
+    const result = await this.requestJson<unknown>(
+      conn, method, '/api/v1/activity/' + path, 'data' in cmd ? cmd.data : undefined, 30000,
+    );
+    this.verifyStillSameConnection(conn);
+    if (result.status < 200 || result.status >= 300) {
+      const parsed = z.object({ detail: z.string() }).safeParse(result.data);
+      throw new LocalApiError('ACTIVITY_ERROR', parsed.success ? parsed.data.detail : '活动请求失败', result.status);
+    }
+    return result.data;
+  }
+
   async settings(
     cmd: Exclude<import('@bridge/settings').SettingsCommand, { kind: 'shell' | 'setShell' }>,
   ): Promise<unknown> {
@@ -214,6 +239,10 @@ export class LocalApiClient {
       probe: ['POST', 'settings/models/probe'],
       capture: ['GET', 'settings/capture'],
       setCapture: ['PUT', 'settings/capture'],
+      classification: ['GET', 'settings/classification'],
+      setClassification: ['PUT', 'settings/classification'],
+      runClassification: ['POST', 'settings/classification/run'],
+      retryClassification: ['POST', 'settings/classification/retry'],
       storage: ['GET', 'settings/storage'],
       host: ['GET', 'sync/host-info'],
       network: ['POST', 'sync/refresh-network'],
