@@ -38,11 +38,12 @@ export function ChatAvatar({ size }: { size: number }) {
 
 interface LauncherProps {
   hidden: boolean;
+  botName?: string;
   onOpen: () => void;
   ref: Ref<HTMLButtonElement>;
 }
 
-export function ChatLauncher({ hidden, onOpen, ref }: LauncherProps) {
+export function ChatLauncher({ hidden, botName = '小屿', onOpen, ref }: LauncherProps) {
   const phase = useDayPhase();
   const [top, setTop] = useState(61);
   const drag = useRef<{ start: number; id: number; moved: boolean } | null>(null);
@@ -55,7 +56,7 @@ export function ChatLauncher({ hidden, onOpen, ref }: LauncherProps) {
       data-phase={phase}
       aria-label="打开聊天侧栏"
       aria-keyshortcuts="Control+J"
-      title="和小屿聊聊（Ctrl + J）· 可上下拖动"
+      title={`和${botName}聊聊（Ctrl + J）· 可上下拖动`}
       style={{ top: 'clamp(72px, ' + top + '%, 100% - 36px)' }}
       onPointerDown={(e) => {
         if (!e.isPrimary || e.button !== 0) return;

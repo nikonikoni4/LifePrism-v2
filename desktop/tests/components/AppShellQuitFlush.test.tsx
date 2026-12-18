@@ -61,7 +61,14 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
         cmd.kind === 'categories' ? [] : { items: [], total: 0 },
       ),
       settings: vi.fn(),
-      chat: { history: vi.fn(), send: vi.fn(), stop: vi.fn() },
+      chat: {
+        history: vi.fn(),
+        send: vi.fn(),
+        stop: vi.fn(),
+        settings: vi.fn(),
+        saveSettings: vi.fn(),
+        openAgentDir: vi.fn(),
+      },
       backend: {
         getStatus: vi.fn(async () => ({
           state: 'ready' as const,

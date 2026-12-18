@@ -3,8 +3,11 @@ from __future__ import annotations
 import sqlite3
 
 from lifeprism.contexts.chat.application import DEFAULT_SESSION, State, Turn
+from lifeprism.contexts.chat.infra.settings import LocalChatSettingsStore
 from lifeprism.infra.db import Database
 from lifeprism.shared import ConflictError, ValidationError, format_utc_us, new_uuid7
+
+__all__ = ["LocalChatSettingsStore", "SqliteChatHistory"]
 
 _SELECT = """SELECT t.seq, r.id, t.created_at, t.question, t.reference, r.state, r.answer, r.error
              FROM chat_turns t JOIN chat_runs r ON r.turn_seq=t.seq WHERE t.session_id=?"""

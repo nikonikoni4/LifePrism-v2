@@ -22,6 +22,9 @@ const api: DesktopBridgeApi = {
   chat: {
     history: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
     stop: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
+    settings: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
+    saveSettings: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
+    openAgentDir: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
     async send(cmd, onProgress) {
       const unsubscribe = subscribe<ChatEvent>(IPC_EVENTS.CHAT_PROGRESS, (event) => {
         if (event.runId === cmd.run_id) onProgress(event.progress);

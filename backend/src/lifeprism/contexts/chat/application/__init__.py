@@ -2,7 +2,24 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 DEFAULT_SESSION = "default"
+DEFAULT_BOT_NAME = "小屿"
+MAX_BOT_NAME_CHARS = 24
+MAX_AGENTS_MD_CHARS = 32768
 State = Literal["running", "completed", "failed", "cancelled", "interrupted"]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSettings:
+    bot_name: str
+    agents_md: str
+    agent_dir: str
+
+
+class ChatSettingsPort(Protocol):
+    def get(self) -> ChatSettings: ...
+    def save(self, *, bot_name: str, agents_md: str) -> ChatSettings: ...
+    def bot_name(self) -> str: ...
+    def read_agents_md(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)

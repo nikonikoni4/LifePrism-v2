@@ -17,16 +17,40 @@ const moods = vi.fn();
 const day = vi.fn();
 
 vi.mock('@renderer/platform/chatAdapter', () => ({
-  chatAdapter: { history: vi.fn(), send: vi.fn(), stop: vi.fn() },
+  chatAdapter: {
+    history: vi.fn(),
+    send: vi.fn(),
+    stop: vi.fn(),
+    settings: vi.fn(),
+    saveSettings: vi.fn(),
+    openAgentDir: vi.fn(),
+  },
 }));
 
 beforeEach(() => {
   useBackendStatusStore.getState().setStatus({ ...originalStatus, state: 'ready', instanceId: 'test' });
   const turns: Turn[] = [];
+  let savedSettings = {
+    instance_id: 'test',
+    bot_name: '小屿',
+    agents_md: '# 初始偏好\n回复精炼',
+    agent_dir: 'D:/mock/agent',
+  };
   vi.mocked(chatAdapter.history).mockImplementation(async () => ({
     turns: [...turns], has_more: false, instance_id: 'test', revision: 1,
+    bot_name: savedSettings.bot_name,
     target: { address: 'https://demo.invalid/v1', model: 'demo', name: '服务商' },
   }));
+  vi.mocked(chatAdapter.settings).mockImplementation(async () => ({ ...savedSettings }));
+  vi.mocked(chatAdapter.saveSettings).mockImplementation(async (cmd) => {
+    savedSettings = {
+      ...savedSettings,
+      bot_name: cmd.bot_name,
+      agents_md: cmd.agents_md,
+    };
+    return { ...savedSettings };
+  });
+  vi.mocked(chatAdapter.openAgentDir).mockResolvedValue({ opened: true });
   const send: ChatBridge['send'] = async (cmd, notify) => {
     const turn: Turn = {
       run_id: cmd.run_id, seq: 1, created_at: new Date().toISOString(), question: cmd.question,
@@ -151,9 +175,7 @@ describe('Window-wide chat', () => {
     expect(input()).toHaveValue('**草稿**');
     await screen.findByText('服务商 · demo');
     fireEvent.keyDown(input(), { key: 'Enter' });
-    expect(chatAdapter.send).not.toHaveBeenCalled();
-    expect(screen.getByText('https://demo.invalid/v1')).toBeVisible();
-    click('确认发送');
+    expect(screen.queryByRole('group', { name: '确认发送范围' })).toBeNull();
     const log = screen.getByRole('log');
     expect((await within(log).findByText('草稿', {}, { timeout: 4000 })).tagName).toBe('STRONG');
     click('查看示例对话');
@@ -195,7 +217,6 @@ describe('Window-wide chat', () => {
     type('回顾');
     await screen.findByText('服务商 · demo');
     click('发送消息');
-    click('确认发送');
     await screen.findByText('回复');
     expect(vi.mocked(chatAdapter.send).mock.calls[0]![0].reference).not.toContain('私人正文');
     expect(screen.getByRole('log')).toHaveTextContent('日期标题');
@@ -211,5 +232,65 @@ describe('Window-wide chat', () => {
     expect(input()).toHaveValue('未发送');
     expect(screen.getByRole('button', { name: '发送消息' })).toBeDisabled();
     expect(chatAdapter.send).not.toHaveBeenCalled();
+  });
+
+  it('supports left-sidebar chat settings, shared ExpandableText editing, bot name sync, and Escape return', async () => {
+    mount();
+    click('打开全屏聊天');
+    await screen.findByText('服务商 · demo', { selector: '#chat-hint' });
+    type('保留的草稿');
+
+    const sidebar = screen.getByLabelText('聊天左侧导航');
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+    click('折叠左侧栏');
+    expect(sidebar).toHaveAttribute('data-collapsed', 'true');
+    click('展开左侧栏');
+    expect(sidebar).toHaveAttribute('data-collapsed', 'false');
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: '聊天设置' }));
+    const nameInput = await screen.findByLabelText('名称');
+    const agentsInput = screen.getByLabelText('AGENTS.md');
+    expect(nameInput).toHaveValue('小屿');
+    expect(agentsInput).toHaveValue('# 初始偏好\n回复精炼');
+    expect(screen.queryByText(/System Prompt/i)).toBeNull();
+
+    // Open shared ExpandableText modal to edit AGENTS.md
+    fireEvent.click(screen.getByRole('button', { name: '展开编辑AGENTS.md' }));
+    const expandedEditor = screen.getByLabelText('编辑AGENTS.md');
+    expect(expandedEditor).toHaveValue('# 初始偏好\n回复精炼');
+    fireEvent.change(expandedEditor, { target: { value: '# 新偏好\n先给结论' } });
+    fireEvent.click(screen.getByRole('button', { name: '完成编辑' }));
+    expect(agentsInput).toHaveValue('# 新偏好\n先给结论');
+
+    fireEvent.change(nameInput, { target: { value: '阿默' } });
+    expect(within(sidebar).getByLabelText('有未保存更改')).toBeVisible();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存设置' }));
+    await screen.findByText('已保存，将在下一条消息生效');
+    expect(chatAdapter.saveSettings).toHaveBeenCalledWith({
+      kind: 'saveSettings',
+      generation: 0,
+      instance_id: 'test',
+      bot_name: '阿默',
+      agents_md: '# 新偏好\n先给结论',
+    });
+
+    // Open agent directory button
+    fireEvent.click(screen.getByRole('button', { name: '打开目录' }));
+    expect(chatAdapter.openAgentDir).toHaveBeenCalledTimes(1);
+
+    // Escape from settings returns to chat without losing draft and reflects new bot name
+    fireEvent.keyDown(nameInput, { key: 'Escape' });
+    expect(input()).toHaveValue('保留的草稿');
+    expect(input()).toHaveAttribute('placeholder', '和阿默聊聊…');
+    expect(screen.getByRole('dialog', { name: '与阿默聊天' })).toBeVisible();
+
+    // Side view also exposes settings toggle on the left of chat header
+    click('切换到聊天侧栏');
+    expect(screen.queryByLabelText('聊天左侧导航')).toBeNull();
+    click('聊天设置');
+    await screen.findByDisplayValue('阿默');
+    click('返回对话');
+    expect(input()).toHaveValue('保留的草稿');
   });
 });

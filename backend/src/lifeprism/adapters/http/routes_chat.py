@@ -13,7 +13,12 @@ from pydantic import Field, StringConstraints
 
 from lifeprism.adapters.agent import AgentRuntime
 from lifeprism.adapters.http.routes_sync_admin import ContainerDep
-from lifeprism.contexts.chat.application import DEFAULT_SESSION, Turn
+from lifeprism.contexts.chat.application import (
+    DEFAULT_SESSION,
+    MAX_AGENTS_MD_CHARS,
+    MAX_BOT_NAME_CHARS,
+    Turn,
+)
 from lifeprism.infra.preferences import LocalModel
 from lifeprism.shared import ConflictError
 
@@ -38,9 +43,31 @@ class ChatTarget(LocalModel):
 class ChatPage(LocalModel):
     instance_id: str
     revision: int
+    bot_name: str
     target: ChatTarget | None
     turns: list[Turn]
     has_more: bool
+
+
+class ChatSettingsResponse(LocalModel):
+    instance_id: str
+    bot_name: str
+    agents_md: str
+    agent_dir: str
+
+
+class ChatSettingsUpdateRequest(LocalModel):
+    instance_id: str
+    bot_name: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=MAX_BOT_NAME_CHARS,
+            pattern=r"^[^\x00-\x1f\x7f]+$",
+        ),
+    ]
+    agents_md: str = Field(max_length=MAX_AGENTS_MD_CHARS)
 
 
 class StopRequest(LocalModel):
@@ -71,9 +98,37 @@ def history(
     return ChatPage(
         instance_id=container.instance_id,
         revision=snapshot.revision,
+        bot_name=container.chat_settings.bot_name(),
         target=target,
         turns=turns[-30:],
         has_more=len(turns) > 30,
+    )
+
+
+@router.get("/settings")
+def get_chat_settings(container: ContainerDep) -> ChatSettingsResponse:
+    current = container.chat_settings.get()
+    return ChatSettingsResponse(
+        instance_id=container.instance_id,
+        bot_name=current.bot_name,
+        agents_md=current.agents_md,
+        agent_dir=current.agent_dir,
+    )
+
+
+@router.put("/settings")
+def update_chat_settings(
+    body: ChatSettingsUpdateRequest,
+    container: ContainerDep,
+) -> ChatSettingsResponse:
+    if body.instance_id != container.instance_id:
+        raise ConflictError("数据实例已切换")
+    updated = container.chat_settings.save(bot_name=body.bot_name, agents_md=body.agents_md)
+    return ChatSettingsResponse(
+        instance_id=container.instance_id,
+        bot_name=updated.bot_name,
+        agents_md=updated.agents_md,
+        agent_dir=updated.agent_dir,
     )
 
 

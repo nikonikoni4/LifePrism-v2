@@ -74,7 +74,36 @@ it('keeps private sessions out of IPC and resumes the same streamed chat after a
     expect(requests[2]).toBe(requests[1]);
     expect(JSON.parse(requests[2]!).messages[1].content).toContain('摘要');
     expect(await api.chat({ ...context, generation, kind: 'history' }, ignore)).toMatchObject({
+      bot_name: '小屿',
       turns: [{ run_id: 'first', state: 'completed' }, { run_id: 'third', state: 'completed' }],
+    });
+    expect(await api.chat({ ...context, generation, kind: 'settings' }, ignore)).toMatchObject({
+      instance_id: instanceId,
+      bot_name: '小屿',
+      agents_md: '',
+    });
+    expect(
+      await api.chat(
+        {
+          ...context,
+          generation,
+          kind: 'saveSettings',
+          bot_name: '阿默',
+          agents_md: '# 习惯\n简洁回复',
+        },
+        ignore,
+      ),
+    ).toMatchObject({
+      instance_id: instanceId,
+      bot_name: '阿默',
+      agents_md: '# 习惯\n简洁回复',
+    });
+    await api.chat({ ...next, generation, run_id: 'fourth', retry_of: null, question: '测试提醒' }, ignore);
+    const fourthMessages = JSON.parse(requests[3]!).messages;
+    expect(fourthMessages[0].content).toContain('阿默');
+    expect(fourthMessages[1]).toEqual({
+      role: 'user',
+      content: '<system-reminder># 习惯\n简洁回复</system-reminder>',
     });
   } finally {
     model.closeAllConnections();

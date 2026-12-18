@@ -159,6 +159,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chat/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Chat Settings */
+        get: operations["get_chat_settings_api_v1_chat_settings_get"];
+        /** Update Chat Settings */
+        put: operations["update_chat_settings_api_v1_chat_settings_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chat/stop": {
         parameters: {
             query?: never;
@@ -1154,6 +1172,8 @@ export interface components {
         };
         /** ChatPage */
         ChatPage: {
+            /** Bot Name */
+            bot_name: string;
             /** Has More */
             has_more: boolean;
             /** Instance Id */
@@ -1163,6 +1183,26 @@ export interface components {
             target: components["schemas"]["ChatTarget"] | null;
             /** Turns */
             turns: components["schemas"]["Turn"][];
+        };
+        /** ChatSettingsResponse */
+        ChatSettingsResponse: {
+            /** Agent Dir */
+            agent_dir: string;
+            /** Agents Md */
+            agents_md: string;
+            /** Bot Name */
+            bot_name: string;
+            /** Instance Id */
+            instance_id: string;
+        };
+        /** ChatSettingsUpdateRequest */
+        ChatSettingsUpdateRequest: {
+            /** Agents Md */
+            agents_md: string;
+            /** Bot Name */
+            bot_name: string;
+            /** Instance Id */
+            instance_id: string;
         };
         /** ChatTarget */
         ChatTarget: {
@@ -2766,6 +2806,59 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_chat_settings_api_v1_chat_settings_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSettingsResponse"];
+                };
+            };
+        };
+    };
+    update_chat_settings_api_v1_chat_settings_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatSettingsResponse"];
                 };
             };
             /** @description Validation Error */

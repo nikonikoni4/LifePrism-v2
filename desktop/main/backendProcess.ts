@@ -114,6 +114,10 @@ export class BackendProcessManager {
     return { ...this.status };
   }
 
+  getDataDir(): string {
+    return this.dataDir;
+  }
+
   getActiveConnection(): ActiveBackendConnection | null {
     return this.active ? { ...this.active } : null;
   }

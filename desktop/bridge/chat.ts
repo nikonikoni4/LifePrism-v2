@@ -4,10 +4,25 @@ import { canonicalUtcSchema } from './schemas';
 
 type Api = components['schemas'];
 export type ChatPage = Api['ChatPage'];
+export type ChatSettings = Api['ChatSettingsResponse'];
 export type Turn = Api['Turn'];
 
 const context = { generation: z.int().nonnegative(), instance_id: z.string().min(1).max(160) };
 const run = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+const botNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(24)
+  .refine(
+    (value) => ![...value].some((ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127),
+    '机器人名称不能包含控制字符',
+  );
+const agentsMdSchema = z
+  .string()
+  .max(32768)
+  .refine((value) => !value.includes('\0'), '自定义提示词不能包含空字节');
+
 export const chatCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('history'), ...context, before: z.int().positive().optional() }),
   z.strictObject({ kind: z.literal('stop'), ...context, run_id: run }),
@@ -16,6 +31,13 @@ export const chatCommand = z.discriminatedUnion('kind', [
     question: z.string().trim().min(1).max(49152), reference: z.string().max(2048).nullable(),
     retry_of: run.nullable(),
   }),
+  z.strictObject({ kind: z.literal('settings'), ...context }),
+  z.strictObject({
+    kind: z.literal('saveSettings'), ...context,
+    bot_name: botNameSchema,
+    agents_md: agentsMdSchema,
+  }),
+  z.strictObject({ kind: z.literal('openAgentDir'), ...context }),
 ]);
 export type ChatCommand = z.infer<typeof chatCommand>;
 export type Send = Extract<ChatCommand, { kind: 'send' }>;
@@ -25,20 +47,31 @@ export const chatTurn = z.strictObject({
   state: z.enum(['running', 'completed', 'failed', 'interrupted', 'cancelled']),
 }) satisfies z.ZodType<Turn>;
 export const chatPage = z.strictObject({
-  instance_id: context.instance_id, revision: z.int().nonnegative(), turns: z.array(chatTurn),
-  has_more: z.boolean(), target: z.strictObject({
+  instance_id: context.instance_id, revision: z.int().nonnegative(), bot_name: botNameSchema,
+  turns: z.array(chatTurn), has_more: z.boolean(),
+  target: z.strictObject({
     name: z.string(), model: z.string(), address: z.string(),
   }).nullable(),
 }) satisfies z.ZodType<ChatPage>;
+export const chatSettings = z.strictObject({
+  instance_id: context.instance_id,
+  bot_name: botNameSchema,
+  agents_md: z.string(),
+  agent_dir: z.string().min(1),
+}) satisfies z.ZodType<ChatSettings>;
 export const streamEvent = z.union([
   z.strictObject({ started: chatTurn }), z.strictObject({ delta: z.string() }),
   z.strictObject({ result: chatTurn }),
 ]);
 export type ChatProgress = { started: Turn } | { delta: string };
 export type ChatEvent = { runId: string; progress: ChatProgress };
+export type OpenAgentDirResult = { opened: boolean; reason?: string };
 
 export interface ChatBridge {
   history(cmd: Extract<ChatCommand, { kind: 'history' }>): Promise<ChatPage>;
   stop(cmd: Extract<ChatCommand, { kind: 'stop' }>): Promise<Turn>;
   send(cmd: Send, onProgress: (event: ChatProgress) => void): Promise<Turn>;
+  settings(cmd: Extract<ChatCommand, { kind: 'settings' }>): Promise<ChatSettings>;
+  saveSettings(cmd: Extract<ChatCommand, { kind: 'saveSettings' }>): Promise<ChatSettings>;
+  openAgentDir(cmd: Extract<ChatCommand, { kind: 'openAgentDir' }>): Promise<OpenAgentDirResult>;
 }

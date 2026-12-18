@@ -1,7 +1,7 @@
 import { handleHomeLayout } from './homeLayout';
 import { randomUUID } from 'node:crypto';
-import { stat } from 'node:fs/promises';
-import { basename, extname } from 'node:path';
+import { lstat, mkdir, stat } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
 import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { activityCommand } from '@bridge/activity';
@@ -162,8 +162,26 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.CHAT, async (event, raw: unknown) => {
     authorizeSender(event, ['main']);
     const parsed = chatCommand.safeParse(raw);
-    if (!parsed.success) throw new Error('请检查消息和引用长度');
+    if (!parsed.success) throw new Error('请检查输入内容与长度限制');
     const cmd = parsed.data;
+    if (cmd.kind === 'openAgentDir') {
+      const conn = backend.getActiveConnection();
+      if (!conn || conn.connectionGen !== cmd.generation || conn.instanceId !== cmd.instance_id) {
+        return { opened: false, reason: '本地服务连接已变化，请稍后重试' };
+      }
+      const agentDir = join(backend.getDataDir(), 'agent');
+      try {
+        await mkdir(agentDir, { recursive: true });
+        const info = await lstat(agentDir);
+        if (info.isSymbolicLink() || !info.isDirectory()) {
+          return { opened: false, reason: 'agent 目录状态异常，已拒绝打开' };
+        }
+        const err = await shell.openPath(agentDir);
+        return err ? { opened: false, reason: err } : { opened: true };
+      } catch {
+        return { opened: false, reason: '无法打开 agent 目录' };
+      }
+    }
     return apiClient.chat(cmd, (progress) => {
       if (cmd.kind !== 'send' || event.sender.isDestroyed()) return;
       authorizeSender(event, ['main']);

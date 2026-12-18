@@ -174,7 +174,12 @@ def create_http_app(
     if not normalized_hosts:
         raise ValueError("allowed_hosts must contain at least one host")
 
-    agent = AgentRuntime(container.chat, container.models)
+    agent = AgentRuntime(
+        container.chat,
+        container.models,
+        container.chat_settings,
+        container.settings.paths.agent_dir,
+    )
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:

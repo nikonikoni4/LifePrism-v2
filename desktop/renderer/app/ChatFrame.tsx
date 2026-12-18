@@ -11,6 +11,7 @@ type Props = Omit<ModuleDockProps, 'onOpenChat'> & {
 export function ChatFrame({ children, chatInstance, ...dock }: Props) {
   const [view, setView] = useState<ChatView>('closed');
   const [width, setWidth] = useState(390);
+  const [botName, setBotName] = useState('小屿');
   const [viewport, setViewport] = useState(window.innerWidth);
   const previousFocus = useRef<HTMLElement | null>(null);
   const page = useRef<HTMLDivElement>(null);
@@ -69,7 +70,7 @@ export function ChatFrame({ children, chatInstance, ...dock }: Props) {
         <div ref={page} className="flex min-h-0 flex-1 flex-col">
           {children}
         </div>
-        <ChatLauncher ref={launcher} hidden={view !== 'closed'} onOpen={() => changeView('side')} />
+        <ChatLauncher ref={launcher} hidden={view !== 'closed'} botName={botName} onOpen={() => changeView('side')} />
       </div>
       {overlay && (
         <div className="fixed inset-0 z-[60] bg-slate-950/20" onClick={() => changeView('closed')} />
@@ -82,6 +83,7 @@ export function ChatFrame({ children, chatInstance, ...dock }: Props) {
         onResize={(w) => setWidth(Math.max(340, Math.min(w, maxWidth)))}
         onChange={changeView}
         onEscape={() => changeView(view === 'full' && fromSide.current ? 'side' : 'closed')}
+        onBotNameChange={setBotName}
       />
     </div>
   );

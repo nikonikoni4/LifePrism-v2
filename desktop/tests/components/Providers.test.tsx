@@ -71,13 +71,20 @@ it('probes only on demand and saves independent assignments without reading back
   expect(screen.getByText(/请先解除/)).toBeTruthy();
 });
 
-it('makes the first saved preset available to an open chat without losing the draft or bypassing consent', async () => {
+it('makes the first saved preset available to an open chat without losing the draft', async () => {
   const history = vi.spyOn(chatAdapter, 'history');
   const send = vi.spyOn(chatAdapter, 'send').mockImplementation(async (cmd) => ({
     run_id: cmd.run_id, seq: 1, created_at: new Date().toISOString(), question: cmd.question,
     reference: null, state: 'completed', answer: '收到', error: '',
   }));
-  history.mockResolvedValueOnce({ instance_id: 'test', revision: 0, turns: [], has_more: false, target: null });
+  history.mockResolvedValueOnce({
+    instance_id: 'test',
+    revision: 0,
+    bot_name: '小屿',
+    turns: [],
+    has_more: false,
+    target: null,
+  });
   const snapshot = mount(true);
   const input = screen.getByLabelText('聊天内容');
   const button = screen.getByRole('button', { name: '发送消息' });
@@ -88,7 +95,11 @@ it('makes the first saved preset available to an open chat without losing the dr
   history.mockImplementation(async () => {
     const ref = snapshot.config.default_model;
     return {
-      instance_id: 'test', revision: snapshot.revision, turns: [], has_more: false,
+      instance_id: 'test',
+      revision: snapshot.revision,
+      bot_name: '小屿',
+      turns: [],
+      has_more: false,
       target: ref && { name: 'DeepSeek', model: ref.model, address: 'https://api.deepseek.com' },
     };
   });
@@ -100,8 +111,6 @@ it('makes the first saved preset available to an open chat without losing the dr
   expect(input).toHaveValue('继续聊天');
   expect(button).toBeEnabled();
   fireEvent.click(button);
-  expect(send).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('确认发送'));
   expect(send).toHaveBeenCalledWith(expect.objectContaining({ question: '继续聊天', revision: 1 }), expect.anything());
   await screen.findByRole('log');
 });

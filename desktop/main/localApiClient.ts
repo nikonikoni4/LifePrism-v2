@@ -1,7 +1,17 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
-import { chatPage, chatTurn, streamEvent, type ChatCommand, type ChatPage, type ChatProgress, type Turn } from '@bridge/chat';
+import {
+  chatPage,
+  chatSettings,
+  chatTurn,
+  streamEvent,
+  type ChatCommand,
+  type ChatPage,
+  type ChatProgress,
+  type ChatSettings,
+  type Turn,
+} from '@bridge/chat';
 import {
   backendHealthResponseSchema,
   diaryConflictCopyResponseSchema,
@@ -205,7 +215,10 @@ export class LocalApiClient {
     return { status: resp.status, data: parsed as T };
   }
 
-  async chat(cmd: ChatCommand, emit: (event: ChatProgress) => void): Promise<ChatPage | Turn> {
+  async chat(
+    cmd: Exclude<ChatCommand, { kind: 'openAgentDir' }>,
+    emit: (event: ChatProgress) => void,
+  ): Promise<ChatPage | ChatSettings | Turn> {
     const conn = this.requireConnection(cmd.generation, cmd.instance_id);
     const path = '/api/v1/chat/';
     const failure = (data: unknown) => {
@@ -215,10 +228,23 @@ export class LocalApiClient {
     if (cmd.kind !== 'send') {
       const res = cmd.kind === 'history'
         ? await this.requestJson(conn, 'GET', path + 'history' + (cmd.before ? '?before=' + cmd.before : ''))
-        : await this.requestJson(conn, 'POST', path + 'stop', { instance_id: cmd.instance_id, run_id: cmd.run_id });
+        : cmd.kind === 'settings'
+          ? await this.requestJson(conn, 'GET', path + 'settings')
+          : cmd.kind === 'saveSettings'
+            ? await this.requestJson(conn, 'PUT', path + 'settings', {
+                instance_id: cmd.instance_id,
+                bot_name: cmd.bot_name,
+                agents_md: cmd.agents_md,
+              })
+            : await this.requestJson(conn, 'POST', path + 'stop', { instance_id: cmd.instance_id, run_id: cmd.run_id });
       this.verifyStillSameConnection(conn);
       if (res.status !== 200) throw failure(res.data);
       if (cmd.kind === 'stop') return chatTurn.parse(res.data);
+      if (cmd.kind === 'settings' || cmd.kind === 'saveSettings') {
+        const parsed = chatSettings.parse(res.data);
+        if (parsed.instance_id !== conn.instanceId) throw failure(null);
+        return parsed;
+      }
       const page = chatPage.parse(res.data);
       if (page.instance_id !== conn.instanceId) throw failure(null);
       return page;

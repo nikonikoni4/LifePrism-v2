@@ -362,6 +362,10 @@
       "ChatPage": {
         "additionalProperties": false,
         "properties": {
+          "bot_name": {
+            "title": "Bot Name",
+            "type": "string"
+          },
           "has_more": {
             "title": "Has More",
             "type": "boolean"
@@ -395,11 +399,69 @@
         "required": [
           "instance_id",
           "revision",
+          "bot_name",
           "target",
           "turns",
           "has_more"
         ],
         "title": "ChatPage",
+        "type": "object"
+      },
+      "ChatSettingsResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_dir": {
+            "title": "Agent Dir",
+            "type": "string"
+          },
+          "agents_md": {
+            "title": "Agents Md",
+            "type": "string"
+          },
+          "bot_name": {
+            "title": "Bot Name",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "bot_name",
+          "agents_md",
+          "agent_dir"
+        ],
+        "title": "ChatSettingsResponse",
+        "type": "object"
+      },
+      "ChatSettingsUpdateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agents_md": {
+            "maxLength": 32768,
+            "title": "Agents Md",
+            "type": "string"
+          },
+          "bot_name": {
+            "maxLength": 24,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Bot Name",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "bot_name",
+          "agents_md"
+        ],
+        "title": "ChatSettingsUpdateRequest",
         "type": "object"
       },
       "ChatTarget": {
@@ -4367,6 +4429,66 @@
           }
         },
         "summary": "Send",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
+    "/api/v1/chat/settings": {
+      "get": {
+        "operationId": "get_chat_settings_api_v1_chat_settings_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Chat Settings",
+        "tags": [
+          "chat"
+        ]
+      },
+      "put": {
+        "operationId": "update_chat_settings_api_v1_chat_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChatSettingsUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatSettingsResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Chat Settings",
         "tags": [
           "chat"
         ]

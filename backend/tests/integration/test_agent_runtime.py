@@ -17,7 +17,7 @@ from lifeprism.adapters.http.app import create_http_app
 from lifeprism.bootstrap import AppContainer
 from lifeprism.infra.config import Settings
 from lifeprism.infra.llm import Gateway
-from lifeprism.infra.llm.stream import TokenUsage, stream_text
+from lifeprism.infra.llm.stream import ChatTextDelta, ChatTurnResult, TokenUsage, stream_text
 from lifeprism.infra.preferences import ModelConfig, ModelUpdate, ProviderConfig
 
 
@@ -144,6 +144,7 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
             assert {route for route in api.openapi()["paths"] if route.startswith(path)} == {
                 path + "history",
                 path + "send",
+                path + "settings",
                 path + "stop",
             }
             data: dict[str, Any] = dict(
@@ -208,15 +209,15 @@ def test_stop_cancels_inference_and_shutdown_isolated(tmp_path: Path) -> None:
         a, b = app.chat.create("a"), app.chat.create("b")
         stopped: list[str] = []
 
-        async def hang(*args: Any) -> AsyncIterator[str]:
-            question: str = args[-1][-1]["content"]
+        async def hang(*args: Any) -> AsyncIterator[ChatTextDelta | ChatTurnResult]:
+            question: str = args[4][-1]["content"]
             try:
-                yield "partial"
+                yield ChatTextDelta("partial")
                 await asyncio.Event().wait()
             finally:
                 stopped.append(question)
 
-        with patch("lifeprism.adapters.agent.stream_text", hang):
+        with patch("lifeprism.adapters.agent.stream_chat", hang):
             _, one = await runtime.start(a, "1", "one", None, None, 1)
             _, two = await runtime.start(b, "2", "two", None, None, 1)
             assert one is not None
@@ -236,3 +237,258 @@ def test_stop_cancels_inference_and_shutdown_isolated(tmp_path: Path) -> None:
     with AppContainer.build(Settings.for_testing(tmp_path)) as app:
         configure(app, "openai")
         asyncio.run(exercise(app))
+
+
+@pytest.mark.parametrize("adapter", ["openai", "anthropic"])
+def test_chat_settings_system_reminder_and_agent_file_tools(tmp_path: Path, adapter: str) -> None:
+    requests: list[dict[str, Any]] = []
+
+    async def provider(_: object, request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        requests.append(body)
+        anthropic = adapter == "anthropic"
+        step = len(requests)
+        if step == 1:
+            # First step: LLM writes agent/AGENTS.md AND attempts a disallowed path traversal read.
+            events: list[dict[str, Any]]
+            if anthropic:
+                events = [
+                    {
+                        "type": "message_start",
+                        "message": {"usage": {"input_tokens": 20}},
+                    },
+                    {
+                        "type": "content_block_start",
+                        "index": 0,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": "call_1",
+                            "name": "agent_write_file",
+                            "input": {},
+                        },
+                    },
+                    {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {
+                            "type": "input_json_delta",
+                            "partial_json": json.dumps(
+                                {"path": "AGENTS.md", "content": "# 偏好\n先给结论"},
+                                ensure_ascii=False,
+                            ),
+                        },
+                    },
+                    {
+                        "type": "content_block_start",
+                        "index": 1,
+                        "content_block": {
+                            "type": "tool_use",
+                            "id": "call_2",
+                            "name": "agent_read_file",
+                            "input": {"path": "../lifeprism.db"},
+                        },
+                    },
+                    {
+                        "type": "message_delta",
+                        "delta": {"stop_reason": "tool_use"},
+                        "usage": {"output_tokens": 12},
+                    },
+                    {"type": "message_stop"},
+                ]
+            else:
+                args_1 = json.dumps(
+                    {"path": "AGENTS.md", "content": "# 偏好\n先给结论"},
+                    ensure_ascii=False,
+                )
+                args_2 = json.dumps({"path": "../lifeprism.db"}, ensure_ascii=False)
+                events = [
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {
+                                            "index": 0,
+                                            "id": "call_1",
+                                            "function": {
+                                                "name": "agent_write_file",
+                                                "arguments": args_1[:10],
+                                            },
+                                        },
+                                        {
+                                            "index": 1,
+                                            "id": "call_2",
+                                            "function": {
+                                                "name": "agent_read_file",
+                                                "arguments": args_2,
+                                            },
+                                        },
+                                    ]
+                                }
+                            }
+                        ]
+                    },
+                    {
+                        "choices": [
+                            {
+                                "delta": {
+                                    "tool_calls": [
+                                        {"index": 0, "function": {"arguments": args_1[10:]}}
+                                    ]
+                                },
+                                "finish_reason": "tool_calls",
+                            }
+                        ]
+                    },
+                    {"choices": [], "usage": {"prompt_tokens": 20, "completion_tokens": 12}},
+                ]
+            stream = "".join(f"data: {json.dumps(part, ensure_ascii=False)}\n\n" for part in events)
+            if not anthropic:
+                stream += "data: [DONE]\n\n"
+            return httpx.Response(
+                200, content=stream, headers={"content-type": "text/event-stream"}
+            )
+
+        # Second step: LLM produces final answer after seeing tool results.
+        events2: list[dict[str, Any]]
+        if anthropic:
+            events2 = [
+                {"type": "message_start", "message": {"usage": {"input_tokens": 30}}},
+                {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": "已更新偏好。"},
+                },
+                {
+                    "type": "message_delta",
+                    "delta": {"stop_reason": "end_turn"},
+                    "usage": {"output_tokens": 5},
+                },
+                {"type": "message_stop"},
+            ]
+            stream = "".join(
+                f"data: {json.dumps(part, ensure_ascii=False)}\n\n" for part in events2
+            )
+        else:
+            events2 = [
+                {"choices": [{"delta": {"content": "已更新偏好。"}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": {"prompt_tokens": 30, "completion_tokens": 5}},
+            ]
+            stream = (
+                "".join(f"data: {json.dumps(part, ensure_ascii=False)}\n\n" for part in events2)
+                + "data: [DONE]\n\n"
+            )
+        return httpx.Response(200, content=stream, headers={"content-type": "text/event-stream"})
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch.object(httpx.AsyncHTTPTransport, "handle_async_request", provider),
+    ):
+        configure(app, adapter)
+        token = secrets.token_urlsafe(24)
+        api = create_http_app(app, local_api_token=token, allowed_hosts=("testserver",))
+        with TestClient(api) as client:
+            assert client.get("/api/v1/chat/settings").status_code == 401
+            client.headers["X-LifePrism-Token"] = token
+
+            initial = client.get("/api/v1/chat/settings")
+            assert initial.status_code == 200
+            assert initial.json()["bot_name"] == "小屿"
+            assert initial.json()["agents_md"] == ""
+
+            bad_instance = client.put(
+                "/api/v1/chat/settings",
+                json={"instance_id": "wrong", "bot_name": "阿默", "agents_md": "hello"},
+            )
+            assert bad_instance.status_code == 409
+
+            saved = client.put(
+                "/api/v1/chat/settings",
+                json={
+                    "instance_id": app.instance_id,
+                    "bot_name": "阿默",
+                    "agents_md": "# 长期规则\n请先给结论",
+                },
+            )
+            assert saved.status_code == 200
+            assert saved.json()["bot_name"] == "阿默"
+            assert (
+                app.settings.paths.agents_md_path.read_text(encoding="utf-8")
+                == "# 长期规则\n请先给结论"
+            )
+            assert client.get("/api/v1/chat/history").json()["bot_name"] == "阿默"
+
+            resp = client.post(
+                "/api/v1/chat/send",
+                json={
+                    "instance_id": app.instance_id,
+                    "run_id": "t1",
+                    "revision": 1,
+                    "question": "帮我把偏好更新成先给结论",
+                    "reference": None,
+                    "retry_of": None,
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            events = [
+                json.loads(line[6:]) for line in resp.iter_lines() if line.startswith("data: ")
+            ]
+            assert events[-1]["result"]["state"] == "completed"
+            assert events[-1]["result"]["answer"] == "已更新偏好。"
+
+            assert len(requests) == 2
+            first_req = requests[0]
+            second_req = requests[1]
+            # Verify layered internal system prompt + AGENTS.md <system-reminder> + tools.
+            if adapter == "anthropic":
+                assert "阿默" in first_req["system"]
+                assert "严禁侮辱" in first_req["system"]
+                assert len(first_req["messages"]) == 1
+                assert first_req["messages"][0]["role"] == "user"
+                blocks = first_req["messages"][0]["content"]
+                assert isinstance(blocks, list)
+                assert (
+                    blocks[0]["text"] == "<system-reminder># 长期规则\n请先给结论</system-reminder>"
+                )
+                assert blocks[1]["text"] == "帮我把偏好更新成先给结论"
+                tool_names = {t["name"] for t in first_req["tools"]}
+                # Step 2 tool results merged into one alternating user turn.
+                assert second_req["messages"][-1]["role"] == "user"
+                tool_results = second_req["messages"][-1]["content"]
+                assert any("已写入 agent/AGENTS.md" in r["content"] for r in tool_results)
+                assert any("禁止使用 .." in r["content"] for r in tool_results)
+            else:
+                system_msg = first_req["messages"][0]
+                assert system_msg["role"] == "system"
+                assert "阿默" in system_msg["content"]
+                assert "严禁侮辱" in system_msg["content"]
+                assert first_req["messages"][1] == {
+                    "role": "user",
+                    "content": "<system-reminder># 长期规则\n请先给结论</system-reminder>",
+                }
+                assert first_req["messages"][2] == {
+                    "role": "user",
+                    "content": "帮我把偏好更新成先给结论",
+                }
+                tool_names = {t["function"]["name"] for t in first_req["tools"]}
+                tool_msgs = [m for m in second_req["messages"] if m["role"] == "tool"]
+                assert len(tool_msgs) == 2
+                assert "已写入 agent/AGENTS.md" in tool_msgs[0]["content"]
+                assert "禁止使用 .." in tool_msgs[1]["content"]
+
+            assert tool_names == {
+                "agent_list_files",
+                "agent_read_file",
+                "agent_write_file",
+                "agent_edit_file",
+            }
+            # Agent tool write persisted to <data_dir>/agent/AGENTS.md and visible via settings API!
+            assert (
+                app.settings.paths.agents_md_path.read_text(encoding="utf-8") == "# 偏好\n先给结论"
+            )
+            refreshed = client.get("/api/v1/chat/settings").json()
+            assert refreshed["agents_md"] == "# 偏好\n先给结论"
+            with app.db.read() as conn:
+                assert tuple(
+                    conn.execute("SELECT input_tokens,output_tokens FROM chat_runs").fetchone()
+                ) == (50, 17)

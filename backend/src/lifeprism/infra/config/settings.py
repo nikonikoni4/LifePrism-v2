@@ -124,6 +124,14 @@ class AppPaths:
         return self.data_dir / "screenshots"
 
     @property
+    def agent_dir(self) -> Path:
+        return self.data_dir / "agent"
+
+    @property
+    def agents_md_path(self) -> Path:
+        return self.agent_dir / "AGENTS.md"
+
+    @property
     def tls_dir(self) -> Path:
         return self.data_dir / "tls"
 
@@ -140,6 +148,7 @@ class AppPaths:
         self.diary_dir.mkdir(parents=True, exist_ok=True)
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.screenshots_dir.mkdir(parents=True, exist_ok=True)
+        self.agent_dir.mkdir(parents=True, exist_ok=True)
         self.tls_dir.mkdir(parents=True, exist_ok=True)
 
 
