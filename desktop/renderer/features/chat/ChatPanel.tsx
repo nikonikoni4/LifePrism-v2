@@ -4,6 +4,7 @@ import type { Turn } from '@bridge/chat';
 import { useConversation } from './useConversation';
 import { shellAdapter } from '@renderer/platform/windowAdapter';
 import { Landscape } from '@renderer/shared/ui/Landscape';
+import { useDayPhase } from '@renderer/shared/ui/dayPhase';
 import { ChatAvatar } from './ChatLauncher';
 import { ExampleThread } from './ExampleThread';
 import { RecordPicker, type RecordPreview } from './RecordPicker';
@@ -65,6 +66,7 @@ const Message = memo(function Message({ turn, time, partial, retry }: {
 
 export function ChatPanel({ view, overlay, width, onResize, onChange, onEscape }: PanelProps) {
   const chat = useConversation(view !== 'closed');
+  const phase = useDayPhase();
   const messages = chat.page?.turns ?? noTurns;
   const [approved, setApproved] = useState('');
   const [confirm, setConfirm] = useState<{ destination: string; retry?: Turn } | null>(null);
@@ -142,6 +144,7 @@ export function ChatPanel({ view, overlay, width, onResize, onChange, onEscape }
       className="chat-panel"
       hidden={closed}
       data-view={view}
+      data-phase={phase}
       data-overlay={overlay}
       style={full || closed ? undefined : { width }}
       onKeyDown={(e) => {
@@ -157,7 +160,7 @@ export function ChatPanel({ view, overlay, width, onResize, onChange, onEscape }
         }
       }}
     >
-      {full && <Landscape />}
+      {full && <Landscape phase={phase} />}
       {!overlay && view === 'side' && (
         <div
           className="chat-resize"

@@ -1,25 +1,24 @@
 import { useEffect, useRef } from 'react';
+import type { DayPhase } from './dayPhase';
 
-export function Landscape() {
+export function Landscape({ phase }: { phase: DayPhase }) {
   const ref = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     const canvas = ref.current;
     if (!canvas || typeof ResizeObserver === 'undefined') return;
-    const theme = window.matchMedia('(prefers-color-scheme: dark)');
     let frame = 0;
     function redraw() {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => draw(canvas!, theme.matches));
+      frame = requestAnimationFrame(() => draw(canvas!, phase));
     }
     const observer = new ResizeObserver(redraw);
     observer.observe(canvas);
-    theme.addEventListener('change', redraw);
+    redraw();
     return () => {
       observer.disconnect();
       cancelAnimationFrame(frame);
-      theme.removeEventListener('change', redraw);
     };
-  }, []);
+  }, [phase]);
   return (
     <div className="lp-sky" aria-hidden="true">
       <canvas ref={ref} />
@@ -28,7 +27,7 @@ export function Landscape() {
 }
 
 // Deterministic ridges, reflections and paper grain, scaled to the header.
-function draw(sky: HTMLCanvasElement, dark: boolean) {
+function draw(sky: HTMLCanvasElement, phase: DayPhase) {
   const width = sky.offsetWidth,
     height = sky.offsetHeight;
   if (!width || !height) return;
@@ -45,7 +44,14 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
     seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
     return seed / 4294967296;
   }
-  const color = (a: string, b: string) => (dark ? b : a);
+  const color = (day: string, night: string, dawn = day, dusk = day) => {
+    switch (phase) {
+      case 'dawn': return dawn;
+      case 'day': return day;
+      case 'dusk': return dusk;
+      case 'night': return night;
+    }
+  };
   const grad = (x: number, y: number, X: number, Y: number, arr: [number, string][]) => {
     const g = ctx.createLinearGradient(x, y, X, Y);
     arr.forEach(([t, c]) => g.addColorStop(t, c));
@@ -65,21 +71,22 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
     ctx.strokeStyle = fill;
     ctx.stroke();
   }
-  const sun = W * (width < 431 ? 0.759 : 0.648);
-  const fog = color('#f5f7f6', '#182534');
+  const sun = W * (width < 431 ? 0.759 : phase === 'dawn' ? 0.62 : phase === 'dusk' ? 0.67 : 0.648);
+  const sunY = width < 431 ? 61 : { dawn: 103, day: 76, dusk: 101, night: 84 }[phase];
+  const fog = color('#f5f7f6', '#182534', '#faf5f2', '#fbf1ea');
   ctx.fillStyle = grad(0, 0, 0, H, [
-    [0, color('#ccdedd', '#14283e')],
-    [0.31, color('#f7ede1', '#45546b')],
-    [0.56, color('#f6f1e9', '#30495d')],
+    [0, color('#ccdedd', '#14283e', '#c4cce3', '#c6b5c9')],
+    [0.31, color('#f7ede1', '#45546b', '#f7dcd8', '#f6b798')],
+    [0.56, color('#f6f1e9', '#30495d', '#fff0dc', '#ffdfb7')],
     [1, fog],
   ]);
   ctx.fillRect(0, 0, W, H);
-  const halo = ctx.createRadialGradient(sun, 85, 4, sun, 83, 206);
-  halo.addColorStop(0, color('#fff1c5', '#aabed56b'));
-  halo.addColorStop(0.36, color('#ffe6c5ab', '#7197b33b'));
+  const halo = ctx.createRadialGradient(sun, sunY, 4, sun, sunY, 206);
+  halo.addColorStop(0, color('#fff1c5', '#aabed56b', '#fff2cc', '#ffdf83'));
+  halo.addColorStop(0.36, color('#ffe6c5ab', '#7197b33b', '#ffe0c6cd', '#ffb362aa'));
   halo.addColorStop(1, '#ffddad00');
-  disc(sun, 83, 207, halo);
-  disc(sun, 84, 21, color('#fffdf3', '#faf1dc'));
+  disc(sun, sunY, 207, halo);
+  disc(sun, sunY, 21, color('#fffdf3', '#faf1dc', '#fff9ef', '#fff1bd'));
   for (let i = 0; i < 250; i++) {
     const x = W * rand(),
       y = 20 + rand() * 91;
@@ -190,8 +197,8 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
       [1, 42],
     ],
     1.32,
-    color('#9ab2b59c', '#62768d'),
-    color('#f4eeea', '#465366'),
+    color('#9ab2b59c', '#62768d', '#a396b190', '#a5727c89'),
+    color('#f4eeea', '#465366', '#ffe7de', '#ffddbd'),
     162,
   );
   ridge(
@@ -212,8 +219,8 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
       [1, 88],
     ],
     1.1,
-    color('#9ebfc4', '#435d74'),
-    color('#f4f1e9', '#455467'),
+    color('#9ebfc4', '#435d74', '#a9b2c8', '#ac8390'),
+    color('#f4f1e9', '#455467', '#fbefec', '#f8c9af'),
     164,
     3,
   );
@@ -235,20 +242,20 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
       [1, 66],
     ],
     0.87,
-    color('#7c9eae', '#2b485f'),
-    color('#ebeff0', '#435568'),
+    color('#7c9eae', '#2b485f', '#8594b0', '#736886'),
+    color('#ebeff0', '#435568', '#f7efec', '#f8cbbb'),
     173,
     7,
   );
   const water = 161;
   ctx.fillStyle = grad(0, water, 0, H, [
-    [0, color('#e6edef', '#3c5366')],
-    [0.36, color('#d8e3e7', '#2a4155')],
+    [0, color('#e6edef', '#3c5366', '#f9e5dc', '#ffd6b4')],
+    [0.36, color('#d8e3e7', '#2a4155', '#dde1ef', '#e6bdb8')],
     [1, fog],
   ]);
   ctx.fillRect(0, water, W, H - water);
   const reflect = ctx.createRadialGradient(sun, water, 1, sun, water, 130);
-  reflect.addColorStop(0, color('#fff0d7', '#faebcf29'));
+  reflect.addColorStop(0, color('#fff0d7', '#faebcf29', '#fff1d6', '#fff1a8'));
   reflect.addColorStop(1, '#ffedca00');
   ctx.fillStyle = reflect;
   ctx.fillRect(sun - 130, water, 260, H - water);
@@ -284,8 +291,8 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
       [1, 108],
     ],
     0.65,
-    color('#4f7d87', '#173849'),
-    color('#b3c8ce', '#2b4351'),
+    color('#4f7d87', '#173849', '#667e9b', '#645c75'),
+    color('#b3c8ce', '#2b4351', '#cecfe0', '#d3a6a7'),
     182,
     16,
   );
@@ -302,8 +309,8 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
       [1, 124],
     ],
     0.85,
-    color('#3b666e', '#122d40'),
-    color('#b0c6cf', '#203c50'),
+    color('#3b666e', '#122d40', '#4d617b', '#423856'),
+    color('#b0c6cf', '#203c50', '#b5c6d7', '#b88d93'),
     270,
     29,
   );
@@ -315,8 +322,8 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
       base,
       base - 165 + (x / W - 0.915) * 410 + rand() * 40,
       grad(0, 100, 0, 229, [
-        [0, color('#466479', '#122637')],
-        [0.48, color('#55768baf', '#1b3044c4')],
+        [0, color('#466479', '#122637', '#546986', '#4d3a54')],
+        [0.48, color('#55768baf', '#1b3044c4', '#6a7198af', '#735472af')],
         [1, '#658ba000'],
       ]),
     );
@@ -327,9 +334,9 @@ function draw(sky: HTMLCanvasElement, dark: boolean) {
   ]);
   ctx.fillRect(0, 182, W, 116);
   const front = grad(0, 0, W, 0, [
-    [0, color('#f3f5efe6', '#1d2c3fed')],
-    [0.17, color('#f4f5efea', '#202f43de')],
-    [0.4, color('#f6f7f574', '#20324761')],
+    [0, color('#f3f5efe6', '#1d2c3fed', '#fbf6f5ec', '#fff3e9ed')],
+    [0.17, color('#f4f5efea', '#202f43de', '#f6eff0ed', '#fff0e2e3')],
+    [0.4, color('#f6f7f574', '#20324761', '#fff7f476', '#ffebd976')],
     [0.62, '#ffffff00'],
   ]);
   ctx.fillStyle = front;

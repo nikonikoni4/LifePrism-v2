@@ -26,6 +26,7 @@ import { DiaryCard, MoodCard, PrincipleCard } from './MindCards';
 import { RecordCard } from './RecordCard';
 import { RecordSettings } from './RecordSettings';
 import { Landscape } from '@renderer/shared/ui/Landscape';
+import { useDayPhase } from '@renderer/shared/ui/dayPhase';
 import { Loading } from './Summary';
 import { Library, Toolbar, definitions } from './Editor';
 import { arrange, defaultWidgets, moveWidget } from './layout';
@@ -397,9 +398,10 @@ function Canvas({ instance, nav }: { instance: string; nav: PageNavContext }) {
 
 export default function HomePage({ nav }: PageComponentProps<'home.canvas'>) {
   const instance = useBackendStatusStore((s) => s.status.instanceId);
+  const phase = useDayPhase();
   return (
-    <main className="lp-home" aria-label="首页">
-      <Landscape />
+    <main className="lp-home" aria-label="首页" data-phase={phase}>
+      <Landscape phase={phase} />
       {instance && <Canvas instance={instance} key={instance} nav={nav} />}
     </main>
   );

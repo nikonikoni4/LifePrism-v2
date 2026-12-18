@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type Ref } from 'react';
 import { MessageCircleMore } from 'lucide-react';
+import { useDayPhase } from '@renderer/shared/ui/dayPhase';
 
 export function ChatAvatar({ size }: { size: number }) {
   const id = useId();
@@ -42,6 +43,7 @@ interface LauncherProps {
 }
 
 export function ChatLauncher({ hidden, onOpen, ref }: LauncherProps) {
+  const phase = useDayPhase();
   const [top, setTop] = useState(61);
   const drag = useRef<{ start: number; id: number; moved: boolean } | null>(null);
   return (
@@ -50,6 +52,7 @@ export function ChatLauncher({ hidden, onOpen, ref }: LauncherProps) {
       type="button"
       hidden={hidden}
       className="chat-launcher"
+      data-phase={phase}
       aria-label="打开聊天侧栏"
       aria-keyshortcuts="Control+J"
       title="和小屿聊聊（Ctrl + J）· 可上下拖动"

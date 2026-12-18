@@ -28,7 +28,24 @@
   text-align: left;
   overflow: auto;
   height: 100%;
-  color-scheme: light dark;
+  color-scheme: light;
+}
+.lp-home[data-phase='dawn'] {
+  --lp-paper: #f6f4f7;
+  --lp-tile: #fffdfc;
+  --lp-ink: #394765;
+  --lp-brand: #525f89;
+  --lp-soft: #eeedf5;
+}
+.lp-home[data-phase='dusk'] {
+  --lp-paper: #f8f2ee;
+  --lp-tile: #fffdf9;
+  --lp-ink: #503649;
+  --lp-brand: #814d50;
+  --lp-soft: #f6e8e2;
+}
+.lp-home[data-phase='night'] {
+  color-scheme: dark;
 }
 .lp-home * {
   box-sizing: border-box;
