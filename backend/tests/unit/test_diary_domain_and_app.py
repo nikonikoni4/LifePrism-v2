@@ -883,14 +883,12 @@ def test_diary_service_pure_in_memory_crud_and_mirror_orchestration() -> None:
     assert saved.content_md == "first note"
     assert file_store.read(LocalDate("2026-12-08")).content_md == "first note"
 
-    # Fast-path reconcile must skip reading disk bytes entirely
-    reads_before = file_store.read_calls
-    assert mirror.reconcile_date("2026-12-08") == "noop"
-    assert file_store.read_calls == reads_before
-
-    # force=True bypasses fast-path and reads disk bytes
-    assert mirror.reconcile_date("2026-12-08", force=True) == "noop"
-    assert file_store.read_calls == reads_before + 1
+    # Identical metadata cannot prove the contents match. Verify them once per scan.
+    for force in (False, True):
+        reads_before = file_store.read_calls
+        assert mirror.reconcile_date("2026-12-08", force=force) == "noop"
+        assert file_store.read_calls == reads_before + 1
+        assert svc.get_diary("2026-12-08") == saved
 
     # Concurrent external edit (older) + App save (newer) preserves external text as conflict copy
     old_ext_time = clk.now_utc() + timedelta(seconds=10)

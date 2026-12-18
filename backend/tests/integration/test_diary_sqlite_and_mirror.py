@@ -388,6 +388,30 @@ def test_all_10_mirror_actions_execute_end_to_end_on_real_sqlite_and_disk(tmp_pa
     assert seen == set(get_args(MirrorAction))
 
 
+def test_normal_scan_imports_same_stat_edit_once(tmp_path: Path) -> None:
+    with Database(tmp_path / "mirror.db") as db:
+        svc, mirror, files = _wire_diary_stack(db, tmp_path / "diary")
+        date = LocalDate("2026-12-08")
+        path = files.path_for_date(date)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"ext-1\nline2")
+        assert mirror.reconcile_date(date) == "file_to_db"
+        original = files.stat(date)
+        assert original is not None
+        before = db.current_sync_seq()
+
+        path.write_bytes(b"ext-2\nline2")
+        os.utime(path, ns=(original.mtime_ns, original.mtime_ns))
+        assert files.stat(date) == original
+        assert mirror.reconcile_date(date) == "file_to_db"
+        entry = svc.get_diary(date)
+        assert entry is not None
+        assert entry.content_md == "ext-2\nline2"
+        assert db.current_sync_seq() == before + 1
+        assert mirror.reconcile_date(date) == "noop"
+        assert db.current_sync_seq() == before + 1
+
+
 def test_windows_crlf_bom_same_tick_size_stray_files_and_fault_isolation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -435,7 +459,6 @@ def test_windows_crlf_bom_same_tick_size_stray_files_and_fault_isolation(
         assert len(mutated) == len(raw_now)
         p_crlf.write_bytes(mutated)
         os.utime(p_crlf, ns=(same_ns2, same_ns2))
-        assert mirror.reconcile_date(str(d_crlf), force=False) == "noop"
         assert mirror.reconcile_date(str(d_crlf), force=True) == "file_to_db"
         entry3 = svc.get_diary(str(d_crlf))
         assert entry3 is not None

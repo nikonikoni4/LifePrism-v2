@@ -361,53 +361,14 @@ class DiaryMirrorService:
         with self._date_lock(valid_date):
             return self._process_date_locked(valid_date, force=force)
 
-    def _can_skip_via_fast_path(self, valid_date: LocalDate) -> bool:
-        db_entry_fast = self._diaries.get(valid_date)
-        db_active_fast = db_entry_fast is not None and not db_entry_fast.is_deleted
-        db_hash_fast = (
-            db_entry_fast.content_hash if (db_entry_fast is not None and db_active_fast) else ""
-        )
-        mirror_state_fast = self._mirror_states.get(valid_date)
-        disk_stat = self._files.stat(valid_date)
-        return (
-            mirror_state_fast is not None
-            and mirror_state_fast.mirrored_exists
-            and disk_stat is not None
-            and disk_stat.mtime_ns == mirror_state_fast.file_mtime_ns
-            and disk_stat.file_size == mirror_state_fast.file_size
-            and db_active_fast == mirror_state_fast.mirrored_exists
-            and db_hash_fast == mirror_state_fast.last_mirrored_hash
-        )
-
     def _process_date_locked(
         self,
         valid_date: LocalDate,
         *,
         force: bool,
     ) -> tuple[MirrorReconcileResult, OSError | UnicodeDecodeError | None]:
-        existing_task = self._outbox.get(valid_date)
-        if existing_task is None and not force:
-            try:
-                if self._can_skip_via_fast_path(valid_date):
-                    return (
-                        MirrorReconcileResult(
-                            action="noop",
-                            mutated_sync_data=False,
-                            mirror=MirrorOutcome(status="synced"),
-                        ),
-                        None,
-                    )
-            except (OSError, UnicodeDecodeError) as exc:
-                code, msg, needs_review = _classify_io_error(exc)
-                outcome = self._record_error_on_task(
-                    valid_date,
-                    task=None,
-                    error_code=code,
-                    error_msg=msg,
-                    needs_review=needs_review,
-                )
-                return MirrorReconcileResult("noop", False, outcome), exc
-
+        # A same-length external edit can preserve mtime_ns. Always compare the
+        # canonical content in _step_reconcile before declaring a file synced.
         last_action: MirrorAction = "noop"
         any_sync_mutation = False
 
