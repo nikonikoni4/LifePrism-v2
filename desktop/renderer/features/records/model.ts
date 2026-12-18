@@ -4,13 +4,13 @@ import type {
   RecordTypeDto,
   RecordCommand,
 } from '@bridge/types';
+import { toDateTimeLocalInputValue } from '@renderer/shared/time';
 
 export type Change = (id: string, seq: number, command: RecordCommand) => Promise<void>;
 export type Item = { entry: RecordEntryDto; type: RecordTypeDto; media: MediaAttachmentDto[] };
 
 export function localTime(date: Date) {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-  return local.toISOString().slice(0, 16);
+  return toDateTimeLocalInputValue(date);
 }
 
 export function filterItems(items: Item[], query: string, from: string, to: string) {

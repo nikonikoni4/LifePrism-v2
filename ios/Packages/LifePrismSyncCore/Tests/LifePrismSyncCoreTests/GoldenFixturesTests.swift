@@ -488,4 +488,41 @@ final class GoldenFixturesTests: XCTestCase {
             }
         }
     }
+
+    private struct TimeCanonicalGoldenFixture: Decodable {
+        let fixtureVersion: Int
+        let canonicalUtcValid: [String]
+        let canonicalUtcInvalid: [String]
+        let localDateValid: [String]
+        let localDateInvalid: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case fixtureVersion = "fixture_version"
+            case canonicalUtcValid = "canonical_utc_valid"
+            case canonicalUtcInvalid = "canonical_utc_invalid"
+            case localDateValid = "local_date_valid"
+            case localDateInvalid = "local_date_invalid"
+        }
+    }
+
+    func testTimeCanonicalGoldenFixture() throws {
+        let url = fixturesDirURL().appendingPathComponent("time_canonical_v1.json", isDirectory: false)
+        let data = try Data(contentsOf: url)
+        let fixture = try JSONDecoder().decode(TimeCanonicalGoldenFixture.self, from: data)
+        XCTAssertEqual(fixture.fixtureVersion, 1)
+
+        for validUtc in fixture.canonicalUtcValid {
+            let us = try parseUtcMicros(validUtc)
+            XCTAssertEqual(formatUtcMicros(us), validUtc, "Roundtrip mismatch for \(validUtc)")
+        }
+        for invalidUtc in fixture.canonicalUtcInvalid {
+            XCTAssertThrowsError(try parseUtcMicros(invalidUtc), "Expected rejection for \(invalidUtc)")
+        }
+        for validDate in fixture.localDateValid {
+            XCTAssertEqual(try validateLocalDate(validDate), validDate)
+        }
+        for invalidDate in fixture.localDateInvalid {
+            XCTAssertThrowsError(try validateLocalDate(invalidDate), "Expected rejection for \(invalidDate)")
+        }
+    }
 }

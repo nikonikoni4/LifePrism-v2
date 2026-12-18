@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 from myagent.agent.core.provider import ChatParams, Message, StreamChunk, Usage
+from myagent.utils.time import format_utc_us
 
 
 class SessionData:
@@ -249,8 +250,8 @@ class SessionMetaData:
             "session_id": self.session_id,
             "cwd": self.cwd,
             "name": self.name,
-            "created_at": self.created_at.isoformat(),
-            "updated_at": updated_at.isoformat(),
+            "created_at": format_utc_us(self.created_at),
+            "updated_at": format_utc_us(updated_at),
             "parent_session_id": self.parent_session_id,
             "extra": self.extra,
         }
@@ -279,7 +280,7 @@ class SessionRecordData:
     def to_record_dict(self) -> dict:
         """"""
         d = asdict(self)
-        d["timestamp"] = self.timestamp.isoformat()
+        d["timestamp"] = format_utc_us(self.timestamp)
         return d
 
 

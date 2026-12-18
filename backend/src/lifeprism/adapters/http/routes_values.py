@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Request, Response, status
 from pydantic import BaseModel, Field
 
+from lifeprism.adapters.http.schemas import CanonicalUtcField
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.values.domain import (
     CoreValue,
@@ -26,8 +27,8 @@ class ValueScenarioDTO(BaseModel):
     practice: str
     quadrant: int
     sort_order: int
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
 
 
 class CoreValueDTO(BaseModel):
@@ -44,8 +45,8 @@ class CoreValueDTO(BaseModel):
     mobile_x: float
     mobile_y: float
     sort_order: int
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
     scenarios: list[ValueScenarioDTO]
 
 

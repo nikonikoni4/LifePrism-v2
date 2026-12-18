@@ -9,6 +9,7 @@ from lifeprism.shared import (
     InstanceId,
     UtcTimestamp,
     ValidationError,
+    parse_utc_us,
     require_identifier,
 )
 
@@ -52,6 +53,20 @@ def _require_finite_float(value: float, field: str) -> float:
     if not math.isfinite(fval):
         raise ValidationError(f"{field} must be finite", code="INVALID_NUMBER")
     return fval
+
+
+def _require_utc_timestamps(
+    created_at: UtcTimestamp,
+    updated_at: UtcTimestamp,
+    deleted_at: UtcTimestamp | None,
+) -> None:
+    try:
+        parse_utc_us(created_at)
+        parse_utc_us(updated_at)
+        if deleted_at is not None:
+            parse_utc_us(deleted_at)
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_TIMESTAMP") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +116,7 @@ class CoreValue:
             raise ValidationError("sort_order must be >= 0", code="INVALID_SORT_ORDER")
         if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
             raise ValidationError("sync_seq must be >= 0", code="INVALID_SYNC_SEQ")
+        _require_utc_timestamps(self.created_at, self.updated_at, self.deleted_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +167,7 @@ class ValueScenario:
             raise ValidationError("sort_order must be >= 0", code="INVALID_SORT_ORDER")
         if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
             raise ValidationError("sync_seq must be >= 0", code="INVALID_SYNC_SEQ")
+        _require_utc_timestamps(self.created_at, self.updated_at, self.deleted_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,3 +197,4 @@ class ValueFilament:
             raise ValidationError("tension must be between 0.0 and 1.0", code="INVALID_TENSION")
         if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
             raise ValidationError("sync_seq must be >= 0", code="INVALID_SYNC_SEQ")
+        _require_utc_timestamps(self.created_at, self.updated_at, self.deleted_at)

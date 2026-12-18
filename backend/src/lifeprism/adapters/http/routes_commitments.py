@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, Field
 
+from lifeprism.adapters.http.schemas import CanonicalUtcField
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.commitments.domain import Commitment, CommitmentStatus
 
@@ -20,8 +21,8 @@ class CommitmentDTO(BaseModel):
     value_label: str
     status: CommitmentStatus
     status_note: str
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
 
 
 class CommitmentListResponse(BaseModel):

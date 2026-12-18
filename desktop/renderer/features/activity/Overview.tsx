@@ -2,7 +2,8 @@ import { useMemo, useState } from 'react';
 import { Sunburst } from './Sunburst';
 import { ResponsiveContainer, BarChart, Bar, XAxis, Tooltip, YAxis, CartesianGrid } from 'recharts';
 import { RotateCcw } from 'lucide-react';
-import { clock, formatDuration, type TreeItem } from './data';
+import { formatLocalClock } from '@renderer/shared/time';
+import { formatDuration, type TreeItem } from './data';
 import { overlap, type ActivityLogItem } from './timelineModel';
 import { overviewData, timeBars } from './overviewData';
 
@@ -38,11 +39,7 @@ export function Overview({
   const isRoot = !selected;
   const title =
     selected?.name ??
-    (fullDay
-      ? '时间概览'
-      : clock(new Date(start).toISOString()).slice(0, 5) +
-        ' - ' +
-        clock(new Date(end).toISOString()).slice(0, 5));
+    (fullDay ? '时间概览' : `${formatLocalClock(start)} - ${formatLocalClock(end)}`);
   const subTitle = selected
     ? `「${selected.name}」的时间分布`
     : fullDay
@@ -176,7 +173,7 @@ export function Overview({
                 key={log.id}
                 onClick={() => select(log.id)}
               >
-                <span className="font-mono">{clock(log.started_at)}</span>
+                <span className="font-mono">{formatLocalClock(log.started_at, { seconds: true })}</span>
                 <span className="flex-1 truncate" title={log.title}>
                   {log.app} · {log.title}
                 </span>

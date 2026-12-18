@@ -1,7 +1,8 @@
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Calendar, ChevronLeft, ChevronRight, Clock, Monitor, RefreshCw, Smartphone } from 'lucide-react';
-import { bounds, dateKey, formatDuration, message, parseLocalDate, useCategories, useDay } from './data';
+import { useFollowTodayDate } from '@renderer/shared/time';
+import { bounds, formatDuration, message, parseLocalDate, useCategories, useDay } from './data';
 import { asLog } from './timelineModel';
 import { dayStats, historyDays, loadTrend, shiftDay } from './dashboardData';
 
@@ -12,8 +13,7 @@ const control =
   'flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-slate-600 text-sm font-semibold hover:bg-gray-50 hover:border-gray-300 transition-all shadow-sm';
 
 export function Dashboard() {
-  const today = dateKey(new Date());
-  const [day, setDay] = useState(today);
+  const [day, setDay, today] = useFollowTodayDate();
   const [filter, setFilter] = useState('');
   const { categories, query } = useCategories();
   const filters = categories.flatMap((c) => [

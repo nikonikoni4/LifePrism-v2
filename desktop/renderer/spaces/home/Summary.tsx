@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { formatLocalClock } from '@renderer/shared/time';
 
 export function Summary({
   title,
@@ -47,7 +48,7 @@ export function preview(content: string) {
   };
 }
 
-export const clock = (iso: string) => new Date(iso).toTimeString().slice(0, 5);
+export const clock = (iso: string) => formatLocalClock(iso);
 
 export function Loading({ failed, retry }: { failed: boolean; retry: () => void }) {
   return (

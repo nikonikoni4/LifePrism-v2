@@ -288,7 +288,10 @@ public func validateLocalDate(_ raw: String) throws -> String {
     return raw
 }
 
-public func todayLocalDateString(date: Date = Date(), timeZone: TimeZone = .current) -> String {
+public func todayLocalDateString(
+    date: Date = Date(),
+    timeZone: TimeZone = .autoupdatingCurrent
+) -> String {
     var cal = Calendar(identifier: .gregorian)
     cal.timeZone = timeZone
     let comps = cal.dateComponents([.year, .month, .day], from: date)

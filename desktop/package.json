@@ -15,6 +15,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:boundaries": "vitest run tests/architecture/boundaries.test.ts",
+    "test:tz": "node scripts/run-tz-tests.mjs",
     "gen:api": "openapi-typescript ../contracts/local-api.openapi.json -o bridge/generated/local-api.d.ts",
     "gen:api:check": "node scripts/check-api-types.mjs",
     "check": "pnpm typecheck && pnpm lint && pnpm gen:api:check && pnpm test"

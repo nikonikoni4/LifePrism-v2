@@ -22,6 +22,7 @@ from lifeprism.runtime import (
     RuntimeEndpoints,
     rotate_backend_tls_identity,
 )
+from lifeprism.shared import format_utc_us
 
 LOCAL_API_AUTH_ENV_VAR = "LIFEPRISM_LOCAL_API_TOKEN"
 
@@ -266,7 +267,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "event": "rotated",
                     "instance_id": str(identity.host_instance_id),
                     "sync_tls_fingerprint": str(identity.fingerprint),
-                    "not_valid_after": identity.not_valid_after.isoformat(),
+                    "not_valid_after": format_utc_us(identity.not_valid_after),
                 },
             )
             return 0

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { formatLocalClock } from '@renderer/shared/time';
 import type { ActivityLogItem, TimelineBlockStats } from './timelineModel';
 import { formatDuration } from './data';
 /** 事件悬停浮窗组件 */
@@ -11,9 +12,7 @@ export const EventTooltip: React.FC<EventTooltipProps> = ({ event, position }) =
   const startDate = new Date(event.started_at);
   const endDate = new Date(event.ended_at);
 
-  const formatTimeStr = (date: Date) => {
-    return date.toTimeString().slice(0, 8);
-  };
+  const formatTimeStr = (date: Date) => formatLocalClock(date, { seconds: true });
 
   const formatDurationStr = (seconds: number) => {
     const hours = Math.floor(seconds / 3600);

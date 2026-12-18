@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request
 
 from lifeprism.adapters.http.schemas import (
     DiaryConflictResponse,
@@ -28,11 +28,28 @@ ContainerDep = Annotated[AppContainer, Depends(_get_container)]
 router = APIRouter(prefix="/api/v1/diaries", tags=["diary"])
 
 
+_LOCAL_DATE_META = {"format": "date", "x-timezone": "local"}
+LocalDateQuery = Annotated[
+    str | None,
+    Query(
+        description="Local civil calendar date (YYYY-MM-DD).",
+        json_schema_extra=_LOCAL_DATE_META,
+    ),
+]
+LocalDatePath = Annotated[
+    str,
+    Path(
+        description="Local civil calendar date (YYYY-MM-DD).",
+        json_schema_extra=_LOCAL_DATE_META,
+    ),
+]
+
+
 @router.get("", response_model=list[DiaryResponse])
 def list_diaries(
     container: ContainerDep,
-    start_date: Annotated[str | None, Query()] = None,
-    end_date: Annotated[str | None, Query()] = None,
+    start_date: LocalDateQuery = None,
+    end_date: LocalDateQuery = None,
     keyword: Annotated[str | None, Query()] = None,
 ) -> list[DiaryResponse]:
     entries = container.diary_service.list_diaries(
@@ -47,7 +64,7 @@ def list_diaries(
 @router.get("/conflicts", response_model=list[DiaryConflictResponse])
 def list_conflicts(
     container: ContainerDep,
-    diary_date: Annotated[str | None, Query()] = None,
+    diary_date: LocalDateQuery = None,
     unresolved_only: Annotated[bool, Query()] = False,
 ) -> list[DiaryConflictResponse]:
     conflicts = container.diary_service.list_conflicts(
@@ -93,7 +110,7 @@ def reconcile_mirror(
 
 
 @router.get("/{diary_date}", response_model=DiaryResponse)
-def get_diary(diary_date: str, container: ContainerDep) -> DiaryResponse:
+def get_diary(diary_date: LocalDatePath, container: ContainerDep) -> DiaryResponse:
     snapshot = container.diary_service.get_diary_snapshot(diary_date)
     if snapshot.entry is None:
         raise ResourceNotFoundError(
@@ -105,7 +122,7 @@ def get_diary(diary_date: str, container: ContainerDep) -> DiaryResponse:
 
 @router.put("/{diary_date}", response_model=DiarySaveResponse)
 def save_diary(
-    diary_date: str,
+    diary_date: LocalDatePath,
     body: DiarySaveRequest,
     container: ContainerDep,
 ) -> DiarySaveResponse:
@@ -119,7 +136,7 @@ def save_diary(
 
 @router.delete("/{diary_date}", response_model=DiaryDeleteResponse)
 def delete_diary(
-    diary_date: str,
+    diary_date: LocalDatePath,
     occ: Annotated[OccBaselineQuery, Query()],
     container: ContainerDep,
 ) -> DiaryDeleteResponse:

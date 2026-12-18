@@ -85,19 +85,4 @@ export interface ModuleDeclaration {
   lifecycle?: ModuleLifecycleHooks;
 }
 
-export function getTodayLocalDateKey(now: Date = new Date()): string {
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-export function isValidLocalDateKey(raw: string | undefined): raw is string {
-  if (!raw || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
-  const parts = raw.split('-').map(Number);
-  const y = parts[0] ?? 0;
-  const m = parts[1] ?? 0;
-  const d = parts[2] ?? 0;
-  const probe = new Date(y, m - 1, d);
-  return probe.getFullYear() === y && probe.getMonth() === m - 1 && probe.getDate() === d;
-}
+export { getTodayLocalDateKey, isValidLocalDateKey } from './time';

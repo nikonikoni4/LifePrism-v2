@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { CalendarDays } from 'lucide-react';
 import { deriveDiaryDisplayTitle, useAllDiaries } from '@renderer/features/diary';
-import { getTodayLocalDateKey, type PageComponentProps } from '@renderer/shared/navigation';
+import { type PageComponentProps } from '@renderer/shared/navigation';
+import { useFollowTodayDate } from '@renderer/shared/time';
 
 export const ReportPage: React.FC<PageComponentProps<'report.view'>> = ({ params, nav }) => {
   const [period, setPeriod] = useState<'daily' | 'weekly' | 'monthly'>(params.period ?? 'monthly');
-  const [pickedDate, setPickedDate] = useState<string>(params.date ?? getTodayLocalDateKey());
+  const [pickedDate, setPickedDate] = useFollowTodayDate(params.date);
   const diariesQuery = useAllDiaries();
 
   const sortedDiaries = useMemo(

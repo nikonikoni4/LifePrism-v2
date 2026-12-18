@@ -31,6 +31,7 @@ from myagent.agent.core.provider import ChatParams, Message, RawToolCall, Stream
 from myagent.agent.core.session.session import Session
 from myagent.agent.core.session.types import AssistantChunkData, SessionMetaData, SessionRecordData
 from myagent.utils.helper import project_path_to_session_folder
+from myagent.utils.time import parse_utc
 
 logger = logging.getLogger(__name__)
 
@@ -110,10 +111,8 @@ class SessionStore:
             cwd="",
             session_id=meta_d["session_id"],
             name=meta_d.get("name", ""),
-            created_at=datetime.datetime.fromisoformat(meta_d["created_at"]),
-            updated_at=datetime.datetime.fromisoformat(meta_d["updated_at"])
-            if meta_d.get("updated_at")
-            else None,
+            created_at=parse_utc(meta_d["created_at"]),
+            updated_at=parse_utc(meta_d["updated_at"]) if meta_d.get("updated_at") else None,
             format_version=meta_d.get("format_version", 1),
             parent_session_id=meta_d.get("parent_session_id"),
             # 旧版文件没有 extra 行键，缺失或显式为 null 时回落为空 dict
@@ -140,7 +139,7 @@ class SessionStore:
                     turn=record_d.get("turn"),
                     step=record_d.get("step"),
                     uuid=record_d["uuid"],
-                    timestamp=datetime.datetime.fromisoformat(record_d["timestamp"]),
+                    timestamp=parse_utc(record_d["timestamp"]),
                     surface_op=record_d.get("surface_op"),
                     source_event_seqs=record_d.get("source_event_seqs"),
                 )
@@ -223,7 +222,7 @@ class SessionStore:
             return []
         turn, step = record.get("turn"), record.get("step")
         # 组首 timestamp 即打包行信封时间，dt[0]=0 对应首条
-        cur = datetime.datetime.fromisoformat(record["timestamp"])
+        cur = parse_utc(record["timestamp"])
         chunks = []
         for i, seq in enumerate(seqs):
             if i > 0:

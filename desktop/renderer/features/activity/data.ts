@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import type { ActivityCommand, Category, ActivityEntry } from '@bridge/activity';
 import { requestActivity } from '@renderer/platform/activityAdapter';
+import { formatLocalClock, formatLocalDateKey, useToday } from '@renderer/shared/time';
 
 import { categoryColor, childColor } from './colors';
 export type DisplayCategory = Category & { storedColor: string };
@@ -52,10 +53,7 @@ export function useEdit() {
   });
 }
 
-export const dateKey = (d: Date) =>
-  [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join(
-    '-',
-  );
+export const dateKey = (d: Date): string => formatLocalDateKey(d);
 export const parseLocalDate = (day: string) => new Date(day + 'T00:00:00');
 export function bounds(first: string, last = first) {
   const end = parseLocalDate(last);
@@ -86,9 +84,10 @@ export async function* activityPages(first: string, last: string, signal: AbortS
   }
 }
 export function useDay(day: string) {
+  const today = useToday();
   return useQuery({
     queryKey: ['activity', 'day', day],
-    refetchInterval: day === dateKey(new Date()) ? 30000 : false,
+    refetchInterval: day === today ? 30000 : false,
     queryFn: async ({ signal }) => {
       const rows: ActivityEntry[] = [];
       for await (const items of activityPages(day, day, signal)) rows.push(...items);
@@ -96,7 +95,7 @@ export function useDay(day: string) {
     },
   });
 }
-export const clock = (iso: string) => new Date(iso).toTimeString().slice(0, 8);
+export const clock = (iso: string) => formatLocalClock(iso, { seconds: true });
 export const duration = (log: ActivityEntry) =>
   (Date.parse(log.ended_at) - Date.parse(log.started_at)) / 1000;
 export function formatDuration(sec: number) {

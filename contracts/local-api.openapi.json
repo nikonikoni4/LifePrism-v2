@@ -71,16 +71,22 @@
             "title": "Category Id"
           },
           "ended_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Ended At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "id": {
             "title": "Id",
             "type": "string"
           },
           "started_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Started At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "subcategory_id": {
             "anyOf": [
@@ -126,10 +132,13 @@
             "title": "Category"
           },
           "end": {
+            "description": "Unix epoch timestamp in UTC milliseconds.",
             "maximum": 253402300799999.0,
             "minimum": 0.0,
             "title": "End",
-            "type": "integer"
+            "type": "integer",
+            "x-timezone": "UTC",
+            "x-unit": "milliseconds"
           },
           "limit": {
             "maximum": 1000.0,
@@ -159,10 +168,13 @@
             "type": "string"
           },
           "start": {
+            "description": "Unix epoch timestamp in UTC milliseconds.",
             "maximum": 253402300799999.0,
             "minimum": 0.0,
             "title": "Start",
-            "type": "integer"
+            "type": "integer",
+            "x-timezone": "UTC",
+            "x-unit": "milliseconds"
           },
           "sub": {
             "anyOf": [
@@ -513,8 +525,11 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "id": {
             "title": "Id",
@@ -534,8 +549,11 @@
             "type": "string"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "value_label": {
             "title": "Value Label",
@@ -582,8 +600,11 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "english": {
             "title": "English",
@@ -629,8 +650,11 @@
             "type": "integer"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "world_x": {
             "title": "World X",
@@ -935,8 +959,11 @@
             "type": "string"
           },
           "occurred_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Occurred At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "source_kind": {
             "$ref": "#/components/schemas/Source"
@@ -982,8 +1009,11 @@
             "type": "object"
           },
           "occurred_at": {
+            "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+            "format": "date-time",
             "title": "Occurred At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "offset-or-UTC"
           },
           "type_id": {
             "title": "Type Id",
@@ -1249,12 +1279,18 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "diary_date": {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
+            "format": "date",
             "title": "Diary Date",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "local"
           },
           "id": {
             "title": "Id",
@@ -1267,7 +1303,10 @@
           "resolved_at": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
               },
               {
                 "type": "null"
@@ -1280,12 +1319,18 @@
             "type": "string"
           },
           "source_updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Source Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           }
         },
         "required": [
@@ -1306,8 +1351,11 @@
       "DiaryDeleteResponse": {
         "properties": {
           "date": {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
+            "format": "date",
             "title": "Date",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "local"
           },
           "deleted": {
             "title": "Deleted",
@@ -1316,7 +1364,10 @@
           "deleted_at": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
               },
               {
                 "type": "null"
@@ -1396,12 +1447,18 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "date": {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
+            "format": "date",
             "title": "Date",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "local"
           },
           "instance_id": {
             "title": "Instance Id",
@@ -1412,8 +1469,11 @@
             "type": "integer"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "updated_by": {
             "title": "Updated By",
@@ -1483,12 +1543,18 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "date": {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
+            "format": "date",
             "title": "Date",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "local"
           },
           "instance_id": {
             "title": "Instance Id",
@@ -1531,8 +1597,11 @@
             "type": "integer"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "updated_by": {
             "title": "Updated By",
@@ -1809,13 +1878,19 @@
       "MediaAttachmentResponse": {
         "properties": {
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "deleted_at": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
               },
               {
                 "type": "null"
@@ -1881,8 +1956,11 @@
             "title": "Transcript Text"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "updated_by": {
             "title": "Updated By",
@@ -1933,7 +2011,10 @@
           "date": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Local civil calendar date (YYYY-MM-DD).",
+                "format": "date",
+                "type": "string",
+                "x-timezone": "local"
               },
               {
                 "type": "null"
@@ -2208,7 +2289,10 @@
           "occurred_at": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "offset-or-UTC"
               },
               {
                 "type": "null"
@@ -2234,8 +2318,11 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "factors": {
             "items": {
@@ -2256,8 +2343,11 @@
             "type": "array"
           },
           "occurred_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Occurred At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "score": {
             "title": "Score",
@@ -2268,8 +2358,11 @@
             "type": "integer"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "updated_by": {
             "title": "Updated By",
@@ -2336,7 +2429,10 @@
           "occurred_at": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "offset-or-UTC"
               },
               {
                 "type": "null"
@@ -2387,8 +2483,11 @@
       "MoodFactorResponse": {
         "properties": {
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "id": {
             "title": "Id",
@@ -2407,8 +2506,11 @@
             "type": "integer"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           }
         },
         "required": [
@@ -2515,8 +2617,11 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "icon": {
             "title": "Icon",
@@ -2543,8 +2648,11 @@
             "type": "integer"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           }
         },
         "required": [
@@ -2626,8 +2734,11 @@
       "PairedPeerResponse": {
         "properties": {
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "display_name": {
             "title": "Display Name",
@@ -2640,7 +2751,10 @@
           "last_seen_at": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
               },
               {
                 "type": "null"
@@ -2659,7 +2773,10 @@
           "revoked_at": {
             "anyOf": [
               {
-                "type": "string"
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
               },
               {
                 "type": "null"
@@ -2717,8 +2834,11 @@
             "title": "Cert Fingerprint"
           },
           "expires_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Expires At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "host_instance_id": {
             "title": "Host Instance Id",
@@ -2747,8 +2867,11 @@
         "additionalProperties": false,
         "properties": {
           "expires_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Expires At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "pair_code": {
             "title": "Pair Code",
@@ -3110,8 +3233,11 @@
         "additionalProperties": false,
         "properties": {
           "at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "device": {
             "title": "Device",
@@ -3254,8 +3380,11 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "error": {
             "title": "Error",
@@ -3726,8 +3855,11 @@
             "type": "string"
           },
           "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Created At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "id": {
             "title": "Id",
@@ -3754,8 +3886,11 @@
             "type": "integer"
           },
           "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
             "title": "Updated At",
-            "type": "string"
+            "type": "string",
+            "x-timezone": "UTC"
           },
           "value_id": {
             "title": "Value Id",
@@ -4745,6 +4880,7 @@
         "operationId": "list_diaries_api_v1_diaries_get",
         "parameters": [
           {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
             "in": "query",
             "name": "start_date",
             "required": false,
@@ -4757,10 +4893,14 @@
                   "type": "null"
                 }
               ],
-              "title": "Start Date"
+              "description": "Local civil calendar date (YYYY-MM-DD).",
+              "format": "date",
+              "title": "Start Date",
+              "x-timezone": "local"
             }
           },
           {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
             "in": "query",
             "name": "end_date",
             "required": false,
@@ -4773,7 +4913,10 @@
                   "type": "null"
                 }
               ],
-              "title": "End Date"
+              "description": "Local civil calendar date (YYYY-MM-DD).",
+              "format": "date",
+              "title": "End Date",
+              "x-timezone": "local"
             }
           },
           {
@@ -4830,6 +4973,7 @@
         "operationId": "list_conflicts_api_v1_diaries_conflicts_get",
         "parameters": [
           {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
             "in": "query",
             "name": "diary_date",
             "required": false,
@@ -4842,7 +4986,10 @@
                   "type": "null"
                 }
               ],
-              "title": "Diary Date"
+              "description": "Local civil calendar date (YYYY-MM-DD).",
+              "format": "date",
+              "title": "Diary Date",
+              "x-timezone": "local"
             }
           },
           {
@@ -4976,12 +5123,16 @@
         "operationId": "delete_diary_api_v1_diaries__diary_date__delete",
         "parameters": [
           {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
             "in": "path",
             "name": "diary_date",
             "required": true,
             "schema": {
+              "description": "Local civil calendar date (YYYY-MM-DD).",
+              "format": "date",
               "title": "Diary Date",
-              "type": "string"
+              "type": "string",
+              "x-timezone": "local"
             }
           },
           {
@@ -5048,12 +5199,16 @@
         "operationId": "get_diary_api_v1_diaries__diary_date__get",
         "parameters": [
           {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
             "in": "path",
             "name": "diary_date",
             "required": true,
             "schema": {
+              "description": "Local civil calendar date (YYYY-MM-DD).",
+              "format": "date",
               "title": "Diary Date",
-              "type": "string"
+              "type": "string",
+              "x-timezone": "local"
             }
           }
         ],
@@ -5088,12 +5243,16 @@
         "operationId": "save_diary_api_v1_diaries__diary_date__put",
         "parameters": [
           {
+            "description": "Local civil calendar date (YYYY-MM-DD).",
             "in": "path",
             "name": "diary_date",
             "required": true,
             "schema": {
+              "description": "Local civil calendar date (YYYY-MM-DD).",
+              "format": "date",
               "title": "Diary Date",
-              "type": "string"
+              "type": "string",
+              "x-timezone": "local"
             }
           }
         ],
@@ -5796,6 +5955,7 @@
         "operationId": "list_mood_entries_api_v1_mood_entries_get",
         "parameters": [
           {
+            "description": "Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
             "in": "query",
             "name": "start_time",
             "required": false,
@@ -5808,10 +5968,14 @@
                   "type": "null"
                 }
               ],
-              "title": "Start Time"
+              "description": "Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
+              "format": "date-time",
+              "title": "Start Time",
+              "x-timezone": "offset-or-UTC"
             }
           },
           {
+            "description": "Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
             "in": "query",
             "name": "end_time",
             "required": false,
@@ -5824,7 +5988,10 @@
                   "type": "null"
                 }
               ],
-              "title": "End Time"
+              "description": "Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
+              "format": "date-time",
+              "title": "End Time",
+              "x-timezone": "offset-or-UTC"
             }
           },
           {

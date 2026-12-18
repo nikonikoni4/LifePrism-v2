@@ -176,3 +176,38 @@ def test_schema_authority_and_lww_echo_suppression(tmp_path: Path) -> None:
             assert not entries.extract_changes(conn, 0, peer)
             assert len(entries.extract_changes(conn, 0, InstanceId("other"))) == 1
         assert app.records_service.entries(10, 0)[0].payload["content_md"] == "hello"
+
+
+def test_custom_records_normalizes_offset_and_millisecond_occurred_at(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
+        c: Any = client
+        c.get(ROOT + "/types")
+        instance = app.db.instance_id
+
+        # 1. Local offset (+08:00) normalizes to canonical UTC microseconds
+        body_offset = entry(instance)
+        body_offset["data"]["content_md"] = "时区偏移测试"
+        body_offset["data"]["occurred_at"] = "2026-04-01T10:00:00+08:00"
+        res_offset = c.put(ROOT + "/entries/offset-entry", json=body_offset)
+        assert res_offset.status_code == 200, res_offset.text
+        assert res_offset.json()["occurred_at"] == "2026-04-01T02:00:00.000000Z"
+
+        # 2. JS standard 3-digit millisecond UTC ISO normalizes to 6-digit microseconds
+        body_ms = entry(instance)
+        body_ms["data"]["content_md"] = "毫秒精度测试"
+        body_ms["data"]["occurred_at"] = "2026-04-01T02:00:00.123Z"
+        res_ms = c.put(ROOT + "/entries/ms-entry", json=body_ms)
+        assert res_ms.status_code == 200, res_ms.text
+        assert res_ms.json()["occurred_at"] == "2026-04-01T02:00:00.123000Z"
+
+        # 3. Naive timestamp without timezone offset must be rejected
+        body_naive = entry(instance)
+        body_naive["data"]["content_md"] = "无时区测试"
+        body_naive["data"]["occurred_at"] = "2026-04-01T10:00:00"
+        res_naive = c.put(ROOT + "/entries/naive-entry", json=body_naive)
+        assert res_naive.status_code in (400, 422)

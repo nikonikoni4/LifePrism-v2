@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Search,
@@ -17,15 +17,27 @@ import {
 } from 'lucide-react';
 import { requestActivity } from '@renderer/platform/activityAdapter';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
+import { isoToLocalDateKey, useToday } from '@renderer/shared/time';
 import { Dialog } from './Dialog';
-import { bounds, clock, dateKey, duration, formatDuration, message, useEdit, type TreeItem } from './data';
+import { bounds, clock, duration, formatDuration, message, useEdit, type TreeItem } from './data';
 
 type SortField = 'duration' | 'timestamp';
 const size = 50;
 type Selection = { ids: string[]; keys: { app: string; title: string }[]; remove: boolean };
 export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; mappings: boolean }) {
-  const today = dateKey(new Date());
-  const [dateRange, setDateRange] = useState({ start: today, end: today });
+  const today = useToday();
+  const prevTodayRef = useRef(today);
+  const [dateRange, setDateRange] = useState<{ start: string; end: string }>({
+    start: today,
+    end: today,
+  });
+  useEffect(() => {
+    const prev = prevTodayRef.current;
+    if (prev !== today) {
+      prevTodayRef.current = today;
+      setDateRange((r) => (r.start === prev && r.end === prev ? { start: today, end: today } : r));
+    }
+  }, [today]);
   const [currentPage, setCurrentPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState('');
   const [appTypeFilter, setAppTypeFilter] = useState<'all' | 'multi' | 'single'>('all');
@@ -619,7 +631,15 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
                     </td>
                     <td className="py-4 px-4">
                       <div className="text-xs text-slate-500 font-mono min-w-[74px]">
-                        {clock(record.started_at)} - {clock(record.ended_at)}
+                        {(() => {
+                          const startDay = isoToLocalDateKey(record.started_at);
+                          const endDay = isoToLocalDateKey(record.ended_at);
+                          const showDate = dateRange.start !== dateRange.end || startDay !== endDay;
+                          const startPrefix = showDate && startDay ? `${startDay.slice(5)} ` : '';
+                          const endPrefix =
+                            showDate && endDay && endDay !== startDay ? `${endDay.slice(5)} ` : '';
+                          return `${startPrefix}${clock(record.started_at)} - ${endPrefix}${clock(record.ended_at)}`;
+                        })()}
                       </div>
                     </td>
                     <td className="py-4 px-4">

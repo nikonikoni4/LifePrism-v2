@@ -418,6 +418,19 @@ private struct ConflictDetailSheet: View {
 
     @State private var copiedNotice = false
 
+    private var formattedSourceTime: String {
+        guard let micros = try? parseUtcMicros(conflict.sourceUpdatedAt) else {
+            return conflict.sourceUpdatedAt
+        }
+        let date = Date(timeIntervalSince1970: TimeInterval(micros) / 1_000_000.0)
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = TimeZone.autoupdatingCurrent
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -428,7 +441,7 @@ private struct ConflictDetailSheet: View {
                         Text("来源设备：\(conflict.sourceDevice)")
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
-                        Text("来源时间：\(conflict.sourceUpdatedAt)")
+                        Text("来源时间：\(formattedSourceTime)")
                             .font(.caption.monospaced())
                             .foregroundColor(.secondary)
                         Text("冲突 ID：\(conflict.id)")

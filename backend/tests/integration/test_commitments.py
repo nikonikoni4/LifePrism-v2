@@ -56,3 +56,50 @@ def test_commitments_lifecycle_crud(tmp_path: Path) -> None:
         r_after = client.get("/api/v1/commitments")
         assert r_after.status_code == 200
         assert cast(dict[str, Any], r_after.json())["total"] == 0
+
+
+def test_commitments_hlc_monotonic_and_utc_validation(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    import pytest
+
+    from lifeprism.contexts.commitments.domain import Commitment
+    from lifeprism.shared import InstanceId, UtcTimestamp, ValidationError
+
+    class _MutableClock:
+        def __init__(self, initial: datetime) -> None:
+            self.current = initial
+
+        def now_utc(self) -> datetime:
+            return self.current
+
+    with pytest.raises(ValidationError):
+        Commitment(
+            id="c1",
+            content="早睡",
+            value_label="健康",
+            status="active",
+            status_note="",
+            created_at=UtcTimestamp("2026-06-01T10:00:00+00:00"),
+            updated_at=UtcTimestamp("2026-06-01T10:00:00.000000Z"),
+            updated_by=InstanceId("win#a"),
+        )
+
+    base = datetime(2026, 6, 1, 10, 0, 0, tzinfo=UTC)
+    clock = _MutableClock(base)
+    settings = Settings.for_testing(tmp_path / "data")
+    with AppContainer.build(settings, clock=clock, enable_diary_mirror=False) as container:
+        created = container.commitment_service.create_commitment(content="每天阅读二十分钟")
+        # Roll clock back 5 minutes
+        clock.current = base - timedelta(minutes=5)
+        updated = container.commitment_service.update_commitment(created.id, status="completed")
+        assert updated.updated_at > created.updated_at
+
+        container.commitment_service.delete_commitment(created.id)
+        with container.db.read() as conn:
+            row = conn.execute(
+                "SELECT updated_at, deleted_at FROM commitments WHERE id = ?", (created.id,)
+            ).fetchone()
+        assert row is not None
+        assert str(row["updated_at"]) > updated.updated_at
+        assert str(row["deleted_at"]) == str(row["updated_at"])

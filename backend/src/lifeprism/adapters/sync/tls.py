@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast, override
 from urllib.parse import urlparse
@@ -31,6 +31,8 @@ from lifeprism.shared import (
     DataIntegrityError,
     InstanceId,
     Sha256Hex,
+    SystemClock,
+    format_utc_us,
     require_identifier,
     sha256_bytes,
     sha256_text,
@@ -351,12 +353,12 @@ def _load_and_verify_tls_identity(
     not_after = cert.not_valid_after_utc
     if now < not_before:
         raise DataIntegrityError(
-            f"Sync TLS certificate is not valid before {not_before.isoformat()}",
+            f"Sync TLS certificate is not valid before {format_utc_us(not_before)}",
             code="TLS_CERT_NOT_YET_VALID",
         )
     if now >= not_after:
         raise DataIntegrityError(
-            f"Sync TLS certificate expired at {not_after.isoformat()}",
+            f"Sync TLS certificate expired at {format_utc_us(not_after)}",
             code="TLS_CERT_EXPIRED",
         )
 
@@ -485,7 +487,7 @@ def ensure_sync_tls_identity(
 
     cert_path = tls_dir / SYNC_TLS_CERT_FILENAME
     key_path = tls_dir / SYNC_TLS_KEY_FILENAME
-    now = clock.now_utc() if clock is not None else datetime.now(UTC)
+    now = clock.now_utc() if clock is not None else SystemClock().now_utc()
 
     with _tls_identity_lock(tls_dir):
         _reject_symlink(cert_path, "sync TLS certificate")
@@ -532,7 +534,7 @@ def rotate_sync_tls_identity(
 
     cert_path = tls_dir / SYNC_TLS_CERT_FILENAME
     key_path = tls_dir / SYNC_TLS_KEY_FILENAME
-    now = clock.now_utc() if clock is not None else datetime.now(UTC)
+    now = clock.now_utc() if clock is not None else SystemClock().now_utc()
 
     with _tls_identity_lock(tls_dir):
         _reject_symlink(cert_path, "sync TLS certificate")

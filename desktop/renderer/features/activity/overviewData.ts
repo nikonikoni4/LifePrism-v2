@@ -1,3 +1,4 @@
+import { formatLocalClock } from '@renderer/shared/time';
 import { variant, disabledColor } from './colors';
 import { hourAt, overlap, type ActivityLogItem } from './timelineModel';
 import type { TreeItem } from './data';
@@ -83,7 +84,7 @@ export function overviewData(
 }
 
 export function timeBars(groups: Segment[], start: number, end: number, day?: string) {
-  const hm = (ms: number) => new Date(ms).toTimeString().slice(0, 5);
+  const hm = (ms: number) => formatLocalClock(ms);
   const boundary = (i: number) => (day ? hourAt(day, i * 2) : start + ((end - start) * i) / 6);
   return Array.from({ length: day ? 12 : 6 }, (_, i) => {
     const lo = boundary(i),

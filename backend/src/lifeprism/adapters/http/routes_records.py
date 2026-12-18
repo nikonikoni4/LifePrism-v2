@@ -5,7 +5,11 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Path, Query, Request
 from pydantic import BaseModel, ConfigDict
 
-from lifeprism.adapters.http.schemas import OccBaselineQuery
+from lifeprism.adapters.http.schemas import (
+    CanonicalUtcField,
+    OccBaselineQuery,
+    OffsetTimestampStrField,
+)
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.custom_records.domain.model import (
     ENTRIES,
@@ -17,7 +21,7 @@ from lifeprism.contexts.custom_records.domain.model import (
     Value,
     decode,
 )
-from lifeprism.shared import SyncRow
+from lifeprism.shared import SyncRow, ValidationError, normalize_utc_us
 
 router = APIRouter(prefix="/api/v1/custom-records", tags=["custom-records"])
 Key = Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]
@@ -52,7 +56,7 @@ class CustomTypeData(BaseModel):
 class CustomRecordData(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     type_id: str
-    occurred_at: str
+    occurred_at: OffsetTimestampStrField
     content_md: str
     value_snapshot: str
     fields: dict[str, Value]
@@ -77,6 +81,7 @@ class CustomTypeDTO(CustomTypeData):
 
 class CustomRecordDTO(CustomRecordData):
     id: str
+    occurred_at: CanonicalUtcField
     sync_seq: int
     source_kind: Source
 
@@ -150,8 +155,12 @@ def save_type(request: Request, key: Key, body: CustomTypeWrite) -> CustomTypeDT
 @router.put("/entries/{key}")
 def save_entry(request: Request, key: Key, body: CustomRecordWrite) -> CustomRecordDTO:
     d = body.data
+    try:
+        occurred_at = normalize_utc_us(d.occurred_at, field_name="occurred_at")
+    except ValueError as exc:
+        raise ValidationError("发生时间无效") from exc
     item = Entry(
-        d.type_id, "manual", d.occurred_at, d.content_md, d.value_snapshot, tuple(d.fields.items())
+        d.type_id, "manual", occurred_at, d.content_md, d.value_snapshot, tuple(d.fields.items())
     )
     return _entry(
         _container(request).records_service.save_entry(

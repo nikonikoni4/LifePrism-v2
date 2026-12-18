@@ -9,10 +9,10 @@ import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { diaryAdapter } from '@renderer/platform/diaryAdapter';
 import { shellAdapter, windowAdapter } from '@renderer/platform/windowAdapter';
 import {
-  getTodayLocalDateKey,
   isValidLocalDateKey,
   type PageComponentProps,
 } from '@renderer/shared/navigation';
+import { useToday } from '@renderer/shared/time';
 import {
   invalidateDiaryQueries,
   useAllDiaries,
@@ -34,7 +34,7 @@ import { HeatmapCalendarSidebar } from './HeatmapCalendarSidebar';
 export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, nav }) => {
   const queryClient = useQueryClient();
   const status = useBackendStatusStore((s) => s.status);
-  const todayKey = useMemo(() => getTodayLocalDateKey(), []);
+  const todayKey = useToday();
 
   const initialDate = isValidLocalDateKey(params.date) ? params.date : todayKey;
   const [selectedDate, setSelectedDate] = useState<string>(initialDate);

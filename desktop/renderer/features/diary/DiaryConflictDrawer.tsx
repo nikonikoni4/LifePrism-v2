@@ -6,6 +6,7 @@ import type {
   DiarySaveResponseDto,
   OccConflictDto,
 } from '@bridge/types';
+import { formatLocalDateTime } from '@renderer/shared/time';
 import { normalizeLf } from './diaryStats';
 import type { RecoveryDraftConflict } from './editorSession';
 
@@ -275,7 +276,9 @@ export const DiaryConflictDrawer: React.FC<DiaryConflictDrawerProps> = ({
                       <div className="flex items-center justify-between text-xs text-[#7A6B56]">
                         <span className="font-medium">冲突副本全文</span>
                         <span className="font-mono text-[11px]">
-                          {activeCopy.source_device} · {activeCopy.source_updated_at.slice(0, 19).replace('T', ' ')}
+                          {activeCopy.source_device} ·{' '}
+                          {formatLocalDateTime(activeCopy.source_updated_at, { seconds: true }) ||
+                            activeCopy.source_updated_at}
                         </span>
                       </div>
                       <pre className="text-xs font-editorial whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto text-[#2E2923]">

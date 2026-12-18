@@ -15,6 +15,7 @@ import {
   Trash2,
 } from 'lucide-react';
 
+import { useFollowTodayDate } from '@renderer/shared/time';
 import { Dialog } from './Dialog';
 import { lazy, Suspense } from 'react';
 import {
@@ -47,7 +48,7 @@ const formatTime = (time: number): string => {
 };
 const Timeline: React.FC = () => {
   // === 日期状态 ===
-  const [currentDate, setCurrentDate] = useState(() => formatDateToYYYYMMDD(new Date()));
+  const [currentDate, setCurrentDate] = useFollowTodayDate();
   const dateInputRef = useRef<HTMLInputElement>(null);
 
   // === 缩略图配置 ===
@@ -118,7 +119,10 @@ const Timeline: React.FC = () => {
       scrolled.current !== currentDate &&
       first
     ) {
-      const hour = Math.max(0, (first.start - parseLocalDate(currentDate).getTime()) / 3600000);
+      const dayStart = parseLocalDate(currentDate).getTime();
+      const clampedStart = Math.max(first.start, dayStart);
+      const startDt = new Date(clampedStart);
+      const hour = startDt.getHours() + startDt.getMinutes() / 60;
       timelineContainerRef.current.scrollTop = Math.floor(hour) * hourHeight - 14;
       scrolled.current = currentDate;
     }

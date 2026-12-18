@@ -42,11 +42,14 @@ from lifeprism.shared.sync_contract import (
     merge_lww_row,
 )
 from lifeprism.shared.time import (
+    SEED_ACTOR,
+    SEED_TIMESTAMP,
     ClockPort,
     SystemClock,
     epoch_ns_to_utc,
     format_utc_us,
     hlc_next,
+    normalize_utc_us,
     parse_utc_us,
     utc_abs_diff_exceeds,
 )
@@ -74,6 +77,8 @@ from lifeprism.shared.versioning import (
 )
 
 __all__ = [
+    "SEED_ACTOR",
+    "SEED_TIMESTAMP",
     "SQLITE_INT64_MAX",
     "VALID_RESOURCE_STATES",
     "ClockPort",
@@ -115,6 +120,7 @@ __all__ = [
     "merge_lww_row",
     "new_uuid7",
     "normalize_lf",
+    "normalize_utc_us",
     "parse_local_date",
     "parse_utc_us",
     "require_ascii_device_prefix",

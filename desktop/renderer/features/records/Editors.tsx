@@ -5,6 +5,7 @@ import type { RecordTypeDto, RecordFieldDto, MediaAttachmentDto } from '@bridge/
 import { MediaStrip, useDeleteMedia, usePickAndUploadMedia } from '@renderer/features/media';
 import { valuesApi } from '@renderer/features/values';
 import { commitmentsApi } from '@renderer/features/commitments';
+import { dateTimeLocalInputToIso } from '@renderer/shared/time';
 import { RecordText } from './RecordText';
 import { icons } from './Views';
 import { errorText, localTime, type Change, type Item } from './model';
@@ -441,10 +442,14 @@ export function EntryEditor({
         }
         if (!text.trim() && !Object.keys(values).length && !media.length)
           throw new Error('请填写正文、字段或添加媒体。');
-        const occurred =
-          old && when === localTime(new Date(old.occurred_at))
-            ? old.occurred_at
-            : new Date(when).toISOString().replace('Z', '000Z');
+        let occurred: string;
+        if (old && when === localTime(new Date(old.occurred_at))) {
+          occurred = old.occurred_at;
+        } else {
+          const parsedOccurred = dateTimeLocalInputToIso(when, { microsecondPrecision: true });
+          if (!parsedOccurred) throw new Error('请检查发生时间格式。');
+          occurred = parsedOccurred;
+        }
         await change(id, old?.sync_seq ?? 0, {
           action: 'entry',
           data: {

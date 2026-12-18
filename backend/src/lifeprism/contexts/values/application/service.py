@@ -15,12 +15,15 @@ from lifeprism.contexts.values.domain import (
     normalize_hex_color,
 )
 from lifeprism.shared import (
+    SEED_ACTOR,
+    SEED_TIMESTAMP,
     ClockPort,
     InstanceId,
     NotFoundError,
     UnitOfWork,
     ValidationError,
     format_utc_us,
+    hlc_next,
 )
 
 _VALUES_PRESETS_SEEDED_KEY = "values_presets_seeded_v1"
@@ -82,7 +85,6 @@ class ValuesService:
             if self._repo.get_meta(_VALUES_PRESETS_SEEDED_KEY) is not None:
                 return
             if self._repo.count_all_values() == 0:
-                now = format_utc_us(self._clock.now_utc())
                 for idx, preset in enumerate(DEFAULT_CORE_VALUES):
                     self._repo.save_value(
                         CoreValue(
@@ -99,9 +101,9 @@ class ValuesService:
                             mobile_x=preset.mobile_x,
                             mobile_y=preset.mobile_y,
                             sort_order=idx,
-                            created_at=now,
-                            updated_at=now,
-                            updated_by=self._instance_id,
+                            created_at=SEED_TIMESTAMP,
+                            updated_at=SEED_TIMESTAMP,
+                            updated_by=SEED_ACTOR,
                             deleted_at=None,
                             received_from_peer=None,
                             sync_seq=0,
@@ -118,9 +120,9 @@ class ValuesService:
                                 practice=sc.practice,
                                 quadrant=sc.quadrant,
                                 sort_order=s_idx,
-                                created_at=now,
-                                updated_at=now,
-                                updated_by=self._instance_id,
+                                created_at=SEED_TIMESTAMP,
+                                updated_at=SEED_TIMESTAMP,
+                                updated_by=SEED_ACTOR,
                                 deleted_at=None,
                                 received_from_peer=None,
                                 sync_seq=0,
@@ -133,9 +135,9 @@ class ValuesService:
                             from_value_id=fil.from_value_id,
                             to_value_id=fil.to_value_id,
                             tension=fil.tension,
-                            created_at=now,
-                            updated_at=now,
-                            updated_by=self._instance_id,
+                            created_at=SEED_TIMESTAMP,
+                            updated_at=SEED_TIMESTAMP,
+                            updated_by=SEED_ACTOR,
                             deleted_at=None,
                             received_from_peer=None,
                             sync_seq=0,
@@ -246,7 +248,7 @@ class ValuesService:
             else:
                 new_halo = existing.halo_rgb
 
-            now = format_utc_us(self._clock.now_utc())
+            now = hlc_next(self._clock.now_utc(), existing.updated_at)
             updated = replace(
                 existing,
                 keyword=keyword.strip() if keyword is not None else existing.keyword,
@@ -273,7 +275,7 @@ class ValuesService:
             existing = self._repo.get_value(value_id)
             if existing is None or existing.deleted_at is not None:
                 raise NotFoundError(f"CoreValue not found: {value_id}")
-            now = format_utc_us(self._clock.now_utc())
+            now = hlc_next(self._clock.now_utc(), existing.updated_at)
             self._repo.save_value(
                 replace(
                     existing,
@@ -358,7 +360,7 @@ class ValuesService:
             existing = self._repo.get_scenario(scenario_id)
             if existing is None or existing.deleted_at is not None:
                 raise NotFoundError(f"ValueScenario not found: {scenario_id}")
-            now = format_utc_us(self._clock.now_utc())
+            now = hlc_next(self._clock.now_utc(), existing.updated_at)
             updated = replace(
                 existing,
                 kind=kind if kind is not None else existing.kind,
@@ -379,7 +381,7 @@ class ValuesService:
             existing = self._repo.get_scenario(scenario_id)
             if existing is None or existing.deleted_at is not None:
                 raise NotFoundError(f"ValueScenario not found: {scenario_id}")
-            now = format_utc_us(self._clock.now_utc())
+            now = hlc_next(self._clock.now_utc(), existing.updated_at)
             self._repo.save_scenario(
                 replace(
                     existing,
@@ -433,7 +435,7 @@ class ValuesService:
             existing = self._repo.get_filament(filament_id)
             if existing is None or existing.deleted_at is not None:
                 raise NotFoundError(f"ValueFilament not found: {filament_id}")
-            now = format_utc_us(self._clock.now_utc())
+            now = hlc_next(self._clock.now_utc(), existing.updated_at)
             self._repo.save_filament(
                 replace(
                     existing,

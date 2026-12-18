@@ -124,6 +124,76 @@ REQUIRED_SYNC_COLUMNS: dict[str, tuple[str, bool]] = {
 }
 
 _AUTOINCREMENT_RE = re.compile(r"\bAUTOINCREMENT\b", re.IGNORECASE)
+_FORBIDDEN_SQL_TIME_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(r"\bCURRENT_TIMESTAMP\b", re.IGNORECASE),
+        "SQL must not use CURRENT_TIMESTAMP (produces space-separated second-precision UTC)",
+    ),
+    (
+        re.compile(r"\b(?:datetime|date|time|strftime)\s*\(\s*['\"]now['\"]", re.IGNORECASE),
+        "SQL must not call SQLite 'now' clock functions (inject ClockPort / format_utc_us)",
+    ),
+    (
+        re.compile(r"['\"]localtime['\"]", re.IGNORECASE),
+        "SQL must not use SQLite 'localtime' modifier (DB stores canonical UTC only)",
+    ),
+    (
+        re.compile(
+            r"\b(?:date|strftime)\s*\(\s*(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*_at\b",
+            re.IGNORECASE,
+        ),
+        "SQL must not group/truncate UTC *_at columns with date()/strftime() (breaks non-UTC local days)",
+    ),
+    (
+        re.compile(
+            r"\bsubstr\s*\(\s*(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*_at\s*,",
+            re.IGNORECASE,
+        ),
+        "SQL must not slice UTC *_at columns with substr() (breaks non-UTC local days)",
+    ),
+)
+_WALL_CLOCK_ALLOWED_MODULES = frozenset({"lifeprism.shared.time"})
+# Frozen list of legacy tables created in migrations 0001..0012 before strict GLOB checks were
+# standardized; any NEW table introduced in future migrations must declare a 27-char canonical UTC
+# GLOB CHECK constraint on every *_at column.
+_LEGACY_TABLES_WITHOUT_STRICT_UTC_GLOB = frozenset(
+    {
+        "schema_migrations",
+        "local_meta",
+        "sync_peer_cursors",
+        "sync_paired_peers",
+        "diary",
+        "diary_conflict_copies",
+        "diary_file_mirror_state",
+        "diary_mirror_outbox",
+        "media_attachments",
+        "mood_entries",
+        "mood_words",
+        "mood_factors",
+        "core_values",
+        "value_scenarios",
+        "value_filaments",
+        "commitments",
+        "custom_record_types",
+        "custom_records",
+        "window_activity",
+        "screen_captures",
+        "activity_categories",
+        "activity_labels",
+        "activity_mappings",
+        "activity_descriptions",
+        "activity_queue",
+        "activity_reviews",
+        "chat_sessions",
+        "chat_turns",
+        "chat_runs",
+    }
+)
+_CANONICAL_UTC_GLOB_SNIPPET = "????-??-??T??:??:??.??????Z"
+_SQL_KEYWORDS_HINT_RE = re.compile(
+    r"\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE\s+TABLE|ALTER\s+TABLE|WHERE|GROUP\s+BY)\b",
+    re.IGNORECASE,
+)
 
 
 def _iter_python_modules() -> list[tuple[str, Path, bool]]:
@@ -495,6 +565,34 @@ def _check_tls_and_httpx_security_ast(tree: ast.AST, mod_name: str) -> list[str]
     return violations
 
 
+def _check_forbidden_sql_time_literals(tree: ast.AST, mod_name: str) -> list[str]:
+    """Scan Python string literals that look like SQL for dangerous SQLite time traps."""
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Constant) and isinstance(node.value, str)):
+            continue
+        text = node.value
+        if not _SQL_KEYWORDS_HINT_RE.search(text):
+            continue
+        for pattern, msg in _FORBIDDEN_SQL_TIME_PATTERNS:
+            if pattern.search(text):
+                violations.append(f"{mod_name}:{node.lineno} {msg}")
+    return violations
+
+
+def _check_sql_file_time_traps(sql_path: Path) -> list[str]:
+    """Scan raw .sql migration files (excluding comments) for forbidden SQLite time constructs."""
+    raw = sql_path.read_text(encoding="utf-8")
+    # Strip SQL line/block comments while preserving string literals (so 'now'/'localtime' stay visible).
+    no_block = re.sub(r"/\*.*?\*/", " ", raw, flags=re.DOTALL)
+    no_comments = re.sub(r"--[^\n]*", " ", no_block)
+    violations: list[str] = []
+    for pattern, msg in _FORBIDDEN_SQL_TIME_PATTERNS:
+        if pattern.search(no_comments):
+            violations.append(f"{sql_path.name}: {msg}")
+    return violations
+
+
 def _check_module_source(
     mod_name: str,
     source: str,
@@ -506,6 +604,9 @@ def _check_module_source(
     parts = mod_name.split(".")
     violations: list[str] = []
     violations.extend(_check_tls_and_httpx_security_ast(tree, mod_name))
+    violations.extend(_check_forbidden_sql_time_literals(tree, mod_name))
+    if mod_name not in _WALL_CLOCK_ALLOWED_MODULES:
+        violations.extend(_check_forbidden_wall_clock_calls(tree, mod_name))
 
     # 1. shared/ must stay completely free of outer layers, frameworks, and dynamic imports.
     if _matches_prefix(mod_name, "lifeprism.shared"):
@@ -567,7 +668,6 @@ def _check_module_source(
         if layer in {"domain", "application", "__init__"}:
             for dyn in dynamic_calls:
                 violations.append(f"{mod_name} ({layer}) must not use dynamic import {dyn!r}")
-            violations.extend(_check_forbidden_wall_clock_calls(tree, mod_name))
 
         for imp in imports:
             if _matches_any_prefix(
@@ -975,6 +1075,20 @@ def _check_syncable_schema_contract(conn: sqlite3.Connection) -> list[str]:
         ddl_clean = _strip_sql_comments_and_strings(str(row["sql"] or ""))
         if _AUTOINCREMENT_RE.search(ddl_clean):
             errors.append(f"Table {name!r} uses forbidden AUTOINCREMENT primary key")
+        raw_ddl = str(row["sql"] or "")
+        quoted_any = name.replace('"', '""')
+        any_cols = [
+            str(c["name"]) for c in conn.execute(f'PRAGMA table_info("{quoted_any}")').fetchall()
+        ]
+        if name not in _LEGACY_TABLES_WITHOUT_STRICT_UTC_GLOB:
+            for col_name in any_cols:
+                if col_name.endswith("_at") and not (
+                    _CANONICAL_UTC_GLOB_SNIPPET in raw_ddl and col_name in raw_ddl
+                ):
+                    errors.append(
+                        f"New table {name!r} column {col_name!r} must declare a canonical 27-char "
+                        f"UTC GLOB CHECK constraint ({_CANONICAL_UTC_GLOB_SNIPPET!r})"
+                    )
         if name in LOCAL_ONLY_TABLES:
             continue
 
@@ -1151,3 +1265,145 @@ def test_adapter_security_baseline_defaults_enforced(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="loopback host"):
         RuntimeConfig(settings=settings, local_host=DEFAULT_SYNC_BIND_HOST)
+
+
+def test_sql_migrations_and_time_guards_catch_all_bypass_patterns() -> None:
+    """Enforce zero SQLite time traps in real migrations and verify AST/SQL guard negative cases."""
+    migrations_dir = SRC_ROOT / "infra" / "db" / "migrations"
+    sql_violations: list[str] = []
+    for sql_file in sorted(migrations_dir.glob("*.sql")):
+        sql_violations.extend(_check_sql_file_time_traps(sql_file))
+    assert not sql_violations, "SQL migration time violations:\n" + "\n".join(sql_violations)
+
+    # Negative self-tests for global wall-clock guard (covers adapters/ & infra/ too)
+    assert _check_module_source(
+        "lifeprism.adapters.sync.tls",
+        "from datetime import UTC, datetime\nnow = datetime.now(UTC)\n",
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.diary.infra.repo",
+        "from datetime import date\ntoday = date.today()\n",
+    )
+    assert not _check_module_source(
+        "lifeprism.shared.time",
+        "from datetime import UTC, datetime\nnow = datetime.now(UTC)\n",
+    )
+
+    # Negative self-tests for SQLite UTC truncation / localtime / CURRENT_TIMESTAMP traps
+    assert _check_module_source(
+        "lifeprism.contexts.mood.infra.repo",
+        'SQL = "SELECT * FROM mood_entries WHERE date(occurred_at) = ?"\n',
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.mood.infra.repo",
+        'SQL = "SELECT substr(m.created_at, 1, 10) FROM mood_entries m"\n',
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.diary.infra.repo",
+        "SQL = \"UPDATE diary SET updated_at = datetime('now', 'localtime')\"\n",
+    )
+    assert _check_module_source(
+        "lifeprism.contexts.diary.infra.repo",
+        'SQL = "CREATE TABLE x (created_at TEXT DEFAULT CURRENT_TIMESTAMP)"\n',
+    )
+
+    # Negative self-test: new tables without strict canonical UTC GLOB CHECK must fail schema check
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute(
+            """
+            CREATE TABLE future_events (
+                id TEXT PRIMARY KEY NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                deleted_at TEXT,
+                received_from_peer TEXT,
+                sync_seq INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX idx_future_events_seq ON future_events(sync_seq)")
+        schema_errors = _check_syncable_schema_contract(conn)
+        assert any("future_events" in e and "GLOB CHECK" in e for e in schema_errors)
+    finally:
+        conn.close()
+
+
+def test_openapi_time_fields_declare_explicit_format_or_unit(tmp_path: Path) -> None:
+    """Every date/timestamp field and query/path parameter in Local OpenAPI must carry format/unit."""
+    from typing import cast
+
+    from lifeprism.adapters.http import create_http_app
+    from lifeprism.adapters.http.openapi import build_canonical_local_openapi
+
+    settings = Settings.for_testing(tmp_path, device_prefix="oa")
+    with AppContainer.build(settings, enable_diary_mirror=False) as app_container:
+        app = create_http_app(app_container, allow_insecure_no_auth=True)
+        spec = build_canonical_local_openapi(app)
+
+    def _has_time_metadata(schema_obj: dict[str, object]) -> bool:
+        if schema_obj.get("format") in {"date", "date-time"} or "x-unit" in schema_obj:
+            return True
+        any_of = schema_obj.get("anyOf")
+        if isinstance(any_of, list):
+            branches = cast(list[object], any_of)
+            for branch in branches:
+                if isinstance(branch, dict):
+                    branch_dict = cast(dict[str, object], branch)
+                    if (
+                        branch_dict.get("format") in {"date", "date-time"}
+                        or "x-unit" in branch_dict
+                    ):
+                        return True
+        return False
+
+    def _is_time_field_name(name: str) -> bool:
+        return name in {"date", "at"} or name.endswith(("_at", "_date", "_time"))
+
+    missing: list[str] = []
+    components = cast(dict[str, object], spec.get("components", {}))
+    schemas = cast(dict[str, object], components.get("schemas", {}))
+    for model_name, model_def in schemas.items():
+        if not isinstance(model_def, dict):
+            continue
+        model_dict = cast(dict[str, object], model_def)
+        raw_props = model_dict.get("properties", {})
+        if not isinstance(raw_props, dict):
+            continue
+        props = cast(dict[str, object], raw_props)
+        for prop_name, prop_schema in props.items():
+            if not _is_time_field_name(prop_name):
+                continue
+            if isinstance(prop_schema, dict):
+                prop_dict = cast(dict[str, object], prop_schema)
+                if not _has_time_metadata(prop_dict):
+                    missing.append(f"schema {model_name}.{prop_name}")
+
+    paths = cast(dict[str, object], spec.get("paths", {}))
+    for path_key, path_item in paths.items():
+        if not isinstance(path_item, dict):
+            continue
+        path_dict = cast(dict[str, object], path_item)
+        for method, operation in path_dict.items():
+            if not isinstance(operation, dict):
+                continue
+            op_dict = cast(dict[str, object], operation)
+            raw_params = op_dict.get("parameters", [])
+            if not isinstance(raw_params, list):
+                continue
+            for param in cast(list[object], raw_params):
+                if not isinstance(param, dict):
+                    continue
+                param_dict = cast(dict[str, object], param)
+                pname = str(param_dict.get("name", ""))
+                pschema = param_dict.get("schema", {})
+                if _is_time_field_name(pname) and isinstance(pschema, dict):
+                    pschema_dict = cast(dict[str, object], pschema)
+                    if not _has_time_metadata(pschema_dict):
+                        missing.append(f"param {method.upper()} {path_key} ({pname})")
+
+    assert not missing, "OpenAPI time/date fields missing format/x-unit metadata:\n" + "\n".join(
+        missing
+    )

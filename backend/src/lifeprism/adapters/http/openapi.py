@@ -43,9 +43,61 @@ def _as_str_dict(value: object) -> dict[str, object] | None:
     return {str(k): v for k, v in raw.items()}
 
 
+_UTC_FIELD_OVERRIDES: dict[tuple[str, str], dict[str, str]] = {
+    ("ActivityEntry", "started_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
+    ("ActivityEntry", "ended_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
+    ("Turn", "created_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
+    ("SyncEvent", "at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
+    ("PairingImage", "expires_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
+}
+
+
+def _apply_domain_time_schema_metadata(schema: dict[str, Any]) -> None:
+    """Attach canonical UTC OpenAPI metadata onto pure-domain dataclass schemas."""
+    components = _as_str_dict(schema.get("components"))
+    if components is None:
+        return
+    schemas = _as_str_dict(components.get("schemas"))
+    if schemas is None:
+        return
+    for (model_name, field_name), meta in _UTC_FIELD_OVERRIDES.items():
+        model = schemas.get(model_name)
+        if not isinstance(model, dict):
+            continue
+        model_dict = cast(dict[str, object], model)
+        props = model_dict.get("properties")
+        if not isinstance(props, dict):
+            continue
+        props_dict = cast(dict[str, object], props)
+        prop = props_dict.get(field_name)
+        if isinstance(prop, dict):
+            cast(dict[str, object], prop).update(meta)
+
+
 def build_canonical_local_openapi(app: FastAPI) -> dict[str, Any]:
     """Export a deterministic Local API OpenAPI dict with strictly unique operationIds."""
     raw_schema: dict[str, Any] = copy.deepcopy(app.openapi())
+    _apply_domain_time_schema_metadata(raw_schema)
     raw_paths = raw_schema.get("paths")
     if not isinstance(raw_paths, dict):
         raise ValueError("Generated OpenAPI schema is missing a valid 'paths' object")

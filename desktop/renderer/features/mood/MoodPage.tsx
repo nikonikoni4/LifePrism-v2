@@ -101,6 +101,11 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
   const [selectedFactors, setSelectedFactors] = useState<string[]>([]);
   const [note, setNote] = useState<string>('');
   const [occurredAtInput, setOccurredAtInput] = useState<string>(() => toDateTimeLocalInputValue());
+  const [occurredAtTouched, setOccurredAtTouched] = useState<boolean>(false);
+  const [editingOriginalOccurredAt, setEditingOriginalOccurredAt] = useState<{
+    raw: string;
+    input: string;
+  } | null>(null);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
   const [draftEntryId, setDraftEntryId] = useState<string>(() => generateDraftEntryId());
 
@@ -194,6 +199,8 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
       setSelectedFactors([]);
       setNote('');
       setOccurredAtInput(toDateTimeLocalInputValue());
+      setOccurredAtTouched(false);
+      setEditingOriginalOccurredAt(null);
       setStep('score');
       setEditingEntryId(null);
       setSaveError(null);
@@ -265,8 +272,17 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
     if (createEntryMutation.isPending || updateEntryMutation.isPending) return;
     setSaveError(null);
 
-    const occurredIso =
-      mode === 'full' ? (dateTimeLocalInputToIso(occurredAtInput) ?? undefined) : undefined;
+    let occurredIso: string | undefined;
+    if (mode === 'full') {
+      if (editingEntryId) {
+        occurredIso =
+          editingOriginalOccurredAt && occurredAtInput === editingOriginalOccurredAt.input
+            ? editingOriginalOccurredAt.raw
+            : (dateTimeLocalInputToIso(occurredAtInput) ?? undefined);
+      } else if (occurredAtTouched) {
+        occurredIso = dateTimeLocalInputToIso(occurredAtInput) ?? undefined;
+      }
+    }
     const wordsToSave = mode === 'quick' ? [] : selectedWords;
     const factorsToSave = mode === 'quick' ? [] : selectedFactors;
     const contentToSave = mode === 'quick' ? '' : note;
@@ -314,7 +330,10 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
     setSelectedWords([...entry.mood_words]);
     setSelectedFactors([...entry.factors]);
     setNote(entry.content);
-    setOccurredAtInput(toDateTimeLocalInputValue(entry.occurred_at));
+    const inputValue = toDateTimeLocalInputValue(entry.occurred_at);
+    setOccurredAtInput(inputValue);
+    setOccurredAtTouched(false);
+    setEditingOriginalOccurredAt({ raw: entry.occurred_at, input: inputValue });
     setHasInteracted(true);
     setSaveError(null);
     setView('present');
@@ -855,7 +874,12 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
                 <button
                   type="button"
                   data-testid="mood-step2-next-btn"
-                  onClick={() => setStep('write')}
+                  onClick={() => {
+                    if (!editingEntryId && !occurredAtTouched) {
+                      setOccurredAtInput(toDateTimeLocalInputValue());
+                    }
+                    setStep('write');
+                  }}
                   className="min-h-[42px] px-8 py-2 rounded-md text-xs sm:text-sm tracking-[0.18em] shadow-md hover:opacity-90 transition-opacity cursor-pointer"
                   style={{
                     backgroundColor: ink.buttonBg,
@@ -918,7 +942,10 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
                       type="datetime-local"
                       aria-label="发生时间"
                       value={occurredAtInput}
-                      onChange={(e) => setOccurredAtInput(e.target.value)}
+                      onChange={(e) => {
+                        setOccurredAtInput(e.target.value);
+                        setOccurredAtTouched(true);
+                      }}
                       className="bg-transparent border-none text-[11px] focus:outline-none cursor-pointer tabular-score"
                     />
                   </label>

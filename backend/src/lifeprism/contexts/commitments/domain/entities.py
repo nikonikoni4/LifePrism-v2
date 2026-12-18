@@ -7,6 +7,7 @@ from lifeprism.shared import (
     InstanceId,
     UtcTimestamp,
     ValidationError,
+    parse_utc_us,
     require_identifier,
 )
 
@@ -54,3 +55,10 @@ class Commitment:
             )
         if isinstance(self.sync_seq, bool) or self.sync_seq < 0:
             raise ValidationError("sync_seq must be >= 0", code="INVALID_SYNC_SEQ")
+        try:
+            parse_utc_us(self.created_at)
+            parse_utc_us(self.updated_at)
+            if self.deleted_at is not None:
+                parse_utc_us(self.deleted_at)
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_TIMESTAMP") from exc

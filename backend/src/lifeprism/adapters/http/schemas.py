@@ -1,9 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Self
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt, StrictStr, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 from lifeprism.contexts.diary.application import DiaryDeleteResult, DiarySaveResult
 from lifeprism.contexts.diary.domain import (
@@ -21,6 +29,70 @@ from lifeprism.contexts.sync.domain import (
     PairingChallenge,
 )
 from lifeprism.shared import ExpectedVersion, InstanceId, ResourceState
+
+# Semantic OpenAPI time/date annotations (kept in adapter layer; runtime coercion unchanged).
+LocalDateField = Annotated[
+    str,
+    Field(
+        json_schema_extra={
+            "format": "date",
+            "x-timezone": "local",
+            "description": "Local civil calendar date (YYYY-MM-DD).",
+        }
+    ),
+]
+StrictLocalDateField = Annotated[
+    StrictStr,
+    Field(
+        json_schema_extra={
+            "format": "date",
+            "x-timezone": "local",
+            "description": "Local civil calendar date (YYYY-MM-DD).",
+        }
+    ),
+]
+CanonicalUtcField = Annotated[
+    str,
+    Field(
+        json_schema_extra={
+            "format": "date-time",
+            "x-timezone": "UTC",
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+        }
+    ),
+]
+OffsetTimestampField = Annotated[
+    StrictStr,
+    Field(
+        json_schema_extra={
+            "format": "date-time",
+            "x-timezone": "offset-or-UTC",
+            "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+        }
+    ),
+]
+OffsetTimestampStrField = Annotated[
+    str,
+    Field(
+        json_schema_extra={
+            "format": "date-time",
+            "x-timezone": "offset-or-UTC",
+            "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+        }
+    ),
+]
+UtcEpochMsField = Annotated[
+    int,
+    Field(
+        ge=0,
+        le=253402300799999,
+        json_schema_extra={
+            "x-unit": "milliseconds",
+            "x-timezone": "UTC",
+            "description": "Unix epoch timestamp in UTC milliseconds.",
+        },
+    ),
+]
 
 
 class HealthResponse(BaseModel):
@@ -78,12 +150,12 @@ class DiarySaveRequest(BaseModel):
 
 
 class DiaryResponse(BaseModel):
-    date: str
+    date: LocalDateField
     content_md: str
     content_hash: str
     word_count: int
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
     updated_by: str
     sync_seq: int
     instance_id: str
@@ -133,12 +205,12 @@ class DiarySaveResponse(DiaryResponse):
 
 
 class DiaryDeleteResponse(BaseModel):
-    date: str
+    date: LocalDateField
     deleted: bool
     resource_state: ResourceState
     sync_seq: int
     instance_id: str
-    deleted_at: str | None = None
+    deleted_at: CanonicalUtcField | None = None
     mirror_status: MirrorStatus = "disabled"
     mirror_error_code: str | None = None
     mirror_error: str | None = None
@@ -160,15 +232,15 @@ class DiaryDeleteResponse(BaseModel):
 
 class DiaryConflictResponse(BaseModel):
     id: str
-    diary_date: str
+    diary_date: LocalDateField
     content_md: str
     content_hash: str
     source_device: str
-    source_updated_at: str
-    resolved_at: str | None
+    source_updated_at: CanonicalUtcField
+    resolved_at: CanonicalUtcField | None
     is_resolved: bool
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
 
     @classmethod
     def from_entity(cls, conflict: DiaryConflictCopy) -> DiaryConflictResponse:
@@ -189,7 +261,7 @@ class DiaryConflictResponse(BaseModel):
 class MirrorReconcileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    date: StrictStr | None = None
+    date: StrictLocalDateField | None = None
     force: StrictBool = False
 
 
@@ -209,10 +281,10 @@ class MediaAttachmentResponse(BaseModel):
     size_bytes: int
     sort_order: int
     transcript_text: str | None
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
     updated_by: str
-    deleted_at: str | None
+    deleted_at: CanonicalUtcField | None
     sync_seq: int
 
     @classmethod
@@ -261,7 +333,7 @@ class MoodEntryCreateRequest(BaseModel):
     mood_words: list[StrictStr] = []
     factors: list[StrictStr] = []
     content: StrictStr = ""
-    occurred_at: StrictStr | None = None
+    occurred_at: OffsetTimestampField | None = None
 
 
 class MoodEntryUpdateRequest(BaseModel):
@@ -271,7 +343,7 @@ class MoodEntryUpdateRequest(BaseModel):
     mood_words: list[StrictStr] | None = None
     factors: list[StrictStr] | None = None
     content: StrictStr | None = None
-    occurred_at: StrictStr | None = None
+    occurred_at: OffsetTimestampField | None = None
 
 
 class MoodEntryResponse(BaseModel):
@@ -280,9 +352,9 @@ class MoodEntryResponse(BaseModel):
     mood_words: list[str]
     factors: list[str]
     content: str
-    occurred_at: str
-    created_at: str
-    updated_at: str
+    occurred_at: CanonicalUtcField
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
     updated_by: str
     sync_seq: int
 
@@ -334,8 +406,8 @@ class MoodWordResponse(BaseModel):
     color: str
     suggested_score: int
     sort_order: int
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
     sync_seq: int
 
     @classmethod
@@ -371,8 +443,8 @@ class MoodFactorResponse(BaseModel):
     id: str
     name: str
     sort_order: int
-    created_at: str
-    updated_at: str
+    created_at: CanonicalUtcField
+    updated_at: CanonicalUtcField
     sync_seq: int
 
     @classmethod
@@ -404,7 +476,7 @@ class PairingChallengeResponse(BaseModel):
     pair_code: str
     host_instance_id: str
     protocol_version: int
-    expires_at: str
+    expires_at: CanonicalUtcField
     cert_fingerprint: str | None
 
     @classmethod
@@ -424,9 +496,9 @@ class PairedPeerResponse(BaseModel):
     peer_id: str
     peer_instance_id: str
     display_name: str
-    created_at: str
-    last_seen_at: str | None
-    revoked_at: str | None
+    created_at: CanonicalUtcField
+    last_seen_at: CanonicalUtcField | None
+    revoked_at: CanonicalUtcField | None
     is_revoked: bool
 
     @classmethod

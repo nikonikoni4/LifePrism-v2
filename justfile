@@ -45,6 +45,7 @@ check-all:
     pnpm --dir desktop run typecheck
     pnpm --dir desktop run lint
     pnpm --dir desktop run test
+    pnpm --dir desktop run test:tz
     pnpm --dir desktop run build
 
 # Start local Windows development environment against isolated .local/ data

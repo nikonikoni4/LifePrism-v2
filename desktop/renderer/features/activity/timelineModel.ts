@@ -48,8 +48,10 @@ export function groupLogsByHour(logs: ActivityLogItem[], day: string) {
 export function getHourEventStyle(log: ActivityLogItem, hour: number, day: string) {
   const start = hourAt(day, hour),
     end = hourAt(day, hour + 1);
-  const left = (Math.max(0, log.start - start) * 100) / (end - start);
-  const width = (overlap(log, start, end) * 100000) / (end - start);
+  const span = end - start;
+  if (span <= 0) return { left: '0%', width: '0%' };
+  const left = (Math.max(0, log.start - start) * 100) / span;
+  const width = (overlap(log, start, end) * 100000) / span;
   return { left: left + '%', width: Math.min(100 - left, Math.max(width, 0.5)) + '%' };
 }
 export function blocks(

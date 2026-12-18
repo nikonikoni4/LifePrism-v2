@@ -38,8 +38,26 @@ router = APIRouter(prefix="/api/v1/mood", tags=["mood"])
 @router.get("/entries", response_model=list[MoodEntryResponse])
 def list_mood_entries(
     container: ContainerDep,
-    start_time: Annotated[str | None, Query()] = None,
-    end_time: Annotated[str | None, Query()] = None,
+    start_time: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 "
+                "(Z or ±HH:MM), normalized to canonical UTC."
+            ),
+            json_schema_extra={"format": "date-time", "x-timezone": "offset-or-UTC"},
+        ),
+    ] = None,
+    end_time: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware "
+                "ISO-8601 (Z or ±HH:MM), normalized to canonical UTC."
+            ),
+            json_schema_extra={"format": "date-time", "x-timezone": "offset-or-UTC"},
+        ),
+    ] = None,
     keyword: Annotated[str | None, Query()] = None,
     mood_word: Annotated[str | None, Query()] = None,
     factor: Annotated[str | None, Query()] = None,

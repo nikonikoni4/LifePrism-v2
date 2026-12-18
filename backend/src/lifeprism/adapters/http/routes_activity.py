@@ -6,6 +6,7 @@ from fastapi import APIRouter
 from pydantic import Field
 
 from lifeprism.adapters.http.routes_sync_admin import ContainerDep
+from lifeprism.adapters.http.schemas import UtcEpochMsField
 from lifeprism.contexts.activity.application.review import (
     ActivityCategory,
     ActivityEntry,
@@ -18,7 +19,7 @@ from lifeprism.shared.time import epoch_ns_to_utc
 
 router = APIRouter(prefix="/api/v1/activity", tags=["activity"])
 Key = Annotated[str, Field(min_length=1, max_length=128)]
-Millis = Annotated[int, Field(ge=0, le=253402300799999)]
+Millis = UtcEpochMsField
 
 
 class PageFilter(LocalModel):

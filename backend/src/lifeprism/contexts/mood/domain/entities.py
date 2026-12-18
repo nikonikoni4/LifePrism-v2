@@ -4,10 +4,12 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import cast
 
 from lifeprism.shared import (
+    SEED_ACTOR,
+    SEED_TIMESTAMP,
     InstanceId,
     InvalidTransitionError,
     UtcTimestamp,
@@ -15,6 +17,7 @@ from lifeprism.shared import (
     hlc_next,
     new_uuid7,
     normalize_lf,
+    normalize_utc_us,
     parse_utc_us,
     require_identifier,
     require_sqlite_non_neg_int,
@@ -27,8 +30,8 @@ MAX_TAGS_PER_ENTRY = 50
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-f]{6}$")
 _ICON_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
 
-SEED_TIMESTAMP = UtcTimestamp("2000-01-01T00:00:00.000000Z")
-SEED_ACTOR = InstanceId("seed#000000000000")
+# Re-exported for backwards compatibility; canonical definitions live in lifeprism.shared.time.
+__all_seed__ = (SEED_TIMESTAMP, SEED_ACTOR)
 
 # Deterministic presets aligned with LifeWatch-AI defaults (sort_order ASC: 0 = first).
 DEFAULT_MOOD_WORDS_PRESETS: tuple[tuple[str, str, str, str, int, int], ...] = (
@@ -143,17 +146,7 @@ def normalize_occurred_at(raw: str | None, *, fallback_utc: datetime) -> UtcTime
     """Normalize any timezone-aware ISO-8601 timestamp to canonical UTC microseconds."""
     if raw is None:
         return format_utc_us(fallback_utc)
-    require_valid_utf8(raw, "occurred_at")
-    cleaned = raw.strip()
-    if not cleaned:
-        raise ValueError("occurred_at must not be empty")
-    try:
-        dt = datetime.fromisoformat(cleaned)
-    except ValueError as exc:
-        raise ValueError(f"Invalid ISO-8601 occurred_at timestamp: {raw!r}") from exc
-    if dt.tzinfo is None or dt.utcoffset() is None:
-        raise ValueError(f"occurred_at must include timezone offset or 'Z', got {raw!r}")
-    return format_utc_us(dt.astimezone(UTC))
+    return normalize_utc_us(raw, field_name="occurred_at")
 
 
 @dataclass(frozen=True, slots=True)

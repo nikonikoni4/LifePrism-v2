@@ -135,10 +135,9 @@ class SessionPresist:
                 data.type == text_chunk_records[-1].data.type
                 and data.index == text_chunk_records[-1].data.index
             ):
-                # 追加
-                text_chunk_records[-1].data.dt.append(
-                    (record.timestamp - last_record.timestamp).total_seconds() * 1000
-                )
+                # 追加（非负整数毫秒，防止 NTP 时钟回拨导致负间隔）
+                delta_ms = int((record.timestamp - last_record.timestamp).total_seconds() * 1000)
+                text_chunk_records[-1].data.dt.append(max(0, delta_ms))
                 text_chunk_records[-1].source_event_seqs.append(record.seq)
                 if data.type == "tool-call":
                     # 组首片段可能只带 id/name（args 为 None），追加前先把列表建出来；

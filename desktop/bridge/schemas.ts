@@ -3,9 +3,45 @@ import { z } from 'zod';
 export const DIARY_MAX_CONTENT_CHARS = 500_000;
 export const DRAFT_MAX_CONTENT_CHARS = 600_000;
 
+export function isValidLocalCalendarDate(raw: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const parts = raw.split('-').map(Number);
+  const year = parts[0] ?? 0;
+  const month = parts[1] ?? 0;
+  const day = parts[2] ?? 0;
+  const probe = new Date(year, month - 1, day);
+  return probe.getFullYear() === year && probe.getMonth() === month - 1 && probe.getDate() === day;
+}
+
 export const localDateSchema = z
   .string()
-  .regex(/^\d{4}-\d{2}-\d{2}$/, '日期必须为 YYYY-MM-DD 格式');
+  .regex(/^\d{4}-\d{2}-\d{2}$/, '日期必须为 YYYY-MM-DD 格式')
+  .refine(isValidLocalCalendarDate, '日期必须是合法的公历日期');
+
+const CANONICAL_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/;
+const OFFSET_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isValidIsoInstant(raw: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(raw);
+  if (!match) return false;
+  const y = Number(match[1]);
+  const m = Number(match[2]);
+  const d = Number(match[3]);
+  const hh = Number(match[4]);
+  const mm = Number(match[5]);
+  const ss = Number(match[6]);
+  if (hh > 23 || mm > 59 || ss > 59) return false;
+  const cal = new Date(Date.UTC(y, m - 1, d));
+  if (cal.getUTCFullYear() !== y || cal.getUTCMonth() !== m - 1 || cal.getUTCDate() !== d) {
+    return false;
+  }
+  return !Number.isNaN(Date.parse(raw));
+}
+
+export const canonicalUtcSchema = z
+  .string()
+  .regex(CANONICAL_UTC_RE, '时间戳必须为规范 27 字节 UTC 格式 (YYYY-MM-DDTHH:MM:SS.ffffffZ)')
+  .refine(isValidIsoInstant, '时间戳必须是合法的 UTC 时刻');
 
 export const resourceStateSchema = z.enum(['absent', 'active', 'deleted']);
 
@@ -171,7 +207,10 @@ export const moodScoreSchema = z.number().int().min(0).max(100);
 export const moodLexiconNameSchema = z.string().trim().min(1).max(32);
 export const moodHexColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, '颜色格式必须为 #rrggbb');
 export const moodIconNameSchema = z.string().regex(/^[A-Za-z0-9_-]{1,32}$/, '图标名称不合法');
-export const isoTimestampSchema = z.string().min(10).max(64);
+export const isoTimestampSchema = z
+  .string()
+  .regex(OFFSET_ISO_RE, '时间戳必须为带时区偏移的 ISO-8601 格式 (Z 或 ±HH:MM)')
+  .refine(isValidIsoInstant, '时间戳必须是合法的 ISO-8601 时刻');
 
 export const moodListEntriesSchema = z
   .object({
@@ -292,8 +331,8 @@ export const diaryEntryResponseSchema = z.object({
   content_md: z.string(),
   content_hash: z.string(),
   word_count: safeNonNegIntSchema,
-  created_at: z.string(),
-  updated_at: z.string(),
+  created_at: canonicalUtcSchema,
+  updated_at: canonicalUtcSchema,
   updated_by: z.string(),
   sync_seq: safeNonNegIntSchema,
   instance_id: instanceIdSchema,
@@ -311,7 +350,7 @@ export const diaryDeleteResponseSchema = z.object({
   resource_state: resourceStateSchema,
   sync_seq: safeNonNegIntSchema,
   instance_id: instanceIdSchema,
-  deleted_at: z.string().nullable().optional(),
+  deleted_at: canonicalUtcSchema.nullable().optional(),
   mirror_status: mirrorStatusSchema,
   mirror_error_code: z.string().nullable().optional(),
   mirror_error: z.string().nullable().optional(),
@@ -326,7 +365,7 @@ export const occConflictResponseSchema = z.object({
   expected_instance_id: instanceIdSchema,
   current_state: resourceStateSchema,
   current_sync_seq: safeNonNegIntSchema,
-  deleted_at: z.string().nullable(),
+  deleted_at: canonicalUtcSchema.nullable(),
   latest: diaryEntryResponseSchema.nullable(),
 });
 
@@ -336,11 +375,11 @@ export const diaryConflictCopyResponseSchema = z.object({
   content_md: z.string(),
   content_hash: z.string(),
   source_device: z.string(),
-  source_updated_at: z.string(),
-  resolved_at: z.string().nullable(),
+  source_updated_at: canonicalUtcSchema,
+  resolved_at: canonicalUtcSchema.nullable(),
   is_resolved: z.boolean(),
-  created_at: z.string(),
-  updated_at: z.string(),
+  created_at: canonicalUtcSchema,
+  updated_at: canonicalUtcSchema,
 });
 
 export const mediaAttachmentResponseSchema = z.object({
@@ -354,10 +393,10 @@ export const mediaAttachmentResponseSchema = z.object({
   size_bytes: safeNonNegIntSchema,
   sort_order: safeNonNegIntSchema,
   transcript_text: z.string().nullable(),
-  created_at: z.string(),
-  updated_at: z.string(),
+  created_at: canonicalUtcSchema,
+  updated_at: canonicalUtcSchema,
   updated_by: z.string(),
-  deleted_at: z.string().nullable(),
+  deleted_at: canonicalUtcSchema.nullable(),
   sync_seq: safeNonNegIntSchema,
 });
 
@@ -367,9 +406,9 @@ export const moodEntryResponseSchema = z.object({
   mood_words: z.array(z.string()),
   factors: z.array(z.string()),
   content: z.string(),
-  occurred_at: z.string(),
-  created_at: z.string(),
-  updated_at: z.string(),
+  occurred_at: canonicalUtcSchema,
+  created_at: canonicalUtcSchema,
+  updated_at: canonicalUtcSchema,
   updated_by: z.string(),
   sync_seq: safeNonNegIntSchema,
 });
@@ -381,8 +420,8 @@ export const moodWordResponseSchema = z.object({
   color: z.string(),
   suggested_score: moodScoreSchema,
   sort_order: safeNonNegIntSchema,
-  created_at: z.string(),
-  updated_at: z.string(),
+  created_at: canonicalUtcSchema,
+  updated_at: canonicalUtcSchema,
   sync_seq: safeNonNegIntSchema,
 });
 
@@ -390,8 +429,8 @@ export const moodFactorResponseSchema = z.object({
   id: identifierSchema,
   name: z.string(),
   sort_order: safeNonNegIntSchema,
-  created_at: z.string(),
-  updated_at: z.string(),
+  created_at: canonicalUtcSchema,
+  updated_at: canonicalUtcSchema,
   sync_seq: safeNonNegIntSchema,
 });
 
@@ -433,7 +472,7 @@ export const recordChangeSchema = z.discriminatedUnion('action', [
     action: z.literal('entry'),
     data: z.strictObject({
       type_id: identifierSchema,
-      occurred_at: z.iso.datetime({ precision: 6 }),
+      occurred_at: isoTimestampSchema,
       content_md: z.string().max(100000),
       value_snapshot: z.string().max(1000),
       fields: z.record(fieldKey, z.union([z.string(), z.number()])),

@@ -16,7 +16,6 @@ import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { homeAdapter } from '@renderer/platform/homeAdapter';
 import { registerQuitFlushHandler } from '@renderer/platform/quitFlushRegistry';
 import {
-  getTodayLocalDateKey,
   type PageComponentProps,
   type PageNavContext,
   type NavTarget,
@@ -25,6 +24,7 @@ import { ActivityCard } from './ActivityCard';
 import { DiaryCard, MoodCard, PrincipleCard } from './MindCards';
 import { RecordCard } from './RecordCard';
 import { RecordSettings } from './RecordSettings';
+import { useToday } from '@renderer/shared/time';
 import { Landscape } from '@renderer/shared/ui/Landscape';
 import { useDayPhase } from '@renderer/shared/ui/dayPhase';
 import { Loading } from './Summary';
@@ -48,20 +48,6 @@ function target(widget: Widget, today: string): NavTarget {
         params: {},
       };
   }
-}
-
-function useToday() {
-  const [today, setToday] = useState(() => getTodayLocalDateKey());
-  useEffect(() => {
-    const tick = () => setToday(getTodayLocalDateKey());
-    const timer = setInterval(tick, 30000);
-    window.addEventListener('focus', tick);
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener('focus', tick);
-    };
-  }, []);
-  return today;
 }
 
 function useLeaveGuard(dirty: boolean, busy: boolean) {

@@ -1,4 +1,10 @@
 import type { MoodEntryDto } from '@bridge/types';
+import {
+  dateTimeLocalInputToIso as sharedDateTimeLocalInputToIso,
+  formatLocalDateKey as sharedFormatLocalDateKey,
+  isoToLocalDateKey as sharedIsoToLocalDateKey,
+  toDateTimeLocalInputValue as sharedToDateTimeLocalInputValue,
+} from '@renderer/shared/time';
 
 export type MoodChartScale = 'week' | 'month' | 'year';
 
@@ -20,34 +26,19 @@ export interface TagStatItem {
 }
 
 export function formatLocalDateKey(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return sharedFormatLocalDateKey(date);
 }
 
 export function isoToLocalDateKey(isoUtc: string): string {
-  const dt = new Date(isoUtc);
-  if (Number.isNaN(dt.getTime())) return '';
-  return formatLocalDateKey(dt);
+  return sharedIsoToLocalDateKey(isoUtc);
 }
 
 export function toDateTimeLocalInputValue(isoUtc?: string): string {
-  const dt = isoUtc ? new Date(isoUtc) : new Date();
-  const valid = Number.isNaN(dt.getTime()) ? new Date() : dt;
-  const y = valid.getFullYear();
-  const m = String(valid.getMonth() + 1).padStart(2, '0');
-  const d = String(valid.getDate()).padStart(2, '0');
-  const hh = String(valid.getHours()).padStart(2, '0');
-  const mm = String(valid.getMinutes()).padStart(2, '0');
-  return `${y}-${m}-${d}T${hh}:${mm}`;
+  return sharedToDateTimeLocalInputValue(isoUtc);
 }
 
 export function dateTimeLocalInputToIso(raw: string): string | null {
-  if (!raw.trim()) return null;
-  const dt = new Date(raw);
-  if (Number.isNaN(dt.getTime())) return null;
-  return dt.toISOString();
+  return sharedDateTimeLocalInputToIso(raw);
 }
 
 export function formatShortDateRange(start: Date, end: Date): string {
@@ -124,7 +115,8 @@ export function computeChartWindow(scale: MoodChartScale, anchorDate: Date): Cha
   } else {
     startDate = new Date(anchor.getFullYear(), 0, 1, 0, 0, 0, 0);
     endDate = new Date(anchor.getFullYear(), 11, 31, 23, 59, 59, 999);
-    totalDays = Math.round((endDate.getTime() - startDate.getTime()) / 86_400_000) + 1;
+    const nextYearStart = new Date(anchor.getFullYear() + 1, 0, 1, 0, 0, 0, 0);
+    totalDays = Math.round((nextYearStart.getTime() - startDate.getTime()) / 86_400_000);
 
     for (let month = 0; month < 12; month++) {
       const t = new Date(anchor.getFullYear(), month, 1, 0, 0, 0, 0);

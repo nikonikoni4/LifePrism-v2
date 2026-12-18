@@ -15,6 +15,8 @@ interface FileAnalysis {
   imports: string[];
   hasDynamicNonLiteralImport: boolean;
   accessesGlobalBridge: boolean;
+  hasFrozenTodayMemo: boolean;
+  callsGetTimezoneOffset: boolean;
 }
 
 function collectSourceFiles(dir: string): string[] {
@@ -56,8 +58,36 @@ export function analyzeSourceText(relPath: string, sourceText: string): FileAnal
   const imports: string[] = [];
   let hasDynamicNonLiteralImport = false;
   let accessesGlobalBridge = false;
+  let hasFrozenTodayMemo = false;
+  let callsGetTimezoneOffset = false;
 
   const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === 'useMemo' &&
+      node.arguments.length >= 2
+    ) {
+      const fnArg = node.arguments[0]!;
+      const depsArg = node.arguments[1]!;
+      if (
+        ts.isArrayLiteralExpression(depsArg) &&
+        depsArg.elements.length === 0 &&
+        /getTodayLocalDateKey|formatLocalDateKey|dateKey\s*\(\s*new\s+Date/.test(
+          fnArg.getText(sf),
+        )
+      ) {
+        hasFrozenTodayMemo = true;
+      }
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'getTimezoneOffset'
+    ) {
+      callsGetTimezoneOffset = true;
+    }
+
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       imports.push(node.moduleSpecifier.text);
     } else if (
@@ -122,6 +152,8 @@ export function analyzeSourceText(relPath: string, sourceText: string): FileAnal
     imports,
     hasDynamicNonLiteralImport,
     accessesGlobalBridge,
+    hasFrozenTodayMemo,
+    callsGetTimezoneOffset,
   };
 }
 
@@ -182,6 +214,26 @@ export function checkArchitectureViolations(files: readonly FileAnalysis[]): str
     if ((isRenderer || isBridge) && hasDynamicNonLiteralImport) {
       violations.push(
         `${relPath}: non-literal dynamic import() is forbidden in renderer/bridge to preserve static boundary checks`,
+      );
+    }
+
+    if (
+      isRenderer &&
+      relPath !== 'renderer/shared/time.ts' &&
+      file.hasFrozenTodayMemo
+    ) {
+      violations.push(
+        `${relPath}: freezing today's local date inside useMemo(..., []) breaks tray midnight rollover; use useToday() from @renderer/shared/time`,
+      );
+    }
+
+    if (
+      isRenderer &&
+      relPath !== 'renderer/shared/time.ts' &&
+      file.callsGetTimezoneOffset
+    ) {
+      violations.push(
+        `${relPath}: manual getTimezoneOffset() arithmetic is forbidden outside renderer/shared/time.ts`,
       );
     }
 
@@ -369,6 +421,14 @@ describe('Desktop architecture dependency boundaries (P2-01 / AR-01)', () => {
         'main/bad.ts',
         `import { AppShell } from '../renderer/app/AppShell';\nexport { AppShell };`,
       ),
+      analyzeSourceText(
+        'renderer/features/diary/FrozenToday.tsx',
+        [
+          `import { useMemo } from 'react';`,
+          `import { getTodayLocalDateKey } from '@renderer/shared/time';`,
+          `export function Bad() { const today = useMemo(() => getTodayLocalDateKey(), []); const off = new Date().getTimezoneOffset(); return String(today) + off; }`,
+        ].join('\n'),
+      ),
     ];
 
     const violations = checkArchitectureViolations(synthetic);
@@ -381,5 +441,7 @@ describe('Desktop architecture dependency boundaries (P2-01 / AR-01)', () => {
     expect(violations.some((v) => v.includes('AppShell.tsx') && v.includes('deep private import'))).toBe(true);
     expect(violations.some((v) => v.includes('preload/bad.ts: preload must not import main/'))).toBe(true);
     expect(violations.some((v) => v.includes('main/bad.ts: main must not import renderer/'))).toBe(true);
+    expect(violations.some((v) => v.includes('FrozenToday.tsx') && v.includes('useToday()'))).toBe(true);
+    expect(violations.some((v) => v.includes('FrozenToday.tsx') && v.includes('getTimezoneOffset()'))).toBe(true);
   });
 });

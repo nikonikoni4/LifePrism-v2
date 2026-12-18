@@ -85,3 +85,125 @@ def test_values_universe_lazy_presets_and_crud(tmp_path: Path) -> None:
 
         assert client.delete(f"/api/v1/values/scenarios/{sc_id}").status_code == 204
         assert client.delete(f"/api/v1/values/{val_id}").status_code == 204
+
+
+def test_values_presets_use_fixed_seed_timestamp_and_updates_are_hlc_monotonic(
+    tmp_path: Path,
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    import pytest
+
+    from lifeprism.contexts.values.domain import CoreValue, ValueFilament, ValueScenario
+    from lifeprism.shared import InstanceId, UtcTimestamp, ValidationError, format_utc_us
+
+    class _MutableClock:
+        def __init__(self, initial: datetime) -> None:
+            self.current = initial
+
+        def now_utc(self) -> datetime:
+            return self.current
+
+    base_time = datetime(2026, 6, 1, 10, 0, 0, tzinfo=UTC)
+    clock = _MutableClock(base_time)
+
+    # 1. Domain entities must reject non-canonical UTC timestamps
+    with pytest.raises(ValidationError):
+        CoreValue(
+            id="v1",
+            roman="I",
+            keyword="自由",
+            english="Freedom",
+            essence="x",
+            accent="#2B4C6F",
+            halo_rgb="43, 76, 111",
+            world_x=0.0,
+            world_y=0.0,
+            world_z=1.0,
+            mobile_x=0.0,
+            mobile_y=0.0,
+            sort_order=0,
+            created_at=UtcTimestamp("2026-06-01T10:00:00+00:00"),
+            updated_at=UtcTimestamp("2026-06-01T10:00:00.000000Z"),
+            updated_by=InstanceId("win#a"),
+        )
+    with pytest.raises(ValidationError):
+        ValueScenario(
+            id="s1",
+            value_id="v1",
+            kind="situation",
+            context="ctx",
+            commitment="cmt",
+            practice="",
+            quadrant=0,
+            sort_order=0,
+            created_at=UtcTimestamp("2026-06-01T10:00:00.000000Z"),
+            updated_at=UtcTimestamp("not-a-timestamp"),
+            updated_by=InstanceId("win#a"),
+        )
+    with pytest.raises(ValidationError):
+        ValueFilament(
+            id="f1",
+            from_value_id="v1",
+            to_value_id="v2",
+            tension=0.5,
+            created_at=UtcTimestamp("2026-06-01T10:00:00.000000Z"),
+            updated_at=UtcTimestamp("2026-06-01T10:00:00.000000Z"),
+            updated_by=InstanceId("win#a"),
+            deleted_at=UtcTimestamp("2026-06-01 10:00:00.000000Z"),
+        )
+
+    # 2. Presets seeded on independent devices must use deterministic seed timestamp/actor
+    settings = Settings.for_testing(tmp_path / "data")
+    with AppContainer.build(settings, clock=clock, enable_diary_mirror=False) as container:
+        universe = container.values_service.get_universe()
+        assert universe.values[0].value.updated_at == UtcTimestamp("2000-01-01T00:00:00.000000Z")
+        assert universe.values[0].value.updated_by == InstanceId("seed#000000000000")
+        assert universe.values[0].scenarios[0].updated_at == UtcTimestamp(
+            "2000-01-01T00:00:00.000000Z"
+        )
+        assert universe.filaments[0].updated_at == UtcTimestamp("2000-01-01T00:00:00.000000Z")
+
+        # 3. Updating or deleting after clock rollback / ahead-of-wall peer must advance HLC
+        created = container.values_service.create_value(keyword="专注")
+        sc = container.values_service.create_scenario(
+            value_id=created.id, kind="situation", context="深度工作", commitment="关闭通知"
+        )
+        fil = container.values_service.create_filament(
+            from_value_id=created.id, to_value_id=universe.values[0].value.id
+        )
+
+        # Roll local clock backwards by 5 minutes (simulating peer ahead or NTP step back)
+        clock.current = base_time - timedelta(minutes=5)
+        assert format_utc_us(clock.current) < created.updated_at
+
+        upd_val = container.values_service.update_value(created.id, essence="更新说明")
+        assert upd_val.updated_at > created.updated_at
+
+        upd_sc = container.values_service.update_scenario(sc.id, practice="手机静音")
+        assert upd_sc.updated_at > sc.updated_at
+
+        container.values_service.delete_filament(fil.id)
+        with container.db.read() as conn:
+            fil_row = conn.execute(
+                "SELECT updated_at, deleted_at FROM value_filaments WHERE id = ?", (fil.id,)
+            ).fetchone()
+        assert fil_row is not None
+        assert str(fil_row["updated_at"]) > fil.updated_at
+        assert str(fil_row["deleted_at"]) == str(fil_row["updated_at"])
+
+        container.values_service.delete_scenario(sc.id)
+        with container.db.read() as conn:
+            sc_row = conn.execute(
+                "SELECT updated_at, deleted_at FROM value_scenarios WHERE id = ?", (sc.id,)
+            ).fetchone()
+        assert sc_row is not None
+        assert str(sc_row["updated_at"]) > upd_sc.updated_at
+
+        container.values_service.delete_value(created.id)
+        with container.db.read() as conn:
+            val_row = conn.execute(
+                "SELECT updated_at, deleted_at FROM core_values WHERE id = ?", (created.id,)
+            ).fetchone()
+        assert val_row is not None
+        assert str(val_row["updated_at"]) > upd_val.updated_at

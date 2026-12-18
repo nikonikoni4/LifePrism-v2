@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { components } from './generated/local-api';
+import { canonicalUtcSchema } from './schemas';
 
 type Api = components['schemas'];
 export type ChatPage = Api['ChatPage'];
@@ -19,7 +20,7 @@ export const chatCommand = z.discriminatedUnion('kind', [
 export type ChatCommand = z.infer<typeof chatCommand>;
 export type Send = Extract<ChatCommand, { kind: 'send' }>;
 export const chatTurn = z.strictObject({
-  seq: z.int().positive(), run_id: run, created_at: z.string(), question: z.string(),
+  seq: z.int().positive(), run_id: run, created_at: canonicalUtcSchema, question: z.string(),
   reference: z.string().nullable(), answer: z.string(), error: z.string(),
   state: z.enum(['running', 'completed', 'failed', 'interrupted', 'cancelled']),
 }) satisfies z.ZodType<Turn>;

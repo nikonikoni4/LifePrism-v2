@@ -20,11 +20,9 @@ interface PanelProps {
   onEscape: () => void;
 }
 
-const noTurns: Turn[] = [];
+import { formatLocalMonthDayTime } from '@renderer/shared/time';
 
-const stamp = new Intl.DateTimeFormat('zh-CN', {
-  month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
-});
+const noTurns: Turn[] = [];
 
 const SafeMarkdown = lazy(() =>
   import('@renderer/shared/markdown/SafeMarkdown').then((module) => ({ default: module.SafeMarkdown })),
@@ -44,7 +42,7 @@ const Message = memo(function Message({ turn, time, partial, retry }: {
 }) {
   return (
     <article className="chat-exchange">
-      {time && <time className="chat-time" dateTime={turn.created_at}>{stamp.format(new Date(turn.created_at))}</time>}
+      {time && <time className="chat-time" dateTime={turn.created_at}>{formatLocalMonthDayTime(turn.created_at)}</time>}
       <div className="chat-mine">
         {turn.reference && <small>{turn.reference}</small>}
         <Prose text={turn.question} />

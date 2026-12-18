@@ -14,6 +14,7 @@ from lifeprism.shared import (
     NotFoundError,
     UnitOfWork,
     format_utc_us,
+    hlc_next,
 )
 
 
@@ -76,7 +77,7 @@ class CommitmentService:
             existing = self._repo.get_commitment(commitment_id)
             if existing is None or existing.deleted_at is not None:
                 raise NotFoundError(f"Commitment not found: {commitment_id}")
-            now = format_utc_us(self._clock.now_utc())
+            now = hlc_next(self._clock.now_utc(), existing.updated_at)
             updated = replace(
                 existing,
                 content=content.strip() if content is not None else existing.content,
@@ -98,7 +99,7 @@ class CommitmentService:
             existing = self._repo.get_commitment(commitment_id)
             if existing is None or existing.deleted_at is not None:
                 raise NotFoundError(f"Commitment not found: {commitment_id}")
-            now = format_utc_us(self._clock.now_utc())
+            now = hlc_next(self._clock.now_utc(), existing.updated_at)
             self._repo.save_commitment(
                 replace(
                     existing,

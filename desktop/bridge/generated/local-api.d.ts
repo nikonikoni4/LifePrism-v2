@@ -1060,11 +1060,19 @@ export interface components {
             app_description: string | null;
             /** Category Id */
             category_id: string | null;
-            /** Ended At */
+            /**
+             * Ended At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             ended_at: string;
             /** Id */
             id: string;
-            /** Started At */
+            /**
+             * Started At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             started_at: string;
             /** Subcategory Id */
             subcategory_id: string | null;
@@ -1075,7 +1083,10 @@ export interface components {
         ActivityFilter: {
             /** Category */
             category: string | null;
-            /** End */
+            /**
+             * End
+             * @description Unix epoch timestamp in UTC milliseconds.
+             */
             end: number;
             /** Limit */
             limit: number;
@@ -1088,7 +1099,10 @@ export interface components {
             order: "oldest" | "recent" | "longest" | "shortest";
             /** Search */
             search: string;
-            /** Start */
+            /**
+             * Start
+             * @description Unix epoch timestamp in UTC milliseconds.
+             */
             start: number;
             /** Sub */
             sub: string | null;
@@ -1190,7 +1204,11 @@ export interface components {
         CommitmentDTO: {
             /** Content */
             content: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Id */
             id: string;
@@ -1201,7 +1219,11 @@ export interface components {
             status: "active" | "completed" | "archived";
             /** Status Note */
             status_note: string;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
             /** Value Label */
             value_label: string;
@@ -1217,7 +1239,11 @@ export interface components {
         CoreValueDTO: {
             /** Accent */
             accent: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** English */
             english: string;
@@ -1239,7 +1265,11 @@ export interface components {
             scenarios: components["schemas"]["ValueScenarioDTO"][];
             /** Sort Order */
             sort_order: number;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
             /** World X */
             world_x: number;
@@ -1376,7 +1406,11 @@ export interface components {
             };
             /** Id */
             id: string;
-            /** Occurred At */
+            /**
+             * Occurred At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             occurred_at: string;
             source_kind: components["schemas"]["Source"];
             /** Sync Seq */
@@ -1394,7 +1428,11 @@ export interface components {
             fields: {
                 [key: string]: components["schemas"]["Value"];
             };
-            /** Occurred At */
+            /**
+             * Occurred At
+             * Format: date-time
+             * @description Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.
+             */
             occurred_at: string;
             /** Type Id */
             type_id: string;
@@ -1487,9 +1525,17 @@ export interface components {
             content_hash: string;
             /** Content Md */
             content_md: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
-            /** Diary Date */
+            /**
+             * Diary Date
+             * Format: date
+             * @description Local civil calendar date (YYYY-MM-DD).
+             */
             diary_date: string;
             /** Id */
             id: string;
@@ -1499,14 +1545,26 @@ export interface components {
             resolved_at: string | null;
             /** Source Device */
             source_device: string;
-            /** Source Updated At */
+            /**
+             * Source Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             source_updated_at: string;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
         };
         /** DiaryDeleteResponse */
         DiaryDeleteResponse: {
-            /** Date */
+            /**
+             * Date
+             * Format: date
+             * @description Local civil calendar date (YYYY-MM-DD).
+             */
             date: string;
             /** Deleted */
             deleted: boolean;
@@ -1538,15 +1596,27 @@ export interface components {
             content_hash: string;
             /** Content Md */
             content_md: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
-            /** Date */
+            /**
+             * Date
+             * Format: date
+             * @description Local civil calendar date (YYYY-MM-DD).
+             */
             date: string;
             /** Instance Id */
             instance_id: string;
             /** Sync Seq */
             sync_seq: number;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
             /** Updated By */
             updated_by: string;
@@ -1573,9 +1643,17 @@ export interface components {
             content_hash: string;
             /** Content Md */
             content_md: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
-            /** Date */
+            /**
+             * Date
+             * Format: date
+             * @description Local civil calendar date (YYYY-MM-DD).
+             */
             date: string;
             /** Instance Id */
             instance_id: string;
@@ -1590,7 +1668,11 @@ export interface components {
             mirror_status: "synced" | "pending_retry" | "needs_review" | "disabled";
             /** Sync Seq */
             sync_seq: number;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
             /** Updated By */
             updated_by: string;
@@ -1685,7 +1767,11 @@ export interface components {
         };
         /** MediaAttachmentResponse */
         MediaAttachmentResponse: {
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Deleted At */
             deleted_at: string | null;
@@ -1714,7 +1800,11 @@ export interface components {
             sync_seq: number;
             /** Transcript Text */
             transcript_text: string | null;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
             /** Updated By */
             updated_by: string;
@@ -1824,7 +1914,11 @@ export interface components {
         MoodEntryResponse: {
             /** Content */
             content: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Factors */
             factors: string[];
@@ -1832,13 +1926,21 @@ export interface components {
             id: string;
             /** Mood Words */
             mood_words: string[];
-            /** Occurred At */
+            /**
+             * Occurred At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             occurred_at: string;
             /** Score */
             score: number;
             /** Sync Seq */
             sync_seq: number;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
             /** Updated By */
             updated_by: string;
@@ -1865,7 +1967,11 @@ export interface components {
         };
         /** MoodFactorResponse */
         MoodFactorResponse: {
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Id */
             id: string;
@@ -1875,7 +1981,11 @@ export interface components {
             sort_order: number;
             /** Sync Seq */
             sync_seq: number;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
         };
         /** MoodFactorUpdateRequest */
@@ -1916,7 +2026,11 @@ export interface components {
         MoodWordResponse: {
             /** Color */
             color: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Icon */
             icon: string;
@@ -1930,7 +2044,11 @@ export interface components {
             suggested_score: number;
             /** Sync Seq */
             sync_seq: number;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
         };
         /** MoodWordUpdateRequest */
@@ -1948,7 +2066,11 @@ export interface components {
         };
         /** PairedPeerResponse */
         PairedPeerResponse: {
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Display Name */
             display_name: string;
@@ -1977,7 +2099,11 @@ export interface components {
         PairingChallengeResponse: {
             /** Cert Fingerprint */
             cert_fingerprint: string | null;
-            /** Expires At */
+            /**
+             * Expires At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             expires_at: string;
             /** Host Instance Id */
             host_instance_id: string;
@@ -1988,7 +2114,11 @@ export interface components {
         };
         /** PairingImage */
         PairingImage: {
-            /** Expires At */
+            /**
+             * Expires At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             expires_at: string;
             /** Pair Code */
             pair_code: string;
@@ -2096,7 +2226,11 @@ export interface components {
         };
         /** SyncEvent */
         SyncEvent: {
-            /** At */
+            /**
+             * At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             at: string;
             /** Device */
             device: string;
@@ -2137,7 +2271,11 @@ export interface components {
         Turn: {
             /** Answer */
             answer: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Error */
             error: string;
@@ -2249,7 +2387,11 @@ export interface components {
             commitment: string;
             /** Context */
             context: string;
-            /** Created At */
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             created_at: string;
             /** Id */
             id: string;
@@ -2264,7 +2406,11 @@ export interface components {
             quadrant: number;
             /** Sort Order */
             sort_order: number;
-            /** Updated At */
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
             updated_at: string;
             /** Value Id */
             value_id: string;
@@ -2957,7 +3103,9 @@ export interface operations {
     list_diaries_api_v1_diaries_get: {
         parameters: {
             query?: {
+                /** @description Local civil calendar date (YYYY-MM-DD). */
                 start_date?: string | null;
+                /** @description Local civil calendar date (YYYY-MM-DD). */
                 end_date?: string | null;
                 keyword?: string | null;
             };
@@ -2990,6 +3138,7 @@ export interface operations {
     list_conflicts_api_v1_diaries_conflicts_get: {
         parameters: {
             query?: {
+                /** @description Local civil calendar date (YYYY-MM-DD). */
                 diary_date?: string | null;
                 unresolved_only?: boolean;
             };
@@ -3088,6 +3237,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Local civil calendar date (YYYY-MM-DD). */
                 diary_date: string;
             };
             cookie?: never;
@@ -3119,6 +3269,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
+                /** @description Local civil calendar date (YYYY-MM-DD). */
                 diary_date: string;
             };
             cookie?: never;
@@ -3158,6 +3309,7 @@ export interface operations {
             };
             header?: never;
             path: {
+                /** @description Local civil calendar date (YYYY-MM-DD). */
                 diary_date: string;
             };
             cookie?: never;
@@ -3545,7 +3697,9 @@ export interface operations {
     list_mood_entries_api_v1_mood_entries_get: {
         parameters: {
             query?: {
+                /** @description Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC. */
                 start_time?: string | null;
+                /** @description Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC. */
                 end_time?: string | null;
                 keyword?: string | null;
                 mood_word?: string | null;
