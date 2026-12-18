@@ -29,8 +29,19 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          cache-dependency-glob: "backend/pyproject.toml"
+          cache-dependency-glob: |
+            backend/pyproject.toml
+            packages/myagent/pyproject.toml
           python-version: "3.12"
+
+      - name: Lint standalone Agent kernel
+        run: uv --directory packages/myagent run ruff check .
+
+      - name: Check Agent kernel formatting
+        run: uv --directory packages/myagent run ruff format --check .
+
+      - name: Test standalone Agent kernel
+        run: uv --directory packages/myagent run pytest -q
 
       - name: Install backend dependencies
         run: uv --directory backend sync
@@ -62,7 +73,9 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
-          cache-dependency-glob: "backend/pyproject.toml"
+          cache-dependency-glob: |
+            backend/pyproject.toml
+            packages/myagent/pyproject.toml
           python-version: "3.12"
 
       - name: Install backend dependencies

@@ -6,6 +6,8 @@ default:
 
 # Fast incremental verification (backend lint/typecheck + desktop typecheck/lint/boundaries)
 check-changed:
+    uv --directory packages/myagent run ruff check .
+    uv --directory packages/myagent run ruff format --check .
     uv --directory backend run ruff check .
     uv --directory backend run ruff format --check .
     uv --directory backend run pyright
@@ -31,6 +33,9 @@ openapi-sync:
 
 # Full repository verification (backend + OpenAPI contract + desktop tests & build)
 check-all:
+    uv --directory packages/myagent run ruff check .
+    uv --directory packages/myagent run ruff format --check .
+    uv --directory packages/myagent run pytest -q
     uv --directory backend run ruff check .
     uv --directory backend run ruff format --check .
     uv --directory backend run pyright

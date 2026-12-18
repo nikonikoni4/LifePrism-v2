@@ -8,6 +8,7 @@ version = "0.1.0"
 description = "LifePrism v2 local-first Windows backend"
 requires-python = ">=3.12"
 dependencies = [
+    "myagent==0.1.0",
     "cryptography>=44.0.0",
     "fastapi>=0.115.0",
     "httpx>=0.27.0",
@@ -21,6 +22,9 @@ dependencies = [
     "uvicorn>=0.47.0",
     "zeroconf>=0.136.0",
 ]
+
+[tool.uv.sources]
+myagent = { path = "../packages/myagent", editable = true }
 
 [project.scripts]
 lifeprism-backend = "lifeprism.cli:main"
