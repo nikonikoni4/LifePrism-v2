@@ -732,34 +732,39 @@
     width: 15px;
     height: 15px;
   }
-  .model-editor .row select {
-    width: 52%;
+  .model-editor select {
     text-overflow: ellipsis;
   }
-  .assignments .row {
-    padding: 12px 0 0;
-    gap: 12px;
-  }
-  .assignments .row + .row {
-    margin-top: 14px;
-  }
-  .assignments .titleIcon {
-    width: 34px;
-    height: 34px;
-    border-radius: 9px;
-  }
-  .assignments .row > .flex {
-    gap: 10px;
-  }
-  .assignments .row h3 {
+  .model-editor summary {
     font-size: 14px;
+    gap: 8px;
   }
-  .assignments .row p {
-    font-size: 12px;
-    margin-top: 2px;
+  .model-editor summary span {
+    font-size: 13px;
   }
-  .model-editor .paneltitle:has(+ .assignments) {
-    margin-bottom: 0;
+  .model-missing {
+    color: #925816;
+    margin-top: 10px;
+    font-size: 13px;
+  }
+  .model-section {
+    margin-top: 18px;
+  }
+  .model-section + .model-section {
+    border-top: 1px solid var(--line);
+    padding-top: 18px;
+  }
+  .model-section h3 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .model-section > h3,
+  .model-section .options {
+    margin-bottom: 12px;
+  }
+  .model-section .paneltitle {
+    margin-bottom: 8px;
   }
   summary {
     cursor: pointer;
@@ -934,50 +939,17 @@
   button:disabled {
     pointer-events: none;
   }
-  @container settings (min-width: 820px) {
-    .model-editor {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .model-editor .panel {
-      align-self: stretch;
-    }
-    .model-editor .panel:has(.assignments) {
-      grid-column: 1 / -1;
-    }
-    .assignments {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 40px;
-      margin-top: 12px;
-    }
-    .assignments .row {
-      padding: 0;
-    }
-    .assignments .row + .row {
-      position: relative;
-      margin: 0;
-      border: 0;
-    }
-    .assignments .row + .row::before {
-      content: '';
-      position: absolute;
-      left: -20px;
-      height: 100%;
-      border-left: 1px solid var(--line);
-    }
-  }
-  @container settings (820px <= width < 960px) {
-    .assignments .titleIcon {
-      display: none;
-    }
-    .model-editor .row select {
-      width: 58%;
-    }
-    .model-editor .inset {
-      padding-inline: 17px;
-    }
+  @container settings (max-width: 520px) {
     .model-editor .grid {
-      column-gap: 10px;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .model-editor summary span {
+      font-size: 12px;
+    }
+    .model-editor .input > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
   }
   @container settings (max-width: 680px) {

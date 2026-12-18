@@ -5,6 +5,8 @@ import { settingsCommand, type ModelSnapshot, type SettingsCommand } from '@brid
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { Providers } from '@renderer/spaces/settings/Providers';
+import { ChatPanel } from '@renderer/features/chat';
+import { chatAdapter } from '@renderer/platform/chatAdapter';
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock('@renderer/platform/settingsAdapter', () => ({ requestSettings: request }));
@@ -14,9 +16,9 @@ afterEach(() => {
   request.mockReset();
 });
 
-function mount() {
+function mount(withChat = false) {
   const store = useBackendStatusStore.getState();
-  store.setStatus({ ...store.status, state: 'ready' });
+  store.setStatus({ ...store.status, state: 'ready', instanceId: 'test' });
   const snapshot: ModelSnapshot = {
     instance_id: 'test',
     revision: 0,
@@ -37,6 +39,7 @@ function mount() {
   render(
     <QueryClientProvider client={createAppQueryClient()}>
       <Providers />
+      {withChat && <ChatPanel view="side" overlay={false} width={390} onChange={vi.fn()} onEscape={vi.fn()} onResize={vi.fn()} />}
     </QueryClientProvider>,
   );
   return snapshot;
@@ -62,10 +65,67 @@ it('probes only on demand and saves independent assignments without reading back
   await screen.findByText('已保存');
   expect(screen.queryByLabelText('新密钥')).toBeNull();
   expect(JSON.stringify(snapshot)).not.toContain('test-only');
-  expect(snapshot.config.default_model?.model).toBe('deepseek-chat');
-  expect(snapshot.config.classification_model?.model).toBe('deepseek-reasoner');
+  expect(snapshot.config.default_model?.model).toBe('deepseek-flash');
+  expect(snapshot.config.classification_model?.model).toBe('deepseek-v4-pro');
   fireEvent.click(screen.getByLabelText('移除服务商'));
   expect(screen.getByText(/请先解除/)).toBeTruthy();
+});
+
+it('makes the first saved preset available to an open chat without losing the draft or bypassing consent', async () => {
+  const history = vi.spyOn(chatAdapter, 'history');
+  const send = vi.spyOn(chatAdapter, 'send').mockImplementation(async (cmd) => ({
+    run_id: cmd.run_id, seq: 1, created_at: new Date().toISOString(), question: cmd.question,
+    reference: null, state: 'completed', answer: '收到', error: '',
+  }));
+  history.mockResolvedValueOnce({ instance_id: 'test', revision: 0, turns: [], has_more: false, target: null });
+  const snapshot = mount(true);
+  const input = screen.getByLabelText('聊天内容');
+  const button = screen.getByRole('button', { name: '发送消息' });
+  fireEvent.change(input, { target: { value: '继续聊天' } });
+  fireEvent.click(await screen.findByText('DeepSeek'));
+  fireEvent.click(screen.getByText('添加并配置'));
+  expect(button).toBeDisabled();
+  history.mockImplementation(async () => {
+    const ref = snapshot.config.default_model;
+    return {
+      instance_id: 'test', revision: snapshot.revision, turns: [], has_more: false,
+      target: ref && { name: 'DeepSeek', model: ref.model, address: 'https://api.deepseek.com' },
+    };
+  });
+  fireEvent.click(screen.getByText('保存更改'));
+  await screen.findByText('已保存');
+  expect(snapshot.config.default_model?.model).toBe('deepseek-flash');
+  expect(snapshot.config.classification_model).toBeNull();
+  await screen.findByText('DeepSeek · deepseek-flash', { selector: '#chat-hint' });
+  expect(input).toHaveValue('继续聊天');
+  expect(button).toBeEnabled();
+  fireEvent.click(button);
+  expect(send).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('确认发送'));
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({ question: '继续聊天', revision: 1 }), expect.anything());
+  await screen.findByRole('log');
+});
+
+it('keeps tuning hidden and uses the official protocol addresses without overwriting a custom URL', async () => {
+  mount();
+  fireEvent.click(await screen.findByText('DeepSeek'));
+  fireEvent.click(screen.getByText('添加并配置'));
+  expect(screen.getByText('基础设置')).toBeVisible();
+  const advanced = screen.getByText('高级设置').closest('details')!;
+  expect(advanced.open).toBe(false);
+  expect(advanced).toContainElement(screen.getByLabelText(/最大输出 Token/));
+  expect(advanced).toContainElement(screen.getByLabelText(/温度/));
+  fireEvent.click(screen.getByText('高级设置'));
+  const protocol = screen.getByLabelText(/接入方式/);
+  const address = screen.getByLabelText('接口地址');
+  expect(address).toHaveValue('https://api.deepseek.com');
+  fireEvent.change(protocol, { target: { value: 'anthropic' } });
+  expect(address).toHaveValue('https://api.deepseek.com/anthropic');
+  fireEvent.change(protocol, { target: { value: 'openai' } });
+  expect(address).toHaveValue('https://api.deepseek.com');
+  fireEvent.change(address, { target: { value: 'https://example.org/my-proxy' } });
+  fireEvent.change(protocol, { target: { value: 'anthropic' } });
+  expect(address).toHaveValue('https://example.org/my-proxy');
 });
 
 it('discards a newly added provider locally without writing a revision', async () => {

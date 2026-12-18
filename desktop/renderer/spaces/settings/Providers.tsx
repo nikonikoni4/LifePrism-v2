@@ -1,6 +1,5 @@
 import { useState, useEffect } from 'react';
 import {
-  AppWindow,
   Boxes,
   Cable,
   Check,
@@ -9,7 +8,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  Globe,
   Plus,
   Server,
   ShieldCheck,
@@ -20,10 +18,12 @@ import {
 import type { Binding, Configuration, Model, ModelSnapshot, Provider } from '@bridge/settings';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { registerQuitFlushHandler } from '@renderer/platform/quitFlushRegistry';
-import { Panel, Row, Modal, Load, message, useSettings } from './parts';
+import { Panel, Modal, Load, message, useSettings } from './parts';
 
+const deepSeek = 'https://api.deepseek.com';
+const deepSeekAnthropic = deepSeek + '/anthropic';
 const presets = [
-  ['DeepSeek', 'https://api.deepseek.com', 'openai', 'deepseek-chat', 'deepseek-reasoner'],
+  ['DeepSeek', deepSeek, 'openai', 'deepseek-flash', 'deepseek-v4-pro'],
   ['OpenAI', 'https://api.openai.com/v1', 'openai', 'gpt-4o-mini', 'gpt-4o'],
   ['Ollama', 'http://localhost:11434/v1', 'custom'],
   ['Anthropic', 'https://api.anthropic.com/v1', 'anthropic', 'claude-sonnet-4-5'],
@@ -104,7 +104,7 @@ export function Providers() {
 function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => void }) {
   const [saved, setSaved] = useState(initial);
   const [config, setConfig] = useState(saved.config);
-  const [id, setId] = useState(config.providers[0]?.id);
+  const [id, setId] = useState(config.default_model?.provider_id ?? config.providers[0]?.id);
   const [secret, setSecret] = useState<string | null | undefined>();
   const [visible, show] = useState(false);
   const [adding, add] = useState(false);
@@ -112,12 +112,14 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
   const [newName, setNewName] = useState('');
   const [names, setNames] = useState<string[]>([]);
   const [manual, setManual] = useState('');
-  const [selected, select] = useState(0);
+  const [editing, select] = useState<number | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [feedback, tell] = useState('');
   const [tested, setTested] = useState<Record<string, string>>({});
   const p = config.providers.find((item) => item.id === id);
+  const assigned = config.default_model?.provider_id === id ? config.default_model?.model : null;
+  const selected = editing ?? Math.max(0, p?.models.findIndex((m) => m.name === assigned) ?? 0);
   const current = p?.models[selected];
   const dirty = secret !== undefined || JSON.stringify(config) !== JSON.stringify(saved.config);
   const protectedKey = !!p && saved.secured.includes(p.id);
@@ -144,7 +146,7 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
     show(false);
     setSecret(undefined);
     setNames([]);
-    select(0);
+    select(null);
     setManual('');
   }
   function reset() {
@@ -162,14 +164,30 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
   }
   function change(patch: Partial<Provider>) {
     if (!p) return;
+    const first = !p.models.length && patch.models?.[0];
     setConfig({
       ...config,
+      default_model: first && config.providers.length === 1 && !config.default_model
+        ? { provider_id: p.id, model: first.name } : config.default_model,
       providers: config.providers.map((item) => (item.id === id ? { ...item, ...patch } : item)),
     });
     setTested({ ...tested, [p.id]: '' });
     setError('');
     tell('');
     if ('adapter' in patch || 'base_url' in patch) setNames([]);
+  }
+  function changeProtocol(adapter: Provider['adapter']) {
+    if (!p) return;
+    const url = p.base_url.replace(/\/+$/, '');
+    if (url === deepSeek || url === deepSeekAnthropic) {
+      change({ adapter, base_url: adapter === 'anthropic' ? deepSeekAnthropic : deepSeek });
+    } else change({ adapter });
+  }
+  function assign(slot: 'default_model' | 'classification_model', value: Binding | null) {
+    setConfig({ ...config, [slot]: value });
+    if (slot === 'default_model') select(null);
+    setError('');
+    tell('');
   }
   function editModel(patch: Partial<Model>) {
     if (p) change({ models: p.models.map((m, i) => (i === selected ? { ...m, ...patch } : m)) });
@@ -193,16 +211,21 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
         (v) => v?.provider_id === id && v?.model === current.name,
       )
     ) {
-      setError('请先在下方「功能分配」中解除该模型的绑定。');
+      setError('请先在基础设置中更换或取消该模型的分配。');
       return;
     }
     change({ models: p.models.filter((_, i) => i !== selected) });
-    select(0);
+    select(null);
   }
   function create() {
     const next = preset(template);
     next.name = newName.trim() || next.name;
-    setConfig({ ...saved.config, providers: [...saved.config.providers, next] });
+    const first = !saved.config.providers.length && next.models[0];
+    setConfig({
+      ...saved.config,
+      providers: [...saved.config.providers, next],
+      default_model: first ? { provider_id: next.id, model: first.name } : saved.config.default_model,
+    });
     clear();
     setId(next.id);
     add(false);
@@ -221,6 +244,7 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
       });
       setSaved(response);
       setConfig(response.config);
+      window.dispatchEvent(new Event('lifeprism-models-saved'));
       refresh();
       setSecret(undefined);
       show(false);
@@ -280,12 +304,89 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
     }
   }
   const disabled = !!busy;
+  const fetchModels = (
+    <button className="plain sub" onClick={() => void probe('list')}>
+      <Download />
+      {busy === 'list' ? '获取中…' : '获取模型列表'}
+    </button>
+  );
+  const modelAdder = (
+    <>
+      <div className="flex model-add">
+        <input
+          className="grow"
+          placeholder="输入模型名称或 ID"
+          aria-label="模型名称"
+          value={manual}
+          onChange={(e) => setManual(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') addModel(manual);
+          }}
+        />
+        <button onClick={() => addModel(manual)} disabled={!manual.trim()}>
+          <Plus />
+          添加模型
+        </button>
+      </div>
+      {names.length > 0 && (
+        <div className="flex model-add">
+          <select
+            className="grow"
+            aria-label="可用模型"
+            value=""
+            onChange={(e) => addModel(e.target.value)}
+          >
+            <option value="">从接口返回的 {names.length} 个模型中选择…</option>
+            {names.map((n) => (
+              <option value={n} key={n}>
+                {n}
+              </option>
+            ))}
+          </select>
+          <button className="icon" title="关闭列表" onClick={() => setNames([])}>
+            <X />
+          </button>
+        </div>
+      )}
+    </>
+  );
+  const connection = p && (
+    <div className="grid">
+      <label className="field">
+        服务商名称
+        <input value={p.name} onChange={(e) => change({ name: e.target.value })} />
+      </label>
+      <label className="field">
+        接入方式
+        <select
+          value={p.adapter}
+          onChange={(e) => changeProtocol(e.target.value as Provider['adapter'])}
+        >
+          <option value="openai">OpenAI 协议</option>
+          <option value="anthropic">Anthropic Messages</option>
+          <option value="custom">自定义 · OpenAI 兼容接口</option>
+        </select>
+      </label>
+      <label className="field full">
+        接口地址
+        <input
+          placeholder="https://example.com/v1"
+          spellCheck={false}
+          value={p.base_url}
+          onChange={(e) => change({ base_url: e.target.value.trim() })}
+        />
+      </label>
+      {protectedKey && (
+        <small className="full">更改接口地址或协议后，请重新填写或移除密钥。</small>
+      )}
+    </div>
+  );
   return (
     <>
       <header>
         <div>
           <h1>模型服务</h1>
-          <p>管理服务商、调整模型参数，并为不同功能选择模型。</p>
+          <p>选择聊天使用的默认模型，也可以为电脑活动单独指定分类模型。</p>
         </div>
         <button
           disabled={disabled}
@@ -392,7 +493,7 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
               title={
                 <>
                   <Cable />
-                  连接配置
+                  基础设置
                 </>
               }
               action={
@@ -410,30 +511,6 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
               }
             >
               <div className="grid">
-                <label className="field">
-                  服务商名称
-                  <input value={p.name} onChange={(e) => change({ name: e.target.value })} />
-                </label>
-                <label className="field">
-                  接入方式
-                  <select
-                    value={p.adapter}
-                    onChange={(e) => change({ adapter: e.target.value as Provider['adapter'] })}
-                  >
-                    <option value="openai">LiteLLM · OpenAI 协议</option>
-                    <option value="anthropic">Anthropic Messages</option>
-                    <option value="custom">自定义 · OpenAI 兼容接口</option>
-                  </select>
-                </label>
-                <label className="field full">
-                  接口地址
-                  <input
-                    placeholder="https://example.com/v1"
-                    spellCheck={false}
-                    value={p.base_url}
-                    onChange={(e) => change({ base_url: e.target.value.trim() })}
-                  />
-                </label>
                 <div className="field full">
                   <span>API Key</span>
                   <div className="input">
@@ -506,181 +583,135 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
                   </div>
                   <small>
                     <ShieldCheck />
-                    密钥由 Windows 保管。更改地址或协议后请重新填写或移除。
+                    密钥保存在本机的 Windows 凭据管理器中。
                   </small>
                 </div>
-              </div>
-              <details>
-                <summary>
-                  请求策略{' '}
-                  <span>
-                    {p.timeout} 秒超时 · 重试 {p.retries} 次
-                  </span>
-                  <ChevronDown />
-                </summary>
-                <div className="grid">
-                  <label className="field">
-                    超时秒数
-                    <input
-                      type="number"
-                      min={1}
-                      max={120}
-                      value={p.timeout}
-                      onChange={(e) => change({ timeout: +e.target.value })}
-                    />
-                  </label>
-                  <label className="field">
-                    重试次数
-                    <input
-                      type="number"
-                      min={0}
-                      max={3}
-                      value={p.retries}
-                      onChange={(e) => change({ retries: +e.target.value })}
-                    />
-                  </label>
-                </div>
-              </details>
-            </Panel>
-            <Panel
-              title={
-                <>
-                  <Boxes />
-                  服务商模型
-                </>
-              }
-              action={
-                <button className="plain sub" onClick={() => void probe('list')}>
-                  <Download />
-                  {busy === 'list' ? '获取中…' : '获取模型列表'}
-                </button>
-              }
-            >
-              <div className="options">
-                {!p.models.length && <p className="small">获取模型列表，或手动输入模型 ID。</p>}
-                {p.models.map((m, i) => (
-                  <button
-                    key={m.name}
-                    aria-pressed={i === selected}
-                    className={i === selected ? 'chosen' : ''}
-                    onClick={() => {
-                      select(i);
-                      tell('');
-                      setError('');
-                    }}
-                  >
-                    {m.name}
-                    {tested[p.id] === m.name && <Check />}
-                  </button>
-                ))}
-              </div>
-              <div className="flex model-add">
-                <input
-                  className="grow"
-                  placeholder="输入模型名称或 ID"
-                  aria-label="模型名称"
-                  value={manual}
-                  onChange={(e) => setManual(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') addModel(manual);
-                  }}
-                />
-                <button onClick={() => addModel(manual)} disabled={!manual.trim()}>
-                  <Plus />
-                  添加模型
-                </button>
-              </div>
-              {names.length > 0 && (
-                <div className="flex model-add">
-                  <select
-                    className="grow"
-                    aria-label="可用模型"
-                    value=""
-                    onChange={(e) => addModel(e.target.value)}
-                  >
-                    <option value="">从接口返回的 {names.length} 个模型中选择…</option>
-                    {names.map((n) => (
-                      <option value={n} key={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                  <button className="icon" title="关闭列表" onClick={() => setNames([])}>
-                    <X />
-                  </button>
-                </div>
-              )}
-              {current && (
-                <details open>
-                  <summary>
-                    模型参数 <span title={current.name}>{current.name}</span>
-                    <ChevronDown />
-                  </summary>
-                  <div className="grid">
-                    <label className="field">
-                      Temperature（0–2）
-                      <input
-                        type="number"
-                        min={0}
-                        max={2}
-                        step=".1"
-                        placeholder="使用模型默认值"
-                        value={current.temperature ?? ''}
-                        onChange={(e) =>
-                          editModel({ temperature: e.target.value === '' ? null : +e.target.value })
-                        }
-                      />
-                    </label>
-                    <label className="field">
-                      最大输出 Token
-                      <input
-                        type="number"
-                        min={1}
-                        max={131072}
-                        value={current.max_tokens}
-                        onChange={(e) => editModel({ max_tokens: +e.target.value })}
-                      />
-                    </label>
-                  </div>
-                  <button className="plain danger" onClick={removeModel}>
-                    <Trash2 />
-                    移除这个模型
-                  </button>
-                </details>
-              )}
-            </Panel>
-            <Panel
-              title={
-                <>
-                  <SlidersHorizontal />
-                  功能分配
-                </>
-              }
-            >
-              <div className="assignments">
-                <Row label="默认模型" description="用于未单独指定的功能" icon={<Globe />}>
+                <label className="field">
+                  默认模型
                   <Assignment
                     label="默认模型"
                     value={config.default_model}
                     config={config}
                     empty="未指定"
-                    onChange={(v) => setConfig({ ...config, default_model: v })}
+                    onChange={(v) => assign('default_model', v)}
                   />
-                </Row>
-                <Row
-                  label="窗口自动分类"
-                  description="在「活动采集」中开启或关闭"
-                  icon={<AppWindow />}
-                >
+                </label>
+                <label className="field">
+                  窗口自动分类
                   <Assignment
                     label="窗口自动分类"
                     value={config.classification_model}
                     config={config}
                     empty="跟随默认模型"
-                    onChange={(v) => setConfig({ ...config, classification_model: v })}
+                    onChange={(v) => assign('classification_model', v)}
                   />
-                </Row>
+                </label>
               </div>
+              {!config.default_model && (
+                <p className="model-missing">请选择默认模型并保存，才能向小屿发送消息。</p>
+              )}
+              {!current && (
+                <div className="model-section">
+                  {connection}
+                  {modelAdder}
+                  {fetchModels}
+                </div>
+              )}
+              <details key={p.id}>
+                <summary>
+                  <SlidersHorizontal />
+                  高级设置
+                  <span>模型参数、请求策略与接口</span>
+                  <ChevronDown />
+                </summary>
+                {current && (
+                  <div className="model-section">
+                    <div className="paneltitle">
+                      <h3><Boxes />模型参数</h3>
+                      {fetchModels}
+                    </div>
+                    <div className="options">
+                      {p.models.map((m, i) => (
+                        <button
+                          key={m.name}
+                          aria-pressed={i === selected}
+                          className={i === selected ? 'chosen' : ''}
+                          onClick={() => {
+                            select(i);
+                            tell('');
+                            setError('');
+                          }}
+                        >
+                          {m.name}
+                          {tested[p.id] === m.name && <Check />}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid">
+                      <label className="field">
+                        温度（Temperature）
+                        <input
+                          type="number"
+                          min={0}
+                          max={2}
+                          step=".1"
+                          placeholder="使用模型默认值"
+                          value={current.temperature ?? ''}
+                          onChange={(e) =>
+                            editModel({ temperature: e.target.value === '' ? null : +e.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="field">
+                        最大输出 Token
+                        <input
+                          type="number"
+                          min={1}
+                          max={131072}
+                          value={current.max_tokens}
+                          onChange={(e) => editModel({ max_tokens: +e.target.value })}
+                        />
+                      </label>
+                    </div>
+                    <button className="plain danger" onClick={removeModel}>
+                      <Trash2 />
+                      移除这个模型
+                    </button>
+                    {modelAdder}
+                  </div>
+                )}
+                <div className="model-section">
+                  <h3>请求策略</h3>
+                  <div className="grid">
+                    <label className="field">
+                      超时秒数
+                      <input
+                        type="number"
+                        min={1}
+                        max={120}
+                        value={p.timeout}
+                        onChange={(e) => change({ timeout: +e.target.value })}
+                      />
+                    </label>
+                    <label className="field">
+                      重试次数
+                      <input
+                        type="number"
+                        min={0}
+                        max={3}
+                        value={p.retries}
+                        onChange={(e) => change({ retries: +e.target.value })}
+                      />
+                    </label>
+                  </div>
+                </div>
+                {current && (
+                  <div className="model-section">
+                    <h3>连接配置</h3>
+                    {connection}
+                  </div>
+                )}
+              </details>
             </Panel>
             <div className="bar stickybar">
               <button
