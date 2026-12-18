@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRecords } from './api';
+import type { PageComponentProps } from '@renderer/shared/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowLeft,
   ArrowDownWideNarrow,
   ArrowUpWideNarrow,
   CalendarDays,
@@ -34,12 +37,13 @@ type Editor =
   | { mode: 'type'; initial?: RecordTypeDto }
   | { mode: 'entry'; initial: RecordTypeDto; item?: Item };
 
-export default function RecordsPage() {
+export default function RecordsPage(props: PageComponentProps<'records.home'>) {
   const status = useBackendStatusStore((s) => s.status);
   if (!status.instanceId || status.state !== 'ready')
     return <div className="cr-empty">等待本地服务连接…</div>;
   return (
     <Workspace
+      {...props}
       key={status.instanceId}
       instance={status.instanceId}
       generation={status.connectionGen}
@@ -47,14 +51,13 @@ export default function RecordsPage() {
   );
 }
 
-function Workspace({ instance, generation }: { instance: string; generation: number }) {
+function Workspace({
+  instance, generation, params, nav,
+}: PageComponentProps<'records.home'> & { instance: string; generation: number }) {
   const client = useQueryClient();
-  const { data, isError, refetch } = useQuery({
-    queryKey: ['records', instance],
-    queryFn: recordsAdapter.load,
-  });
+  const { data, isError, refetch } = useRecords(instance);
   const attachments = useOwnerTypeMedia('custom_record');
-  const [scope, setScope] = useState('');
+  const [scope, setScope] = useState(params.typeId ?? '');
   const [collapsed, toggle] = useState(false);
   const [tab, setTab] = useState<string>('手记');
   const [editor, edit] = useState<Editor>();
@@ -182,6 +185,11 @@ function Workspace({ instance, generation }: { instance: string; generation: num
       <main className="cr-main">
         <div className="cr-body">
           <header className="cr-header">
+            {nav.canGoBack && (
+              <button aria-label={'返回' + nav.backLabel} title={'返回' + nav.backLabel} onClick={nav.goBack}>
+                <ArrowLeft size={18} />
+              </button>
+            )}
             <button aria-label="切换侧栏" onClick={() => toggle(!collapsed)}>
               <PanelLeft size={18} />
             </button>

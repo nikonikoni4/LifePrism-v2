@@ -229,10 +229,10 @@ export const CommitmentsPage: React.FC<PageComponentProps<'mindspace.commitments
       {/* Exit Button */}
       <button
         type="button"
-        onClick={() => nav.pushTarget({ targetId: 'mindspace.entry', params: {} })}
+        onClick={nav.canGoBack ? nav.goBack : () => nav.selectSpace('mindspace')}
         className="fixed top-6 right-6 z-40 p-2 rounded-full bg-[#2C3835]/5 hover:bg-[#2C3835]/10 text-[#2C3835] transition-colors cursor-pointer"
-        title="返回心灵空间"
-        aria-label="返回心灵空间"
+        title={'返回' + (nav.backLabel ?? '心灵空间')}
+        aria-label={'返回' + (nav.backLabel ?? '心灵空间')}
       >
         <X size={22} />
       </button>

@@ -3,6 +3,7 @@ export {
   calculateStreakStats,
   countDiaryWords,
   deriveDiaryDisplayTitle,
+  shiftDateKey,
   formatChineseDate,
   getHeatmapLevel,
 } from './diaryStats';

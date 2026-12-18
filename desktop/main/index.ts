@@ -401,6 +401,7 @@ void app.whenReady().then(async () => {
   installMediaProtocolHandler(backend);
 
   registerIpcHandlers({
+    userDataDir: resolvedPaths.userDataDir,
     preferences,
     backend,
     apiClient,

@@ -34,6 +34,7 @@ interface DiaryWorkspaceProps {
   streakDays: number;
   deleting: boolean;
   onModeChange: (mode: DiaryViewMode) => void;
+  backLabel?: string | null;
   onExit?: () => void;
   onContentChange: (nextContent: string) => void;
   onComposingChange: (composing: boolean) => void;
@@ -61,6 +62,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
   deleting,
   onModeChange,
   onExit,
+  backLabel,
   onContentChange,
   onComposingChange,
   onSaveNow,
@@ -306,8 +308,8 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
             <button
               type="button"
               onClick={onExit}
-              aria-label="返回心灵空间"
-              title="返回心灵空间"
+              aria-label={'返回' + (backLabel ?? '心灵空间')}
+              title={'返回' + (backLabel ?? '心灵空间')}
               className="p-1.5 rounded-full text-[#6D6458] hover:text-[#2E2923] hover:bg-[#EBE5D8] transition-colors cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />

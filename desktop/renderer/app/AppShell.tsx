@@ -18,7 +18,7 @@ import {
   getHighlightedDockSpace,
 } from './navStore';
 
-const useWindowNavStore = createNavStore(appCatalog, 'mindspace');
+const useWindowNavStore = createNavStore(appCatalog, 'home');
 
 export const AppShell: React.FC = () => {
   const queryClient = useQueryClient();

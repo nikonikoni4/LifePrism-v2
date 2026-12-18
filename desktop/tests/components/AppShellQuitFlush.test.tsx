@@ -56,7 +56,10 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
     };
 
     const mockBridge: DesktopBridgeApi = {
-      activity: vi.fn(),
+      home: vi.fn().mockResolvedValue(null),
+      activity: vi.fn().mockImplementation(async (cmd) =>
+        cmd.kind === 'categories' ? [] : { items: [], total: 0 },
+      ),
       settings: vi.fn(),
       backend: {
         getStatus: vi.fn(async () => ({
@@ -130,7 +133,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
         createFilament: vi.fn(),
         deleteFilament: vi.fn(),
       },
-      records: { load: vi.fn(), change: vi.fn() },
+      records: { load: vi.fn().mockResolvedValue({types: [], entries: []}), change: vi.fn() },
       commitments: {
         list: vi.fn().mockResolvedValue({ items: [], total: 0 }),
         create: vi.fn(),
@@ -167,9 +170,8 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
       </QueryClientProvider>,
     );
 
-    // 1. Navigate from MindSpace entry into Diary
-    const diaryPillar = await screen.findByTestId('mindspace-pillar-diary');
-    fireEvent.click(diaryPillar);
+    // 1. Navigate directly from the home widget into Diary
+    fireEvent.click(await screen.findByRole('button', { name: '打开今日日记' }, { timeout: 10000 }));
 
     await waitFor(
       () => {
@@ -190,7 +192,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
     fireEvent.change(textarea, { target: { value: '切页前刚输入的最后一段话' } });
 
     // 3. Switch Dock immediately to Home (unmounting DiaryPage!)
-    fireEvent.click(screen.getByRole('button', { name: /首页/ }));
+    fireEvent.click(screen.getByTestId('dock-item-home'));
     await waitFor(() => {
       expect(screen.queryByTestId('diary-page')).not.toBeInTheDocument();
     });

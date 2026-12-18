@@ -403,7 +403,8 @@ export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, n
         streakDays={stats.currentStreak}
         deleting={deleting}
         onModeChange={setMode}
-        onExit={() => nav.pushTarget({ targetId: 'mindspace.entry', params: {} })}
+        backLabel={nav.backLabel}
+        onExit={nav.canGoBack ? nav.goBack : () => nav.selectSpace('mindspace')}
         onContentChange={(next) => activeSessionRef.current?.updateContent(next)}
         onComposingChange={(composing) => activeSessionRef.current?.setComposing(composing)}
         onSaveNow={() => void activeSessionRef.current?.flushSaveNow()}

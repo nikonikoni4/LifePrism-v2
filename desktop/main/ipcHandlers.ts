@@ -1,3 +1,4 @@
+import { handleHomeLayout } from './homeLayout';
 import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
@@ -90,6 +91,7 @@ function sanitizeRendererError(err: unknown, fallback: string): string {
 }
 
 export function registerIpcHandlers(deps: {
+  userDataDir: string;
   preferences: ShellPreferences;
   backend: BackendProcessManager;
   apiClient: LocalApiClient;
@@ -143,6 +145,11 @@ export function registerIpcHandlers(deps: {
       ...extra,
     });
   }
+
+  ipcMain.handle(IPC_CHANNELS.HOME, (event, raw: unknown) => {
+    authorizeSender(event, ['main']);
+    return handleHomeLayout(deps.userDataDir, backend.getStatus().instanceId, raw);
+  });
 
   ipcMain.handle(IPC_CHANNELS.ACTIVITY, (event, raw: unknown) => {
     authorizeSender(event, ['main']);

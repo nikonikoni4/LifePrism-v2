@@ -145,6 +145,7 @@ function createMoodMockBridge() {
   });
 
   const bridge: DesktopBridgeApi = {
+    home: vi.fn().mockResolvedValue(null),
     activity: vi.fn(),
     settings: vi.fn(),
     backend: {

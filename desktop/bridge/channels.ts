@@ -1,4 +1,5 @@
 export const IPC_CHANNELS = {
+  HOME: 'lifeprism:home',
   ACTIVITY: 'lifeprism:activity:request',
   SETTINGS: 'lifeprism:settings:request',
   BACKEND_GET_STATUS: 'lifeprism:backend:getStatus',

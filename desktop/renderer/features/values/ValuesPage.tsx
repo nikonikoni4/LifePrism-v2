@@ -833,10 +833,11 @@ export const ValuesPage: React.FC<PageComponentProps<'mindspace.values'>> = ({ n
             type="button"
             onClick={(e) => {
               e.stopPropagation();
-              nav.pushTarget({ targetId: 'mindspace.entry', params: {} });
+              if (nav.canGoBack) nav.goBack();
+              else nav.selectSpace('mindspace');
             }}
-            aria-label="返回心灵空间"
-            title="返回心灵空间"
+            aria-label={'返回' + (nav.backLabel ?? '心灵空间')}
+            title={'返回' + (nav.backLabel ?? '心灵空间')}
             className="p-2 rounded-full text-[#57534E] hover:text-[#1C1917] hover:bg-black/5 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />

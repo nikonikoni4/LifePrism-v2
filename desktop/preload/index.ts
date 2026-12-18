@@ -18,6 +18,7 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 }
 
 const api: DesktopBridgeApi = {
+  home: (command) => ipcRenderer.invoke(IPC_CHANNELS.HOME, command),
   activity: (command) => ipcRenderer.invoke(IPC_CHANNELS.ACTIVITY, command),
   settings: (command) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS, command),
   backend: {

@@ -421,6 +421,7 @@ export interface UpdateCommitmentInputDto {
 }
 
 export interface DesktopBridgeApi {
+  home(command: import('./home').HomeCommand): Promise<import('./home').HomeLayout | null>;
   activity: import('./activity').ActivityRequest;
   settings: import('./settings').SettingsRequest;
   backend: {

@@ -24,8 +24,8 @@ export interface TargetParamsMap {
   'mindspace.mood': Record<string, never>;
   'mindspace.values': Record<string, never>;
   'mindspace.commitments': Record<string, never>;
-  'records.home': Record<string, never>;
-  'activity.home': Record<string, never>;
+  'records.home': { typeId?: string };
+  'activity.home': { initialPage?: 'overview' | 'timeline' };
   'settings.home': Record<string, never>;
 }
 

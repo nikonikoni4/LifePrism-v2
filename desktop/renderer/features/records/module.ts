@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { RecordsPage } from './index';
 import type { ModuleDeclaration } from '@renderer/shared/navigation';
 
 export const recordsModule: ModuleDeclaration = {
@@ -8,7 +8,7 @@ export const recordsModule: ModuleDeclaration = {
       targetId: 'records.home',
       ownerSpace: 'records',
       title: '自定义记录',
-      component: lazy(() => import('./RecordsPage')),
+      component: RecordsPage,
     },
   ],
   lifecycle: {

@@ -1,6 +1,6 @@
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { useState } from 'react';
-import { Clock, Tag, LayoutDashboard, Database, ListChecks, PanelLeft } from 'lucide-react';
+import { ArrowLeft, Clock, Tag, LayoutDashboard, Database, ListChecks, PanelLeft } from 'lucide-react';
 import './activity.css';
 import type { PageComponentProps } from '@renderer/shared/navigation';
 import Timeline from './Timeline';
@@ -16,8 +16,8 @@ const navItems = [
 ] as const;
 type Page = (typeof navItems)[number]['id'];
 
-export function ActivityPage(_props: PageComponentProps<'activity.home'>) {
-  const [currentPage, setPage] = useState<Page>('timeline');
+export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'>) {
+  const [currentPage, setPage] = useState<Page>(params.initialPage ?? 'timeline');
   const [isCollapsed, setCollapsed] = useState(false);
   const onToggle = () => setCollapsed(!isCollapsed);
   const ready = useBackendStatusStore((s) => s.status.state === 'ready');
@@ -60,6 +60,17 @@ export function ActivityPage(_props: PageComponentProps<'activity.home'>) {
           aria-label="电脑活动导航"
           className={`flex-1 space-y-1.5 ${isCollapsed ? 'px-2' : 'px-2 lg:px-6'}`}
         >
+          {nav.canGoBack && (
+            <button
+              className="flex w-full items-center justify-center gap-3 py-3 rounded-2xl text-slate-500 hover:bg-gray-50"
+              title={'返回' + nav.backLabel}
+              aria-label={'返回' + nav.backLabel}
+              onClick={nav.goBack}
+            >
+              <ArrowLeft size={21} />
+              {!isCollapsed && <span className="hidden lg:block">返回{nav.backLabel}</span>}
+            </button>
+          )}
           {navItems.map((item) => {
             const isActive = currentPage === item.id;
             return (

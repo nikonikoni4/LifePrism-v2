@@ -486,8 +486,8 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
                 resetPresentState({ cleanDraftMedia: true });
                 nav.goBack();
               }}
-              aria-label="返回心灵空间"
-              title="返回心灵空间"
+              aria-label={'返回' + (nav.backLabel ?? '心灵空间')}
+              title={'返回' + (nav.backLabel ?? '心灵空间')}
               className="p-2 -mr-1 rounded-full transition-opacity duration-200 hover:opacity-100 cursor-pointer"
               style={{ color: isRecordView ? '#64748b' : ink.muted }}
             >

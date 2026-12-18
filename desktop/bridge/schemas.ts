@@ -406,7 +406,7 @@ const recordGuard = {
   expectedInstanceId: instanceIdSchema,
   syncSeq: safeNonNegIntSchema,
 };
-const fieldKey = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
+export const fieldKey = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);
 export const recordChangeSchema = z.discriminatedUnion('action', [
   z.strictObject({
     ...recordGuard,
