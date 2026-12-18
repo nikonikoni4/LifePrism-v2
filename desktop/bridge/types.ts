@@ -424,6 +424,7 @@ export interface DesktopBridgeApi {
   home(command: import('./home').HomeCommand): Promise<import('./home').HomeLayout | null>;
   activity: import('./activity').ActivityRequest;
   settings: import('./settings').SettingsRequest;
+  chat: import('./chat').ChatBridge;
   backend: {
     getStatus(): Promise<BackendStatusDto>;
     getHealth(): Promise<BackendHealthDto>;

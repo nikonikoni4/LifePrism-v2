@@ -108,6 +108,9 @@ LOCAL_ONLY_TABLES = frozenset(
         "activity_mappings",
         "activity_descriptions",
         "activity_queue",
+        "chat_sessions",
+        "chat_turns",
+        "chat_runs",
     }
 )
 # Mandatory sync columns for every syncable table: col_name -> (sqlite_type, must_be_not_null)
@@ -675,6 +678,10 @@ def _check_module_source(
 
     # 5. infra.llm isolation (segment-aware prefix matching)
     for imp in imports:
+        if _matches_prefix(imp, "myagent") and not _matches_prefix(
+            mod_name, "lifeprism.adapters.agent"
+        ):
+            violations.append(f"{mod_name} must not import Agent kernel {imp!r}")
         if _matches_prefix(imp, "lifeprism.infra.llm") and not _matches_any_prefix(
             mod_name, LLM_ALLOWED_PREFIXES
         ):
@@ -747,6 +754,11 @@ def test_import_layer_boundaries() -> None:
 
 def test_import_boundary_scanner_catches_all_bypass_patterns() -> None:
     """Negative self-test guaranteeing AST boundary rules cannot be trivially bypassed."""
+    assert _check_module_source(
+        "lifeprism.contexts.activity.application.classification", "import myagent"
+    )
+    assert _check_module_source("lifeprism.infra.llm", "from myagent import text")
+    assert not _check_module_source("lifeprism.adapters.agent", "from myagent import text")
     # 1. Relative imports (including `from .. import infra` where node.module is None)
     assert _check_module_source("lifeprism.shared.x", "from ..infra.db import Database")
     assert _check_module_source("lifeprism.shared.x", "from .. import infra")

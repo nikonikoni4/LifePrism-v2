@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActivityCommand } from '@bridge/activity';
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { ActivityPage } from '@renderer/features/activity/ActivityPage';
+// Load the real chart dependencies before timing lazy view interactions in jsdom.
+import '@renderer/features/activity/Overview';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { dateKey } from '@renderer/features/activity/data';
 import { loadTrend, shiftDay } from '@renderer/features/activity/dashboardData';

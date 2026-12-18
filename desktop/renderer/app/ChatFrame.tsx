@@ -1,0 +1,88 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ChatLauncher, ChatPanel, type ChatView } from '@renderer/features/chat';
+import { ModuleDock, type ModuleDockProps } from './ModuleDock';
+
+type Props = Omit<ModuleDockProps, 'onOpenChat'> & {
+  chatInstance: number;
+  children: ReactNode;
+};
+
+// Chat never pushes a visit. The page remains mounted, including its unsaved editor state.
+export function ChatFrame({ children, chatInstance, ...dock }: Props) {
+  const [view, setView] = useState<ChatView>('closed');
+  const [width, setWidth] = useState(390);
+  const [viewport, setViewport] = useState(window.innerWidth);
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const page = useRef<HTMLDivElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
+  const fromSide = useRef(false);
+  const minimumPage = dock.activeSpace === 'home' ? 580 : 880;
+  const maxWidth = Math.min(520, viewport - minimumPage);
+  const overlay = view === 'side' && maxWidth < 360;
+  const modal = view === 'full' || overlay;
+
+  function changeView(next: ChatView) {
+    if (view === 'closed') {
+      const focus = document.activeElement;
+      previousFocus.current =
+        focus instanceof HTMLElement && page.current?.contains(focus) ? focus : launcher.current;
+    }
+    if (next === 'full') fromSide.current = view === 'side';
+    setView(next);
+  }
+
+  useEffect(() => {
+    const resize = () => setViewport(window.innerWidth);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+
+  useEffect(() => {
+    if (view !== 'closed' || !previousFocus.current) return;
+    const target = previousFocus.current;
+    previousFocus.current = null;
+    (target.isConnected ? target : launcher.current)?.focus({ preventScroll: true });
+  }, [view]);
+
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (event.isComposing || event.defaultPrevented || event.repeat) return;
+      const toggle = event.ctrlKey && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'j';
+      // Clicking a paragraph can leave focus on the document instead of a chat control.
+      const escape = event.key === 'Escape' && view !== 'closed' &&
+        (event.target === document.body || event.target === document || event.target === window);
+      if (!toggle && !escape) return;
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]:not(.chat-panel)')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const returnToSide = escape && view === 'full' && fromSide.current;
+      changeView(view === 'closed' || returnToSide ? 'side' : 'closed');
+    }
+    window.addEventListener('keydown', shortcut, true);
+    return () => window.removeEventListener('keydown', shortcut, true);
+  }, [view]);
+
+  return (
+    <div className="relative flex h-screen w-screen overflow-hidden">
+      <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden" inert={modal}>
+        <ModuleDock {...dock} onOpenChat={() => changeView('full')} />
+        <div ref={page} className="flex min-h-0 flex-1 flex-col">
+          {children}
+        </div>
+        <ChatLauncher ref={launcher} hidden={view !== 'closed'} onOpen={() => changeView('side')} />
+      </div>
+      {overlay && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/20" onClick={() => changeView('closed')} />
+      )}
+      <ChatPanel
+        key={chatInstance}
+        view={view}
+        overlay={overlay}
+        width={overlay ? 390 : Math.min(width, maxWidth)}
+        onResize={(w) => setWidth(Math.max(340, Math.min(w, maxWidth)))}
+        onChange={changeView}
+        onEscape={() => changeView(view === 'full' && fromSide.current ? 'side' : 'closed')}
+      />
+    </div>
+  );
+}

@@ -25,7 +25,7 @@ import { ActivityCard } from './ActivityCard';
 import { DiaryCard, MoodCard, PrincipleCard } from './MindCards';
 import { RecordCard } from './RecordCard';
 import { RecordSettings } from './RecordSettings';
-import { Landscape } from './Landscape';
+import { Landscape } from '@renderer/shared/ui/Landscape';
 import { Loading } from './Summary';
 import { Library, Toolbar, definitions } from './Editor';
 import { arrange, defaultWidgets, moveWidget } from './layout';

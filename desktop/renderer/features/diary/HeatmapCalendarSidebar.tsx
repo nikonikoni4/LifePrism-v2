@@ -205,7 +205,7 @@ export const HeatmapCalendarSidebar: React.FC<HeatmapCalendarSidebarProps> = ({
               type="button"
               onClick={onCloseMobile}
               aria-label="关闭日历侧边栏"
-              className="lg:hidden p-1.5 text-[#6B6358] hover:text-[#2E2923] cursor-pointer"
+              className="p-1.5 text-[#6B6358] hover:text-[#2E2923] cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

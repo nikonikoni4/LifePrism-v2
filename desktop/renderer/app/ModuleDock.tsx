@@ -8,11 +8,13 @@ import {
   Settings,
 } from 'lucide-react';
 import type { DockEntryDeclaration, SpaceId } from '@renderer/shared/navigation';
+import { ChatAvatar } from '@renderer/features/chat';
 
-interface ModuleDockProps {
+export interface ModuleDockProps {
   entries: readonly DockEntryDeclaration[];
   activeSpace: SpaceId;
   onSelectSpace: (spaceId: SpaceId) => void;
+  onOpenChat: () => void;
 }
 
 const ICON_BY_SPACE: Record<SpaceId, React.ComponentType<{ className?: string }>> = {
@@ -28,9 +30,10 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
   entries,
   activeSpace,
   onSelectSpace,
+  onOpenChat,
 }) => {
   const [visible, setVisible] = useState(false);
-  const [hoveredSpace, setHoveredSpace] = useState<SpaceId | null>(null);
+  const [hoveredSpace, setHoveredSpace] = useState<SpaceId | 'chat' | null>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
 
@@ -61,7 +64,13 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
     return () => cancelHide();
   }, [cancelHide]);
 
-  const activeEntry = entries.find((e) => e.spaceId === (hoveredSpace ?? activeSpace));
+  // Chat is a window action, not a navigation target on the page stack.
+  const items: { spaceId: SpaceId | 'chat'; label: string; accentColor: string }[] = [...entries];
+  const settings = items.findIndex((entry) => entry.spaceId === 'settings');
+  items.splice(settings < 0 ? items.length : settings, 0, {
+    spaceId: 'chat', label: '聊天', accentColor: '#386e87',
+  });
+  const activeLabel = items.find((e) => e.spaceId === (hoveredSpace ?? activeSpace))?.label;
 
   return (
     <>
@@ -108,8 +117,8 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
           className="px-3.5 py-2.5 rounded-[20px] bg-white/80 backdrop-blur-xl border border-white/70 shadow-[0_10px_32px_rgba(15,23,42,0.14),0_0_0_1px_rgba(15,23,42,0.06)]"
         >
           <div className="flex items-center gap-1.5">
-            {entries.map((entry) => {
-              const Icon = ICON_BY_SPACE[entry.spaceId];
+            {items.map((entry) => {
+              const Icon = entry.spaceId === 'chat' ? null : ICON_BY_SPACE[entry.spaceId];
               const isActive = entry.spaceId === activeSpace;
               const isHovered = entry.spaceId === hoveredSpace;
 
@@ -118,7 +127,7 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
                   key={entry.spaceId}
                   type="button"
                   data-testid={`dock-item-${entry.spaceId}`}
-                  aria-label={entry.label}
+                  aria-label={entry.spaceId === 'chat' ? '打开全屏聊天' : entry.label}
                   aria-current={isActive ? 'page' : undefined}
                   onMouseEnter={() => setHoveredSpace(entry.spaceId)}
                   onMouseLeave={() =>
@@ -129,6 +138,12 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
                     setHoveredSpace(entry.spaceId);
                   }}
                   onClick={() => {
+                    if (entry.spaceId === 'chat') {
+                      setVisible(false);
+                      setHoveredSpace(null);
+                      onOpenChat();
+                      return;
+                    }
                     onSelectSpace(entry.spaceId);
                     scheduleHide();
                   }}
@@ -143,7 +158,7 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
                     boxShadow: isActive ? '0 2px 8px rgba(15,23,42,0.08)' : undefined,
                   }}
                 >
-                  <Icon className="w-5 h-5" />
+                  {Icon ? <Icon className="w-5 h-5" /> : <ChatAvatar size={28} />}
                   {isActive && (
                     <span
                       aria-hidden="true"
@@ -158,10 +173,10 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
         </nav>
 
         {/* Active / Hovered Module Name Pill */}
-        {activeEntry && (
+        {activeLabel && (
           <div className="mt-2.5 pointer-events-none">
             <span className="px-3 py-1 rounded-full bg-slate-800/85 text-white text-xs font-medium shadow-md whitespace-nowrap">
-              {activeEntry.label}
+              {activeLabel}
             </span>
           </div>
         )}

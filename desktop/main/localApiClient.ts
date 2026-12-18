@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import { chatPage, chatTurn, streamEvent, type ChatCommand, type ChatPage, type ChatProgress, type Turn } from '@bridge/chat';
 import {
   backendHealthResponseSchema,
   diaryConflictCopyResponseSchema,
@@ -202,6 +203,60 @@ export class LocalApiClient {
       }
     }
     return { status: resp.status, data: parsed as T };
+  }
+
+  async chat(cmd: ChatCommand, emit: (event: ChatProgress) => void): Promise<ChatPage | Turn> {
+    const conn = this.requireConnection(cmd.generation, cmd.instance_id);
+    const path = '/api/v1/chat/';
+    const failure = (data: unknown) => {
+      const parsed = z.object({ detail: z.string() }).safeParse(data);
+      return new LocalApiError('CHAT_ERROR', parsed.success ? parsed.data.detail : '聊天服务暂时不可用');
+    };
+    if (cmd.kind !== 'send') {
+      const res = cmd.kind === 'history'
+        ? await this.requestJson(conn, 'GET', path + 'history' + (cmd.before ? '?before=' + cmd.before : ''))
+        : await this.requestJson(conn, 'POST', path + 'stop', { instance_id: cmd.instance_id, run_id: cmd.run_id });
+      this.verifyStillSameConnection(conn);
+      if (res.status !== 200) throw failure(res.data);
+      if (cmd.kind === 'stop') return chatTurn.parse(res.data);
+      const page = chatPage.parse(res.data);
+      if (page.instance_id !== conn.instanceId) throw failure(null);
+      return page;
+    }
+    const { run_id, instance_id, question, reference, retry_of, revision } = cmd;
+    const res = await fetch(conn.localUrl + path + 'send', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(260_000),
+      headers: { 'X-LifePrism-Token': conn.localApiToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ run_id, instance_id, question, reference, retry_of, revision }),
+    });
+    this.verifyStillSameConnection(conn);
+    if (!res.ok || !res.body) throw failure(await res.json());
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        this.verifyStillSameConnection(conn);
+        if (done) throw new LocalApiError('CHAT_TRUNCATED', '连接中断，正在核对消息状态');
+        buffer += decoder.decode(value, { stream: true });
+        let end: number;
+        while ((end = buffer.indexOf('\n\n')) >= 0) {
+          const data = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          if (!data.startsWith('data: ')) continue;
+          const event = streamEvent.parse(JSON.parse(data.slice(6)));
+          if ('result' in event) {
+            if (event.result.run_id !== run_id) throw failure(null);
+            return event.result;
+          }
+          if ('started' in event && event.started.run_id !== run_id) throw failure(null);
+          emit(event);
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
   }
 
   async activity(cmd: import('@bridge/activity').ActivityCommand): Promise<unknown> {

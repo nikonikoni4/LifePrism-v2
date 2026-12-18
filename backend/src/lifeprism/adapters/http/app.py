@@ -1,15 +1,18 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from lifeprism.adapters.agent import AgentRuntime
 from lifeprism.adapters.http.errors import register_domain_error_handlers
 from lifeprism.adapters.http.routes_activity import router as activity_router
+from lifeprism.adapters.http.routes_chat import router as chat_router
 from lifeprism.adapters.http.routes_commitments import router as commitments_router
 from lifeprism.adapters.http.routes_diary import router as diary_router
 from lifeprism.adapters.http.routes_media import router as media_router
@@ -171,7 +174,17 @@ def create_http_app(
     if not normalized_hosts:
         raise ValueError("allowed_hosts must contain at least one host")
 
-    app = FastAPI(title="LifePrism Local API", version="2.0.0")
+    agent = AgentRuntime(container.chat, container.models)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        try:
+            yield
+        finally:
+            await agent.close()
+
+    app = FastAPI(title="LifePrism Local API", version="2.0.0", lifespan=lifespan)
+    app.state.agent = agent
     app.state.container = container
     app.state.capture_reader = capture_reader
     app.state.capture_writer = capture_writer
@@ -217,4 +230,5 @@ def create_http_app(
     app.include_router(sync_admin_router)
     app.include_router(activity_router)
     app.include_router(settings_router)
+    app.include_router(chat_router)
     return app

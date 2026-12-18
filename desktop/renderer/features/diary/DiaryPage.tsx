@@ -349,10 +349,10 @@ export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, n
   return (
     <div
       data-testid="diary-page"
-      className="lp-theme-editorial h-full w-full overflow-hidden flex"
+      className="lp-theme-editorial @container/diary h-full w-full overflow-hidden flex"
     >
       {/* Desktop Left Heatmap & Streak Rail */}
-      <div className="hidden lg:block lg:w-[336px] xl:w-[356px] shrink-0 h-full">
+      <div className="hidden @5xl/diary:block w-[336px] @7xl/diary:w-[356px] shrink-0 h-full">
         <HeatmapCalendarSidebar
           entriesByDate={entriesByDate}
           conflictDates={conflictDates}
@@ -369,7 +369,7 @@ export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, n
       {/* Narrow-Viewport Slide-Over Sidebar */}
       {mobileSidebarOpen && (
         <div
-          className="fixed inset-0 z-40 lg:hidden flex bg-[#2A251F]/40 backdrop-blur-[1px]"
+          className="fixed inset-0 z-40 @5xl/diary:hidden flex bg-[#2A251F]/40 backdrop-blur-[1px]"
           onClick={(e) => {
             if (e.target === e.currentTarget) setMobileSidebarOpen(false);
           }}

@@ -1,0 +1,85 @@
+// @vitest-environment node
+import { mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { expect, it } from 'vitest';
+import { chatCommand, type Send } from '@bridge/chat';
+import { BackendProcessManager } from '../../main/backendProcess';
+import { LocalApiClient } from '../../main/localApiClient';
+import { assertNotRealUserDataPath } from '../../main/pathPolicy';
+
+it('keeps private sessions out of IPC and resumes the same streamed chat after a restart', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'lifeprism-chat-test-'));
+  assertNotRealUserDataPath(temp, 'chat temp root');
+  const manager = new BackendProcessManager({
+    repoRoot: resolve(__dirname, '../../..'), dataDir: join(temp, 'data'),
+    enableSyncHost: false, enableDiaryMirror: false, onStatusChange: () => undefined,
+  });
+  const requests: string[] = [];
+  const model = createServer(async (req, res) => {
+    let text = '';
+    req.setEncoding('utf8');
+    for await (const part of req) text += part;
+    requests.push(text);
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const event = (content: string) => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n';
+    res.write(event('你好'));
+    if (requests.length !== 2) res.end(event('。') + 'data: [DONE]\n\n');
+  });
+  try {
+    await new Promise<void>((done) => model.listen(0, '127.0.0.1', done));
+    const address = model.address();
+    if (!address || typeof address === 'string') throw new Error('missing port');
+    const api = new LocalApiClient(manager);
+    const { instanceId, connectionGen } = await manager.start();
+    if (!instanceId) throw new Error('missing instance');
+    await api.settings({
+      kind: 'save', data: {
+        instance_id: instanceId, revision: 0, credential: null,
+        config: {
+          providers: [{
+            id: 'local', name: 'local', adapter: 'openai', base_url: 'http://127.0.0.1:' + address.port,
+            models: [{ name: 'demo', temperature: null, max_tokens: 100 }], timeout: 10, retries: 0,
+          }],
+          classification_model: null, default_model: { provider_id: 'local', model: 'demo' },
+        },
+      },
+    });
+    const context = { generation: connectionGen, instance_id: instanceId };
+    const send: Send = { kind: 'send', ...context, revision: 1, run_id: 'first', question: '提问', reference: '摘要', retry_of: null };
+    expect(chatCommand.safeParse({ ...send, session_id: 'other' }).success).toBe(false);
+    const deltas: string[] = [];
+    const ignore = () => undefined;
+    expect(await api.chat(send, (event) => {
+      if ('delta' in event) deltas.push(event.delta);
+    })).toMatchObject({ state: 'completed', answer: '你好。' });
+    expect(deltas).toEqual(['你好', '。']);
+    await api.chat(send, ignore);
+    expect(requests).toHaveLength(1);
+
+    let stop: Promise<unknown> | undefined;
+    const next = { ...send, run_id: 'second', question: '接着说', reference: null };
+    const result = await api.chat(next, (event) => {
+      if ('delta' in event && !stop) stop = api.chat({ ...context, kind: 'stop', run_id: 'second' }, ignore);
+    });
+    expect(result).toMatchObject({ state: 'cancelled', answer: '' });
+    expect(await stop).toMatchObject({ state: 'cancelled' });
+    const restarted = await manager.restart();
+    expect(restarted.instanceId).toBe(instanceId);
+    await expect(api.chat(next, ignore)).rejects.toThrow('连接');
+    const generation = restarted.connectionGen;
+    await api.chat({ ...next, generation, run_id: 'third', retry_of: 'second' }, ignore);
+    expect(requests).toHaveLength(3);
+    expect(requests[2]).toBe(requests[1]);
+    expect(JSON.parse(requests[2]!).messages[1].content).toContain('摘要');
+    expect(await api.chat({ ...context, generation, kind: 'history' }, ignore)).toMatchObject({
+      turns: [{ run_id: 'first', state: 'completed' }, { run_id: 'third', state: 'completed' }],
+    });
+  } finally {
+    model.closeAllConnections();
+    model.close();
+    await manager.stop();
+    await rm(temp, { recursive: true, force: true });
+  }
+}, 45000);

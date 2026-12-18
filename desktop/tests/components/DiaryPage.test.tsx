@@ -128,6 +128,7 @@ function createMockBridge(initialEntry: DiaryEntryDto): DesktopBridgeApi {
     home: vi.fn().mockResolvedValue(null),
     activity: vi.fn(),
     settings: vi.fn(),
+    chat: { history: vi.fn(), send: vi.fn(), stop: vi.fn() },
     records: { load: vi.fn(), change: vi.fn() },
     commitments: {
       list: vi.fn().mockResolvedValue({ items: [], total: 0 }),

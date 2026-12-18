@@ -1,4 +1,4 @@
-export { diaryKeys, useAllDiaries, useReconcileAllDiaryMirror } from './api';
+export { diaryKeys, useAllDiaries, useDiarySnapshot, useReconcileAllDiaryMirror } from './api';
 export {
   calculateStreakStats,
   countDiaryWords,

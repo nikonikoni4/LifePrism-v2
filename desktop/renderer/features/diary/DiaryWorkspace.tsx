@@ -182,7 +182,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
             type="button"
             onClick={onOpenMobileSidebar}
             aria-label="打开日期热力图侧边栏"
-            className="lg:hidden inline-flex items-center gap-1 text-xs text-[#6B6358] hover:text-[#2E2923] border border-[#DDD4C2] px-2 py-1.5 rounded cursor-pointer shrink-0 whitespace-nowrap"
+            className="@5xl/diary:hidden inline-flex items-center gap-1 text-xs text-[#6B6358] hover:text-[#2E2923] border border-[#DDD4C2] px-2 py-1.5 rounded cursor-pointer shrink-0 whitespace-nowrap"
           >
             <Calendar className="w-3.5 h-3.5 text-[#9A7742]" />
             <span>日历</span>

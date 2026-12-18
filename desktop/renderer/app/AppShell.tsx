@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useMemo, useRef } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { backendAdapter } from '@renderer/platform/backendAdapter';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
@@ -10,7 +10,7 @@ import { windowAdapter } from '@renderer/platform/windowAdapter';
 import type { PageNavContext } from '@renderer/shared/navigation';
 import { ErrorBoundary } from '@renderer/shared/ui/ErrorBoundary';
 import { appCatalog } from './catalog';
-import { ModuleDock } from './ModuleDock';
+import { ChatFrame } from './ChatFrame';
 import {
   createNavStore,
   getActiveVisit,
@@ -25,6 +25,7 @@ export const AppShell: React.FC = () => {
   const status = useBackendStatusStore((s) => s.status);
   const setStatus = useBackendStatusStore((s) => s.setStatus);
   const prevInstanceIdRef = useRef<string | null>(null);
+  const [chatInstance, setChatInstance] = useState(0);
 
   const nav = useWindowNavStore((s) => s.nav);
   const selectSpace = useWindowNavStore((s) => s.selectSpace);
@@ -61,6 +62,7 @@ export const AppShell: React.FC = () => {
           }
           if (!active) return;
           queryClient.clear();
+          setChatInstance((key) => key + 1);
           setStatus(next);
         })();
         return;
@@ -131,18 +133,16 @@ export const AppShell: React.FC = () => {
     | undefined;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden flex flex-col">
-      {/* Top Floating Auto-Hide ModuleDock */}
-      <ModuleDock
-        entries={appCatalog.dockEntries}
-        activeSpace={highlightedSpace}
-        onSelectSpace={(space) => {
-          if (window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }))) {
-            selectSpace(space);
-          }
-        }}
-      />
-
+    <ChatFrame
+      chatInstance={chatInstance}
+      entries={appCatalog.dockEntries}
+      activeSpace={highlightedSpace}
+      onSelectSpace={(space) => {
+        if (window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }))) {
+          selectSpace(space);
+        }
+      }}
+    >
       {/* Non-blocking local backend status banner when starting / degraded */}
       {status.state !== 'ready' && (
         <div
@@ -189,6 +189,6 @@ export const AppShell: React.FC = () => {
           </Suspense>
         </ErrorBoundary>
       </div>
-    </div>
+    </ChatFrame>
   );
 };

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC_CHANNELS, IPC_EVENTS } from '@bridge/channels';
+import type { ChatEvent } from '@bridge/chat';
 import type {
   BackendStatusDto,
   DataChangeEventDto,
@@ -18,6 +19,20 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 }
 
 const api: DesktopBridgeApi = {
+  chat: {
+    history: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
+    stop: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
+    async send(cmd, onProgress) {
+      const unsubscribe = subscribe<ChatEvent>(IPC_EVENTS.CHAT_PROGRESS, (event) => {
+        if (event.runId === cmd.run_id) onProgress(event.progress);
+      });
+      try {
+        return await ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd);
+      } finally {
+        unsubscribe();
+      }
+    },
+  },
   home: (command) => ipcRenderer.invoke(IPC_CHANNELS.HOME, command),
   activity: (command) => ipcRenderer.invoke(IPC_CHANNELS.ACTIVITY, command),
   settings: (command) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS, command),

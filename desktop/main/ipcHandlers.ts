@@ -5,6 +5,7 @@ import { basename, extname } from 'node:path';
 import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { activityCommand } from '@bridge/activity';
+import { chatCommand } from '@bridge/chat';
 import { settingsCommand } from '@bridge/settings';
 import type { ShellPreferences } from './shellPreferences';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
@@ -156,6 +157,18 @@ export function registerIpcHandlers(deps: {
     const parsed = activityCommand.safeParse(raw);
     if (!parsed.success) throw new Error('请检查活动筛选条件或分类信息');
     return apiClient.activity(parsed.data);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.CHAT, async (event, raw: unknown) => {
+    authorizeSender(event, ['main']);
+    const parsed = chatCommand.safeParse(raw);
+    if (!parsed.success) throw new Error('请检查消息和引用长度');
+    const cmd = parsed.data;
+    return apiClient.chat(cmd, (progress) => {
+      if (cmd.kind !== 'send' || event.sender.isDestroyed()) return;
+      authorizeSender(event, ['main']);
+      event.senderFrame?.send(IPC_EVENTS.CHAT_PROGRESS, { runId: cmd.run_id, progress });
+    });
   });
 
   ipcMain.handle(IPC_CHANNELS.SETTINGS, async (event, raw: unknown) => {

@@ -74,10 +74,18 @@ class LLMProviderPort(Protocol):
     def discover(self, provider: ProviderConfig, key: str) -> list[str]: ...
 
 
-def _headers(p: ProviderConfig, key: str) -> dict[str, str]:
+def provider_headers(p: ProviderConfig, key: str) -> dict[str, str]:
     if p.adapter == "anthropic":
         return {"x-api-key": key, "anthropic-version": "2023-06-01"}
     return {"Authorization": "Bearer " + key} if key else {}
+
+
+def provider_api_base(provider: ProviderConfig) -> str:
+    base = provider.base_url.rstrip("/")
+    # DeepSeek publishes the SDK base URL. Our direct Messages client adds /v1.
+    if provider.adapter == "anthropic" and base == "https://api.deepseek.com/anthropic":
+        return base + "/v1"
+    return base
 
 
 def _lite(p: ProviderConfig, params: dict[str, Any], key: str) -> str:
@@ -115,7 +123,7 @@ class Gateway:
     def discover(self, provider: ProviderConfig, key: str) -> list[str]:
         with httpx.Client(timeout=provider.timeout, trust_env=False) as client:
             response = client.get(
-                provider.base_url.rstrip("/") + "/models", headers=_headers(provider, key)
+                provider_api_base(provider) + "/models", headers=provider_headers(provider, key)
             )
             data: Any = response.raise_for_status().json()["data"]
             names = [
@@ -137,11 +145,17 @@ class Gateway:
             anthropic = provider.adapter == "anthropic"
             path = "/messages" if anthropic else "/chat/completions"
             res = client.post(
-                provider.base_url.rstrip("/") + path, json=params, headers=_headers(provider, key)
+                provider_api_base(provider) + path,
+                json=params,
+                headers=provider_headers(provider, key),
             )
             data: Any = res.raise_for_status().json()
             text = (
-                data["content"][0]["text"]
+                "".join(
+                    block["text"]
+                    for block in data["content"]
+                    if block.get("type", "text") == "text"
+                )
                 if anthropic
                 else data["choices"][0]["message"]["content"]
             )
@@ -298,6 +312,19 @@ class ModelService:
             models=result if command.action == "list" else [],
             elapsed_ms=round((time.monotonic() - start) * 1000),
         )
+
+    def chat_model(self, revision: int) -> tuple[ProviderConfig, ModelConfig, str]:
+        """Resolve the exact destination the user saw before sending personal text."""
+        with self._lock:
+            data = self._load()
+            if data.revision != revision:
+                raise ConflictError("模型配置已变更。请核对后重新发送")
+            ref = data.config.default_model
+            if ref is None:
+                raise ValidationError("请先在设置中指定默认模型")
+            provider = next(p for p in data.config.providers if p.id == ref.provider_id)
+            selected = next(m for m in provider.models if m.name == ref.model)
+            return provider, selected, self._credential(data, provider, None)
 
     def complete(
         self,

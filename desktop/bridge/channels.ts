@@ -1,4 +1,5 @@
 export const IPC_CHANNELS = {
+  CHAT: 'lifeprism:chat:request',
   HOME: 'lifeprism:home',
   ACTIVITY: 'lifeprism:activity:request',
   SETTINGS: 'lifeprism:settings:request',
@@ -67,6 +68,7 @@ export const IPC_CHANNELS = {
 } as const;
 
 export const IPC_EVENTS = {
+  CHAT_PROGRESS: 'lifeprism:chat:progress',
   BACKEND_STATUS_CHANGED: 'lifeprism:event:backendStatusChanged',
   DATA_CHANGED: 'lifeprism:event:dataChanged',
   WINDOW_FLUSH_BEFORE_QUIT: 'lifeprism:event:flushBeforeQuit',

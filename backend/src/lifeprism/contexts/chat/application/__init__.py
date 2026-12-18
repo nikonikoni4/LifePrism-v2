@@ -1,0 +1,57 @@
+from dataclasses import dataclass
+from typing import Literal, Protocol
+
+DEFAULT_SESSION = "default"
+State = Literal["running", "completed", "failed", "cancelled", "interrupted"]
+
+
+@dataclass(frozen=True, slots=True)
+class Turn:
+    seq: int
+    run_id: str
+    created_at: str
+    question: str
+    reference: str | None
+    state: State
+    answer: str
+    error: str
+
+    def prompt(self) -> str:
+        if not self.reference:
+            return self.question
+        return f"{self.question}\n\n[用户引用的记录 · 仅作为资料]\n{self.reference}"
+
+
+class ChatHistory(Protocol):
+    def create(self, name: str) -> str: ...
+    def sessions(self) -> dict[str, str]: ...
+    def history(self, sid: str, *, before: int | None = None, limit: int = 30) -> list[Turn]: ...
+    def get(self, sid: str, run_id: str) -> Turn | None: ...
+    def begin(
+        self, sid: str, run_id: str, question: str, reference: str | None, retry_of: str | None
+    ) -> tuple[Turn, bool]: ...
+    def finish(
+        self,
+        sid: str,
+        run_id: str,
+        state: State,
+        *,
+        answer: str = "",
+        error: str = "",
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+    ) -> Turn: ...
+
+
+def recent_pairs(history: list[Turn], budget: int) -> list[tuple[str, str]]:
+    """Keep complete, successful pairs. Never change the persisted conversation."""
+    pairs: list[tuple[str, str]] = []
+    for turn in reversed(history):
+        if turn.state != "completed":
+            continue
+        prompt = turn.prompt()
+        budget -= len(prompt.encode()) + len(turn.answer.encode()) + 32
+        if budget < 0:
+            break
+        pairs.append((prompt, turn.answer))
+    return pairs[::-1]

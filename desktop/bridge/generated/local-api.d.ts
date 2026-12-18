@@ -125,6 +125,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chat/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History */
+        get: operations["history_api_v1_chat_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/chat/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send */
+        post: operations["send_api_v1_chat_send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/chat/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop */
+        post: operations["stop_api_v1_chat_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/commitments": {
         parameters: {
             query?: never;
@@ -1087,6 +1138,27 @@ export interface components {
              */
             status: "starting" | "active" | "idle" | "paused" | "error";
         };
+        /** ChatPage */
+        ChatPage: {
+            /** Has More */
+            has_more: boolean;
+            /** Instance Id */
+            instance_id: string;
+            /** Revision */
+            revision: number;
+            target: components["schemas"]["ChatTarget"] | null;
+            /** Turns */
+            turns: components["schemas"]["Turn"][];
+        };
+        /** ChatTarget */
+        ChatTarget: {
+            /** Address */
+            address: string;
+            /** Model */
+            model: string;
+            /** Name */
+            name: string;
+        };
         /** ClassificationSettings */
         ClassificationSettings: {
             /** Enabled */
@@ -1987,8 +2059,30 @@ export interface components {
             /** Parent Id */
             parent_id: string | null;
         };
+        /** SendRequest */
+        SendRequest: {
+            /** Instance Id */
+            instance_id: string;
+            /** Question */
+            question: string;
+            /** Reference */
+            reference?: string | null;
+            /** Retry Of */
+            retry_of?: string | null;
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
+        };
         /** @enum {string} */
         Source: "manual" | "external";
+        /** StopRequest */
+        StopRequest: {
+            /** Instance Id */
+            instance_id: string;
+            /** Run Id */
+            run_id: string;
+        };
         /** StorageUsage */
         StorageUsage: {
             /** Database Bytes */
@@ -2038,6 +2132,28 @@ export interface components {
             protocol_version: number;
             /** Tls Fingerprint */
             tls_fingerprint: string | null;
+        };
+        /** Turn */
+        Turn: {
+            /** Answer */
+            answer: string;
+            /** Created At */
+            created_at: string;
+            /** Error */
+            error: string;
+            /** Question */
+            question: string;
+            /** Reference */
+            reference: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "completed" | "failed" | "cancelled" | "interrupted";
         };
         /** UpdateCommitmentRequest */
         UpdateCommitmentRequest: {
@@ -2440,6 +2556,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    history_api_v1_chat_history_get: {
+        parameters: {
+            query?: {
+                before?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_api_v1_chat_send_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_api_v1_chat_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"];
                 };
             };
             /** @description Validation Error */

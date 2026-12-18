@@ -148,6 +148,7 @@ function createMoodMockBridge() {
     home: vi.fn().mockResolvedValue(null),
     activity: vi.fn(),
     settings: vi.fn(),
+    chat: { history: vi.fn(), send: vi.fn(), stop: vi.fn() },
     backend: {
       getStatus: vi.fn(async () => ({
         state: 'ready' as const,

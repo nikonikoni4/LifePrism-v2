@@ -10,6 +10,8 @@ from typing import Self
 from lifeprism.contexts.activity.infra import ActivityRepository, ActivitySyncAdapter
 from lifeprism.contexts.activity.infra.classification import ClassificationSyncAdapter
 from lifeprism.contexts.activity.infra.worker import ClassificationWorker
+from lifeprism.contexts.chat.application import ChatHistory
+from lifeprism.contexts.chat.infra import SqliteChatHistory
 from lifeprism.contexts.commitments.application import CommitmentService
 from lifeprism.contexts.commitments.infra import (
     CommitmentSyncAdapter,
@@ -88,6 +90,7 @@ class AppContainer:
     classification: ClassificationWorker
     preferences: Preferences
     models: ModelService
+    chat: ChatHistory
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
     sync_engine: SyncEngine
@@ -285,6 +288,7 @@ class AppContainer:
                 activity_repository=ActivityRepository(db),
                 preferences=preferences,
                 models=models,
+                chat=SqliteChatHistory(db),
                 classification=ClassificationWorker(
                     preferences,
                     lambda prompt, permitted: models.complete(
