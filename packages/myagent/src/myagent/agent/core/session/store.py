@@ -101,7 +101,10 @@ class SessionStore:
         if not session_file.exists():
             logger.warning("session 文件不存在: %s", session_file)
             return None
-        lines = session_file.read_text(encoding="utf-8").splitlines()
+        # Only physical newlines separate JSON records. U+2028 and U+2029 are
+        # legal, unescaped characters inside JSON strings.
+        with session_file.open(encoding="utf-8") as stream:
+            lines = stream.readlines()
         if not lines:
             logger.warning("session 文件为空: %s", session_file)
             return None
@@ -197,6 +200,8 @@ class SessionStore:
             return None
         if record_type in ("user/message", "assistant/message", "tool/result"):
             d = {**d, "message": SessionStore._restore_message(d["message"])}
+            if record_type == "assistant/message" and isinstance(d.get("usage"), dict):
+                d["usage"] = Usage(**d["usage"])
         elif record_type == "request/header":
             d = {**d, "params": ChatParams(**d["params"]) if d["params"] else None}
         elif record_type == "compaction/summary":

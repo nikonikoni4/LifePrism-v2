@@ -1197,6 +1197,11 @@ export interface components {
             instance_id: string;
             /** Revision */
             revision: number;
+            /**
+             * Session Generation
+             * @default 0
+             */
+            session_generation: number;
             target: components["schemas"]["ChatTarget"] | null;
             /** Turns */
             turns: components["schemas"]["Turn"][];
@@ -2021,6 +2026,10 @@ export interface components {
              * @enum {string}
              */
             state: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+            /** Trace Id */
+            trace_id?: string | null;
+            /** Trace Turn */
+            trace_turn?: number | null;
         };
         /** MoodDeleteResponse */
         MoodDeleteResponse: {

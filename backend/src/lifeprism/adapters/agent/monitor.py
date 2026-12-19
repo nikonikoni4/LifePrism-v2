@@ -9,6 +9,7 @@ from myagent.agent.core.tool.tool import ToolErrorType
 from myagent.agent.execption import MaxStepsExceededError
 from myagent.infra.events.payload import SessionEventPayload
 
+from lifeprism.adapters.agent.sessions import SessionError
 from lifeprism.adapters.agent.tools import FileFailure
 from lifeprism.contexts.chat.application.monitor import ChatMonitor, ToolOutcome
 from lifeprism.infra.llm.stream import StreamError, TokenUsage
@@ -70,6 +71,9 @@ class RunMonitor:
         for _ in range(8):
             if cause is None:
                 break
+            if isinstance(cause, SessionError):
+                self.failure = "agent.session"
+                return "无法读写会话文件。请检查数据目录下的 session/chat 文件、权限和磁盘空间"
             if isinstance(cause, StreamError):
                 phase = "followup" if self.ordinal else "request"
                 self.failure = f"{phase}.{cause.code}"

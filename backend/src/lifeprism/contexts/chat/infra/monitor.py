@@ -16,9 +16,11 @@ from lifeprism.shared.time import format_utc_us, parse_utc_us
 _SCOPE = """
 WITH scope AS (
     SELECT d.run_id, d.started_at, d.model, d.duration_ms, d.failure, d.requests, d.reported,
-           r.rowid AS execution_order, r.state, r.turn_seq, r.input_tokens, r.output_tokens
+           r.rowid AS execution_order, r.state, r.turn_seq, r.input_tokens, r.output_tokens,
+           s.trace_id, r.trace_turn
     FROM chat_diagnostics d JOIN chat_runs r ON r.id=d.run_id
     JOIN chat_turns t ON t.seq=r.turn_seq
+    JOIN chat_sessions s ON s.id=t.session_id
     WHERE t.session_id=:session AND d.started_at>=:start AND d.started_at<:end
 ), matched AS (
     SELECT * FROM scope WHERE (:model IS NULL OR model=:model)
@@ -173,6 +175,8 @@ class SqliteChatMonitor:
                     requests=r["requests"],
                     reported=r["reported"],
                     calls=calls.get(r["run_id"], []),
+                    trace_id=r["trace_id"] if r["trace_turn"] else None,
+                    trace_turn=r["trace_turn"],
                 )
                 for r in conn.execute(
                     _query(

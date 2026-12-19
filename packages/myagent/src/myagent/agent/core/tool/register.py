@@ -396,7 +396,7 @@ class ToolRegister:
                 # 子类返回 str 视为成功；返回 ToolResult 按其 is_error 判定
                 result = raw if isinstance(raw, ToolResult) else ToolResult(content=str(raw))
             except ToolValidateParameterError as e:
-                logger.error(f"{tool_name}工具调用错误，参数:{parsed.arguments},错误信息：{e}")
+                logger.error("工具参数校验失败: %s", tool_name)
                 result = ToolResult.error(
                     f"status : error\n message : {tool_name}工具调用参数未通过校验：{e}\n 参数 : {parsed.arguments}"
                     f"\n hint : 请分析上述调用错误信息，修正参数后重新调用",
@@ -404,7 +404,7 @@ class ToolRegister:
                 )
             except Exception as e:
                 # 暂时的写法，这里工具调用错误还需要分类进行
-                logger.error(f"{tool_name}工具调用错误，参数:{parsed.arguments},错误信息{e}")
+                logger.error("工具执行异常: %s (%s)", tool_name, type(e).__name__)
                 result = ToolResult.error(
                     f"status : error\n message : {tool_name}工具调用过程中出现异常，属于工具内部错误\n 参数 : {parsed.arguments}"
                     f"\n hint : 重试后若仍不可行，建议放弃使用该工具",

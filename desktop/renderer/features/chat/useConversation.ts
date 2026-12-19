@@ -36,7 +36,8 @@ export function useConversation(open: boolean) {
       const next = await chatAdapter.history({ kind: 'history', generation, instance_id: instanceId });
       if (ticket !== request.current) return;
       setPage((prev) => {
-        if (!prev?.turns.length || prev.instance_id !== next.instance_id) return next;
+        if (!prev?.turns.length || prev.instance_id !== next.instance_id ||
+            prev.session_generation !== next.session_generation || !next.has_more) return next;
         const earlier = prev.turns[0]!.seq < (next.turns[0]?.seq ?? 0);
         return earlier ? { ...next, has_more: prev.has_more, turns: merge(prev.turns, next.turns) } : next;
       });
@@ -54,8 +55,14 @@ export function useConversation(open: boolean) {
       else void refresh();
     };
     reload();
+    window.addEventListener('focus', reload);
+    const poll = window.setInterval(() => {
+      if (!document.hidden && !active.current) void refresh();
+    }, 15000);
     window.addEventListener('lifeprism-models-saved', reload);
     return () => {
+      window.removeEventListener('focus', reload);
+      window.clearInterval(poll);
       window.removeEventListener('lifeprism-models-saved', reload);
       pendingRefresh.current = false;
       request.current++;
@@ -81,7 +88,12 @@ export function useConversation(open: boolean) {
     setLoadingEarlier(true);
     try {
       const next = await chatAdapter.history({ kind: 'history', generation, instance_id: instanceId, before: first.seq });
-      setPage((prev) => prev && ({ ...prev, has_more: next.has_more, turns: merge(next.turns, prev.turns) }));
+      if (next.session_generation !== page.session_generation) {
+        await refresh();
+        return;
+      }
+      setPage((prev) => prev && prev.session_generation === next.session_generation
+        ? { ...prev, has_more: next.has_more, turns: merge(next.turns, prev.turns) } : prev);
     } catch (e) {
       setError(describe(e));
     } finally {

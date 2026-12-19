@@ -83,6 +83,7 @@ it('makes the first saved preset available to an open chat without losing the dr
     bot_name: '小屿',
     turns: [],
     has_more: false,
+    session_generation: 0,
     target: null,
   });
   const snapshot = mount(true);
@@ -100,6 +101,7 @@ it('makes the first saved preset available to an open chat without losing the dr
       bot_name: '小屿',
       turns: [],
       has_more: false,
+      session_generation: 0,
       target: ref && { name: 'DeepSeek', model: ref.model, address: 'https://api.deepseek.com' },
     };
   });

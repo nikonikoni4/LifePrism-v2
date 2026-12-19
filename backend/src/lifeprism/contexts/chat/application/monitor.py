@@ -31,6 +31,8 @@ class MonitoredRun:
     requests: int
     reported: int
     calls: list[MonitoredCall]
+    trace_id: str | None = None
+    trace_turn: int | None = None
 
 
 @dataclass(frozen=True)

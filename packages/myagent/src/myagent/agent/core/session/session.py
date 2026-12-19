@@ -79,6 +79,8 @@ class Session:
         self.record_list: list[SessionRecordData] = record_list if record_list else []
         self._event_service: EventService | None = None
         self.surface_manager = SurfaceManager(record_list)
+        # Opt in when a fresh turn is used to retry a failed user message.
+        self.hide_failed_turns = False
         # 构造只恢复数据；bind 时才接入事件并启动持久化。
         # None 路径表示内存态会话，绑定后也不创建持久化组件。
         self._session_file = session_file
@@ -189,6 +191,17 @@ class Session:
             self.step = 0
         elif event_type == "step/start":
             self.step += 1
+        elif event_type == "turn/end" and self.hide_failed_turns and data.reason_type != "success":
+            # Remove only this turn's messages from the model surface. The operation
+            # travels with turn/end, so replay of the log produces the same history.
+            removed = []
+            for seq in reversed(self.surface_manager.node):
+                if self.record_list[seq - 1].turn != self.turn:
+                    break
+                removed.append(seq)
+            if removed:
+                source_event_seqs = removed[::-1]
+                surface_op = {"op": "remove", "start": removed[-1], "end": removed[0]}
         # 计算source_event_seqs
         elif event_type == "assistant/message":
             for record in reversed(self.record_list):

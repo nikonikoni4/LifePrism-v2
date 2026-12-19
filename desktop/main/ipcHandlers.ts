@@ -8,6 +8,7 @@ import { activityCommand } from '@bridge/activity';
 import { chatCommand } from '@bridge/chat';
 import { settingsCommand } from '@bridge/settings';
 import type { ShellPreferences } from './shellPreferences';
+import { sessionTrace } from './sessionTrace';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
 import {
   recordChangeSchema,
@@ -195,6 +196,10 @@ export function registerIpcHandlers(deps: {
     if (!parsed.success) throw new Error('设置参数无效，请检查名称、地址和数值范围');
     const cmd = parsed.data;
     if (cmd.kind === 'shell') return deps.preferences.read();
+    if (cmd.kind === 'sessionTrace') {
+      if (!deps.preferences.read().developer) throw new Error('请先开启开发者模式');
+      return sessionTrace(backend.getDataDir(), cmd, (file) => shell.showItemInFolder(file));
+    }
     if (cmd.kind === 'setShell') return deps.preferences.update(cmd.key, cmd.enabled, backend);
     return apiClient.settings(cmd);
   });

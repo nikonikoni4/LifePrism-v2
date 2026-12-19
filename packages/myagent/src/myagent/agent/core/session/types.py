@@ -34,6 +34,8 @@ class SessionData:
 class TurnStartData(SessionData):
     """turn/start：一轮开始。一轮 = 用户一条消息到助手完整答完。"""
 
+    extra: dict[str, Any] = field(default_factory=dict)
+
 
 @dataclass
 class StepStartData(SessionData):
@@ -184,6 +186,7 @@ class TurnEndData(SessionData):
     reason_type: Literal["success", "interrupted", "error"]
     reason_text: str
     error_type: str
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

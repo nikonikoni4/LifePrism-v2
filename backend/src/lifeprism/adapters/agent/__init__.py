@@ -4,49 +4,61 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
-from myagent.agent.agent_context import AgentContext
-from myagent.agent.core.agent.types import AgentConfig
-from myagent.agent.core.provider import LLMResponse, Message, RawToolCall, StreamChunk
-from myagent.agent.core.session import (
-    AssistantMessageData,
-    Session,
-    SessionMetaData,
-    UserMessageData,
+from myagent.agent.agent_context import AgentContext, AgentPolicySpec
+from myagent.agent.core.agent.types import AgentConfig, FinalResult
+from myagent.agent.core.provider import (
+    ChatParams,
+    LLMResponse,
+    Message,
+    RawToolCall,
+    StreamChunk,
+    Usage,
 )
+from myagent.agent.core.session import Session, SessionRecordData
 from myagent.agent.core.session.types import TurnEndData
-from myagent.infra.events.eventspec import SESSION_EVENT
+from myagent.infra.events.eventspec import REQUEST_ERROR, SESSION_EVENT
+from myagent.infra.events.payload import RequestErrorPayLoad, SessionEventPayload
 
 from lifeprism.adapters.agent.monitor import RunMonitor
 from lifeprism.adapters.agent.prompts import build_internal_prompt_sections
+from lifeprism.adapters.agent.sessions import (
+    SessionError,
+    check_trace,
+    flush,
+    open_session,
+    reserve_trace,
+    start_extra,
+)
 from lifeprism.adapters.agent.tools import build_agent_workspace_tools
 from lifeprism.contexts.chat.application import (
     DEFAULT_BOT_NAME,
     ChatHistory,
     ChatSettingsPort,
     Turn,
-    recent_pairs,
 )
 from lifeprism.contexts.chat.application.monitor import ChatMonitor
 from lifeprism.infra.llm import ModelService
 from lifeprism.infra.llm.stream import (
     ChatTextDelta,
+    ChatTraceDelta,
     ChatTurnResult,
     StreamError,
     StreamFailure,
     TokenUsage,
     stream_chat,
 )
+from lifeprism.infra.preferences import ModelConfig, ProviderConfig
 from lifeprism.shared import ConflictError, ValidationError
 
-# Conservative input budget for question + reference + system prompt + AGENTS.md + recent history.
+# Conservative input budget for question + reference + system prompt.
 _INPUT_BYTES = 48 * 1024
 _AGENTS_MD_BUDGET_BYTES = 32 * 1024
-_MAX_AGENT_STEPS = 8
+_MAX_AGENT_STEPS = 20
 
 
 @dataclass(slots=True)
@@ -56,136 +68,193 @@ class Execution:
     usage: TokenUsage = field(default_factory=TokenUsage)
     chunks: asyncio.Queue[str] = field(default_factory=asyncio.Queue[str])
     task: asyncio.Task[None] | None = None
+    stopped: Literal["cancelled", "interrupted"] = "interrupted"
+
+    def end_extra(self, result: FinalResult, failure: Exception | None) -> dict[str, object]:
+        return {
+            "lifeprism": {
+                "state": self.stopped
+                if result.reason_type == "interrupted"
+                else ("failed" if failure else "completed"),
+                "error": self.monitor.describe_failure(failure) if failure else "",
+                "input_tokens": self.usage.input_tokens,
+                "output_tokens": self.usage.output_tokens,
+            }
+        }
+
+
+@dataclass(slots=True)
+class _Request:
+    execution: Execution
+    provider: ProviderConfig
+    model: ModelConfig
+    key: str = field(repr=False)
 
 
 class _ChatLLMClient:
-    """Bridges myagent's LLMClient contract to lifeprism's streaming HTTP transport."""
+    """Per-session bridge. A request and its key live only for the active turn."""
 
-    params = None
+    request: _Request | None = None
 
-    def __init__(
+    def _active(self) -> _Request:
+        if self.request is None:
+            raise RuntimeError("No active turn")
+        return self.request
+
+    @property
+    def model(self) -> str:
+        return self._active().model.name
+
+    @property
+    def params(self) -> ChatParams:
+        model = self._active().model
+        return ChatParams(temperature=model.temperature, max_tokens=model.max_tokens)
+
+    def observe(self, event: SessionEventPayload[SessionRecordData]) -> None:
+        if self.request:
+            self.request.execution.monitor.observe(event)
+
+    async def retry(
         self,
-        *,
-        model: str,
-        call_stream: Callable[
-            [list[dict[str, Any]], list[dict[str, Any]] | None],
-            AsyncIterator[ChatTextDelta | ChatTurnResult],
-        ],
-        emit: Callable[[str], None],
-    ) -> None:
-        self.model = model
-        self._call_stream = call_stream
-        self._emit = emit
-        self.emitted_segments: list[str] = []
+        payload: RequestErrorPayLoad[BaseException],
+        next_handler: Callable[[], Awaitable[Any]],
+    ) -> Any:
+        error = payload.error_type
+        if (
+            self.request
+            and self.request.provider.retries
+            and isinstance(error, StreamError)
+            and error.retryable
+        ):
+            return {
+                "decision": "backoff_retry",
+                "policy": {"base_delay": 1.0, "multiplier": 2.0, "cap": 30.0},
+            }
+        return await next_handler()
 
     async def stream_chat(
         self,
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[StreamChunk | LLMResponse]:
+        request = self._active()
+        execution = request.execution
         try:
             wire_messages: list[dict[str, Any]] = [
                 cast(dict[str, Any], cast(Any, m).to_dict()) for m in messages
             ]
         except (TypeError, ValueError):
             raise StreamError(StreamFailure.MESSAGE_FORMAT) from None
+        # DeepSeek needs reasoning for tool continuations within this turn only.
+        last_user = next(
+            (i for i in reversed(range(len(messages))) if messages[i].role == "user"), None
+        )
+        if last_user is None:
+            raise StreamError(StreamFailure.MESSAGE_FORMAT)
+        for prior in wire_messages[:last_user]:
+            prior.pop("reasoning_content", None)
         step_parts: list[str] = []
-        step_started_emitting = False
+        step_usage = TokenUsage()
+        partial = False
         final_result: ChatTurnResult | None = None
-
-        async for item in self._call_stream(wire_messages, tools or None):
-            if isinstance(item, ChatTextDelta):
-                if item.text:
-                    if not step_started_emitting:
-                        if self.emitted_segments:
-                            self._emit("\n\n")
-                        step_started_emitting = True
-                    step_parts.append(item.text)
-                    self._emit(item.text)
-                    yield StreamChunk(content=item.text)
-            else:
-                final_result = item
-
-        if final_result is None:
-            raise StreamError(StreamFailure.DISCONNECTED)
+        try:
+            async for item in stream_chat(
+                request.provider,
+                request.model,
+                request.key,
+                step_usage,
+                wire_messages,
+                tools or None,
+            ):
+                if isinstance(item, ChatTextDelta):
+                    if item.text:
+                        partial = True
+                        step_parts.append(item.text)
+                        execution.chunks.put_nowait(item.text)
+                        yield StreamChunk(content=item.text)
+                elif isinstance(item, ChatTraceDelta):
+                    partial = True
+                    yield StreamChunk(**asdict(item))
+                else:
+                    final_result = item
+            if final_result is None:
+                raise StreamError(StreamFailure.DISCONNECTED)
+        except StreamError as exc:
+            if partial:
+                exc.retryable = False
+            raise
+        finally:
+            if step_usage.requests:
+                execution.usage.add(step_usage)
 
         text = final_result.content or "".join(step_parts)
-        if text.strip():
-            self.emitted_segments.append(text)
-        # Reject unpairable calls before any writes can happen.
         calls = final_result.tool_calls
         if any(not tc.id.strip() or not tc.name.strip() for tc in calls) or len(
             {tc.id for tc in calls}
         ) != len(calls):
             raise StreamError(StreamFailure.INVALID_TOOL_CALL)
-        tool_calls = [
-            RawToolCall.from_wire(tc.id, tc.name, tc.arguments) for tc in final_result.tool_calls
-        ]
+        tool_calls = [RawToolCall.from_wire(tc.id, tc.name, tc.arguments) for tc in calls]
         if not tool_calls and not text.strip():
             raise StreamError(StreamFailure.EMPTY_RESPONSE)
-
+        incoming, outgoing = step_usage.input_tokens or 0, step_usage.output_tokens or 0
         yield LLMResponse(
             content=text if text else (None if tool_calls else ""),
             tool_call_requests=tool_calls,
-            reasoning_content=final_result.reasoning_content if tool_calls else None,
+            reasoning_content=final_result.reasoning_content,
             finish_reason=final_result.finish_reason,
+            usage=Usage(incoming, outgoing, incoming + outgoing),
         )
 
 
-async def _run_agent_turn(
-    *,
-    monitor: RunMonitor,
-    model: str,
-    bot_name: str,
-    agents_md: str,
-    agent_dir: Path | None,
-    history: Sequence[tuple[str, str]],
-    prompt: str,
-    call_stream: Callable[
-        [list[dict[str, Any]], list[dict[str, Any]] | None],
-        AsyncIterator[ChatTextDelta | ChatTurnResult],
-    ],
-    emit: Callable[[str], None],
-) -> str:
-    session = Session(SessionMetaData(cwd=str(agent_dir) if agent_dir else "."))
-    session_any = cast(Any, session)
-    for question, answer in history:
-        session_any.append(
-            "user/message",
-            UserMessageData(Message("user", question)),
-            surface_op="append",
-        )
-        session_any.append(
-            "assistant/message",
-            AssistantMessageData(Message("assistant", answer)),
-            surface_op="append",
+class _Slot:
+    def __init__(self, session: Session, generation: int) -> None:
+        self.generation = generation
+        self.client = _ChatLLMClient()
+        self.names: set[str] = set()
+        self.ctx = AgentContext(
+            "chat",
+            session,
+            AgentConfig(step_limit=_MAX_AGENT_STEPS, max_retry_count=0),
+            cast(Any, self.client),
+            {},
         )
 
-    client = _ChatLLMClient(model=model, call_stream=call_stream, emit=emit)
-    has_tools = agent_dir is not None
-    ctx = AgentContext(
-        "chat",
-        session,
-        AgentConfig(step_limit=_MAX_AGENT_STEPS if has_tools else 1, max_retry_count=0),
-        client,
-        {},
-    )
-    try:
+    def register(self, agent_dir: Path | None) -> None:
+        if agent_dir is not None:
+            tools = build_agent_workspace_tools(agent_dir)
+            self.ctx.agent_loop.tool_register.register(tools)
+            self.names = {tool.name for tool in tools}
+        cast(Any, self.ctx.event_service).register(SESSION_EVENT.name, self.client.observe)
+        cast(Any, self.ctx).register_policy(
+            [AgentPolicySpec(REQUEST_ERROR, [self.client.retry], self.client)]
+        )
+
+    async def turn(
+        self, request: _Request, turn: Turn, retry_of: str | None, bot_name: str, agents_md: str
+    ) -> str:
+        ctx = self.ctx
+        session = ctx.session
         ctx.system_prompt.clear()
         for section in build_internal_prompt_sections(
-            bot_name=bot_name,
-            has_agent_tools=has_tools,
+            bot_name=bot_name, has_agent_tools=bool(self.names)
         ):
             ctx.system_prompt.register_section(section)
         if agents_md.strip():
             cast(Any, ctx.system_prompt).register_system_reminder(agents_md.strip())
-        if agent_dir is not None:
-            tools = build_agent_workspace_tools(agent_dir)
-            ctx.agent_loop.tool_register.register(tools)
-            monitor.names = {tool.name for tool in tools}
-        cast(Any, ctx.event_service).register(SESSION_EVENT.name, monitor.observe)
-
-        await cast(Any, ctx.agent_loop).turn(Message("user", prompt))
+        ctx.agent_loop.agent_config = AgentConfig(
+            step_limit=_MAX_AGENT_STEPS, max_retry_count=request.provider.retries
+        )
+        request.execution.monitor.names = self.names
+        self.client.request = request
+        try:
+            await cast(Any, ctx.agent_loop).turn(
+                Message("user", turn.prompt()),
+                start_extra=start_extra(turn, retry_of),
+                end_extra=request.execution.end_extra,
+            )
+        finally:
+            self.client.request = None
+            flush(session)
         end = session.record_list[-1]
         if (
             end.type != "turn/end"
@@ -193,19 +262,11 @@ async def _run_agent_turn(
             or end.data.reason_type != "success"
         ):
             raise RuntimeError("Incomplete turn")
-        if client.emitted_segments:
-            return "\n\n".join(client.emitted_segments)
         final = session.derive_messages()[-1]
-        final_content: object = cast(Any, final).content
-        if (
-            final.role != "assistant"
-            or not isinstance(final_content, str)
-            or not final_content.strip()
-        ):
+        content: object = cast(Any, final).content
+        if final.role != "assistant" or not isinstance(content, str) or not content.strip():
             raise StreamError(StreamFailure.EMPTY_RESPONSE)
-        return final_content
-    finally:
-        await ctx.close()
+        return content
 
 
 class AgentRuntime:
@@ -223,6 +284,40 @@ class AgentRuntime:
         self.agent_dir = agent_dir
         self.monitor = monitor
         self.active: dict[str, Execution] = {}
+        self._slots: dict[str, _Slot] = {}
+
+    async def _slot(self, sid: str, turn: Turn) -> _Slot:
+        slot = self._slots.get(sid)
+        generation = self.history.trace_generation(sid)
+        if slot and slot.generation != generation:
+            del self._slots[sid]
+            await slot.ctx.close()
+            slot = None
+        folder = Path(self.history.trace_dir) if self.history.trace_dir else None
+        if slot is None:
+            try:
+                session, imported = await asyncio.to_thread(
+                    open_session, self.history, sid, turn.seq
+                )
+                slot = _Slot(session, generation)
+                try:
+                    slot.register(self.agent_dir)
+                    if imported is not None and folder is not None:
+                        reserve_trace(folder, session)
+                    flush(session)
+                    if imported is not None:
+                        self.history.bind_trace(sid, session.meta_data.session_id, imported)
+                except Exception:
+                    await slot.ctx.close()
+                    raise
+            except Exception as exc:
+                raise SessionError from exc
+            self._slots[sid] = slot
+        elif folder is not None:
+            check_trace(folder, slot.ctx.session.meta_data.session_id)
+        if folder is not None:
+            self.history.index_turn(turn.run_id, slot.ctx.session.turn + 1)
+        return slot
 
     def _load_bot_context(self) -> tuple[str, str]:
         if self.chat_settings is None:
@@ -265,43 +360,24 @@ class AgentRuntime:
         ):
             raise ValidationError("本条消息过长。请缩短正文或引用后重试")
 
+        if sid in self.active and self.active[sid].run_id != run_id:
+            raise ConflictError("请等待当前回复完成")
         turn, fresh = self.history.begin(sid, run_id, question, reference, retry_of)
         if not fresh:
             return turn, None
         execution = Execution(run_id, RunMonitor(self.monitor, run_id, model.name))
         self.active[sid] = execution
 
-        def call_stream(
-            messages: list[dict[str, Any]],
-            tools: list[dict[str, Any]] | None,
-        ) -> AsyncIterator[ChatTextDelta | ChatTurnResult]:
-            return stream_chat(provider, model, key, execution.usage, messages, tools)
-
         async def run() -> None:
             try:
-                prompt = turn.prompt()
-                history_budget = max(
-                    0,
-                    _INPUT_BYTES
-                    - len(prompt.encode("utf-8"))
-                    - system_bytes
-                    - min(agents_bytes, _INPUT_BYTES // 3),
-                )
-                pairs = recent_pairs(
-                    self.history.history(sid, before=turn.seq, limit=64),
-                    history_budget,
-                )
                 async with asyncio.timeout(240):
-                    answer = await _run_agent_turn(
-                        monitor=execution.monitor,
-                        model=model.name,
-                        bot_name=bot_name,
-                        agents_md=agents_md,
-                        agent_dir=self.agent_dir,
-                        history=pairs,
-                        prompt=prompt,
-                        call_stream=call_stream,
-                        emit=execution.chunks.put_nowait,
+                    slot = await self._slot(sid, turn)
+                    answer = await slot.turn(
+                        _Request(execution, provider, model, key),
+                        turn,
+                        retry_of,
+                        bot_name,
+                        agents_md,
                     )
                 self.history.finish(
                     sid,
@@ -312,7 +388,13 @@ class AgentRuntime:
                     output_tokens=execution.usage.output_tokens,
                 )
             except asyncio.CancelledError:
-                self.history.finish(sid, run_id, "interrupted")
+                self.history.finish(
+                    sid,
+                    run_id,
+                    execution.stopped,
+                    input_tokens=execution.usage.input_tokens,
+                    output_tokens=execution.usage.output_tokens,
+                )
                 raise
             except Exception as exc:
                 error = execution.monitor.describe_failure(exc)
@@ -340,6 +422,11 @@ class AgentRuntime:
             if turn is None:
                 raise ConflictError("找不到本次回复")
             return turn
+        # Keep the running row as a write barrier until turn/end has been flushed.
+        execution.stopped = "interrupted" if shutdown else "cancelled"
+        if execution.task:
+            execution.task.cancel()
+            await asyncio.gather(execution.task, return_exceptions=True)
         # Also cover cancellation before the task has entered its try/finally.
         turn = self.history.finish(
             sid,
@@ -348,10 +435,8 @@ class AgentRuntime:
             input_tokens=execution.usage.input_tokens,
             output_tokens=execution.usage.output_tokens,
         )
-        self.active.pop(sid)
-        if execution.task:
-            execution.task.cancel()
-            await asyncio.gather(execution.task, return_exceptions=True)
+        if self.active.get(sid) is execution:
+            self.active.pop(sid)
         execution.monitor.finish(execution.usage)
         execution.chunks.put_nowait("")
         return turn
@@ -359,3 +444,5 @@ class AgentRuntime:
     async def close(self) -> None:
         for sid, execution in list(self.active.items()):
             await self.stop(sid, execution.run_id, shutdown=True)
+        slots, self._slots = self._slots, {}
+        await asyncio.gather(*(slot.ctx.close() for slot in slots.values()))

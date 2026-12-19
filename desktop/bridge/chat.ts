@@ -47,6 +47,7 @@ export const chatTurn = z.strictObject({
   state: z.enum(['running', 'completed', 'failed', 'interrupted', 'cancelled']),
 }) satisfies z.ZodType<Turn>;
 export const chatPage = z.strictObject({
+  session_generation: z.int().nonnegative().default(0),
   instance_id: context.instance_id, revision: z.int().nonnegative(), bot_name: botNameSchema,
   turns: z.array(chatTurn), has_more: z.boolean(),
   target: z.strictObject({

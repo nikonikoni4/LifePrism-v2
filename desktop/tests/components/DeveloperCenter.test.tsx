@@ -154,6 +154,8 @@ it('shows measured outcomes, excludes denied calls and uses local calendar filte
         number: 2,
         attempt: 1,
         state: 'completed',
+        trace_id: '14e96c11-ae3e-4ac0-9107-c11eaf3dd7a2',
+        trace_turn: 3,
         started_at: '2026-11-12T09:38:00.000000Z',
         model: 'demo',
         duration_ms: 3000,
@@ -191,6 +193,31 @@ it('shows measured outcomes, excludes denied calls and uses local calendar filte
   fireEvent.click(screen.getByText('已完成'));
   expect(screen.getByText('参数校验失败')).toBeVisible();
   expect(screen.getByText(/用量上报不完整/)).toBeVisible();
+  const show = await screen.findByRole('button', { name: '查看执行轨迹' });
+  expect(request).toHaveBeenCalledTimes(1);
+  request.mockResolvedValueOnce({
+    events: [{ step: 1, type: 'tool/call', json: 'private-input' }],
+    truncated: false,
+    imported: false,
+  });
+  fireEvent.click(show);
+  expect(await screen.findByText('步骤 1')).toBeVisible();
+  expect(request).toHaveBeenLastCalledWith({
+    kind: 'sessionTrace',
+    id: '14e96c11-ae3e-4ac0-9107-c11eaf3dd7a2',
+    turn: 3,
+    action: 'read',
+  });
+  fireEvent.click(screen.getByText('tool/call'));
+  expect(screen.getByText('private-input')).toBeVisible();
+  fireEvent.click(screen.getByText('收起执行轨迹'));
+  expect(screen.queryByText('private-input')).toBeNull();
+  fireEvent.click(screen.getByText('定位会话文件'));
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 'sessionTrace', action: 'reveal', turn: 3 }),
+    ),
+  );
   fireEvent.change(screen.getByLabelText('统计时间'), { target: { value: '1' } });
   await screen.findByText('已完成');
   fireEvent.click(screen.getByRole('button', { name: '读取文件' }));

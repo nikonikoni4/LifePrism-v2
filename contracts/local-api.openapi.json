@@ -378,6 +378,11 @@
             "title": "Revision",
             "type": "integer"
           },
+          "session_generation": {
+            "default": 0,
+            "title": "Session Generation",
+            "type": "integer"
+          },
           "target": {
             "anyOf": [
               {
@@ -2546,6 +2551,28 @@
             ],
             "title": "State",
             "type": "string"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          },
+          "trace_turn": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Turn"
           }
         },
         "required": [

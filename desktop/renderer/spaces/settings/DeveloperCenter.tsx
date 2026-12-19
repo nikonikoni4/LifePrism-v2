@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, FlaskConical, RefreshCw, Wrench } from 'lucide-react';
-import type { MonitorPage } from '@bridge/settings';
+import type { MonitorPage, Results } from '@bridge/settings';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { formatLocalDateTime, useToday } from '@renderer/shared/time';
@@ -139,7 +139,82 @@ function ToolStats({ data, select }: { data: Tool[]; select: (name: string) => v
   );
 }
 
+const eventNames: Record<string, string> = {
+  'turn/start': '开始对话',
+  'turn/end': '结束对话',
+  'user/message': '用户消息',
+  'step/start': '开始步骤',
+  'step/end': '结束步骤',
+  'request/header': '请求配置',
+  'request/header · 沿用': '沿用请求配置',
+  'assistant/message': '模型回复',
+  'text-chunk': '流式片段',
+  'tool/call': '工具调用',
+  'tool/result': '工具结果',
+  'llm/retry': '模型重试',
+  'agent/error-handle': '错误处理',
+};
+
+function SessionTrace({ id, turn }: { id: string; turn: number }) {
+  const [trace, setTrace] = useState<Results['sessionTrace'] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  async function load(action: 'read' | 'reveal') {
+    setError(false);
+    if (action === 'read' && trace) {
+      setTrace(null);
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await requestSettings({ kind: 'sessionTrace', id, turn, action });
+      if (action === 'read') setTrace(result);
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="dev-trace">
+      <div className="dev-trace-actions">
+        <strong>会话第 {turn} 轮</strong>
+        <button disabled={busy} aria-expanded={!!trace} onClick={() => void load('read')}>
+          {trace ? '收起执行轨迹' : '查看执行轨迹'}
+        </button>
+        <button disabled={busy} className="plain sub" onClick={() => void load('reveal')}>
+          定位会话文件
+        </button>
+      </div>
+      <p>会话文件会在兼容的配对设备间同步，含消息、提示词、模型推理和工具原文，请谨慎分享。</p>
+      {error && <p role="alert">无法读取本轮记录。请检查会话文件，或在执行结束后重试。</p>}
+      {trace?.imported && <p>这轮从旧版聊天记录导入，仅保留问答。</p>}
+      {trace && (
+        <div className="dev-events">
+          {trace.events.map(({ step, type, json }, index) => (
+            <div key={index}>
+              {step != null && step > 0 && trace.events[index - 1]?.step !== step && (
+                <strong>步骤 {step}</strong>
+              )}
+              <details>
+                <summary>
+                  <ChevronRight aria-hidden="true" />
+                  {Object.hasOwn(eventNames, type) ? eventNames[type] : '会话事件'}{' '}
+                  <code>{type}</code>
+                </summary>
+                <pre>{json}</pre>
+              </details>
+            </div>
+          ))}
+        </div>
+      )}
+      {trace?.truncated && <p>仅预览部分内容，完整记录请查看会话文件。</p>}
+    </div>
+  );
+}
+
 function RunDetails({ run, tool }: { run: Run; tool: string }) {
+  const [expanded, setExpanded] = useState(false);
   const selected = tool ? run.calls.filter((c) => c.name === tool) : run.calls;
   const failures = selected.filter((c) => c.outcome === 'failed').length;
   const issue = run.failure && describeRunFailure(run.failure);
@@ -149,7 +224,7 @@ function RunDetails({ run, tool }: { run: Run; tool: string }) {
     run.calls.length > 0 &&
     run.calls.every((call) => call.outcome === 'success');
   return (
-    <details className="dev-run">
+    <details className="dev-run" onToggle={(e) => setExpanded(e.currentTarget.open)}>
       <summary>
         <ChevronRight />
         <span>{formatLocalDateTime(run.started_at, { seconds: true })}</span>
@@ -203,6 +278,13 @@ function RunDetails({ run, tool }: { run: Run; tool: string }) {
           </ol>
         ) : (
           <p>本次未调用工具</p>
+        )}
+        {expanded && run.trace_id && run.trace_turn && (
+          <SessionTrace
+            key={run.trace_id + run.trace_turn}
+            id={run.trace_id}
+            turn={run.trace_turn}
+          />
         )}
       </div>
     </details>
@@ -293,7 +375,7 @@ function DailyMonitor() {
                 title="执行记录"
                 action={
                   <small>
-                    {tool ? '含所选工具的完整执行' : '每次重试单独统计'} · {page.totals.total} 次
+                    {tool ? '含所选工具的完整执行' : '手动重试单独统计'} · {page.totals.total} 次
                   </small>
                 }
               >
@@ -328,7 +410,7 @@ function DailyMonitor() {
             </div>
           )}
           <p className="dev-note">
-            仅统计本机聊天助手。诊断记录不包含聊天正文、工具参数或返回原文。
+            仅统计本机执行。监控数据已脱敏，完整执行轨迹随会话文件同步。
           </p>
         </>
       )}

@@ -14,6 +14,8 @@ from lifeprism.contexts.chat.application import ChatHistory, ChatSettingsPort
 from lifeprism.contexts.chat.application.monitor import ChatMonitor
 from lifeprism.contexts.chat.infra import LocalChatSettingsStore, SqliteChatHistory
 from lifeprism.contexts.chat.infra.monitor import SqliteChatMonitor
+from lifeprism.contexts.chat.infra.session_files import SessionFiles, safe_dir
+from lifeprism.contexts.chat.infra.sync_adapter import SessionSyncAdapter
 from lifeprism.contexts.commitments.application import CommitmentService
 from lifeprism.contexts.commitments.infra import (
     CommitmentSyncAdapter,
@@ -71,7 +73,56 @@ from lifeprism.infra.config import DataDirLock, Settings
 from lifeprism.infra.db import Database
 from lifeprism.infra.llm import Gateway, ModelService, WindowsVault
 from lifeprism.infra.preferences import Preferences
-from lifeprism.shared import ClockPort, InstanceId, LocalDate
+from lifeprism.shared import ClockPort, InstanceId, LocalDate, Sha256Hex
+
+
+@dataclass(slots=True)
+class _SyncBlobs:
+    """Route the common chunk protocol to disjoint media and private session stores."""
+
+    media: LocalBlobStore
+    snapshots: LocalBlobStore
+    files: SessionFiles
+
+    def _store(self, sha: Sha256Hex) -> LocalBlobStore:
+        return self.snapshots if self.files.owns(sha) else self.media
+
+    def has_verified(self, sha256: Sha256Hex, *, expected_size: int | None = None) -> bool:
+        store = self._store(sha256)
+        valid = store.has_verified(sha256, expected_size=expected_size)
+        if valid and store is self.snapshots:
+            self.files.received(sha256)
+        return valid
+
+    def read_verified_chunk(
+        self, sha256: Sha256Hex, *, offset: int, length: int, expected_size: int
+    ) -> bytes | None:
+        return self._store(sha256).read_verified_chunk(
+            sha256, offset=offset, length=length, expected_size=expected_size
+        )
+
+    def partial_size(self, sha256: Sha256Hex) -> int:
+        return self._store(sha256).partial_size(sha256)
+
+    def reset_partial_if_oversized(self, sha256: Sha256Hex, *, expected_size: int) -> int:
+        return self._store(sha256).reset_partial_if_oversized(sha256, expected_size=expected_size)
+
+    def write_chunk(
+        self, sha256: Sha256Hex, *, offset: int, data: bytes, expected_total_size: int | None = None
+    ) -> int:
+        return self._store(sha256).write_chunk(
+            sha256, offset=offset, data=data, expected_total_size=expected_total_size
+        )
+
+    def finalize_partial(self, sha256: Sha256Hex, *, expected_total_size: int) -> Sha256Hex:
+        store = self._store(sha256)
+        result = store.finalize_partial(sha256, expected_total_size=expected_total_size)
+        if store is self.snapshots:
+            self.files.received(result)
+        return result
+
+    def abort_partial(self, sha256: Sha256Hex) -> None:
+        self._store(sha256).abort_partial(sha256)
 
 
 @dataclass(slots=True)
@@ -228,6 +279,11 @@ class AppContainer:
 
             # OCP table plugin wiring: each bounded context owns its explicit-SQL sync adapter.
             media_sync_adapter = MediaSyncAdapter()
+            root = safe_dir(settings.paths.data_dir / "session")
+            snapshots = LocalBlobStore(safe_dir(root / "snapshots"), retry_sleep=retry_sleep)
+            files = SessionFiles(db, root, snapshots, max_blob_bytes)
+            chat = SqliteChatHistory(db, files)
+            session_adapter = SessionSyncAdapter(max_blob_bytes)
             sync_store = SqliteSyncStore(
                 db,
                 adapters=(
@@ -249,21 +305,22 @@ class AppContainer:
                     ClassificationSyncAdapter("activity_categories"),
                     ClassificationSyncAdapter("activity_labels"),
                     media_sync_adapter,
+                    session_adapter,
                 ),
-                blob_providers=(media_sync_adapter,),
+                blob_providers=(media_sync_adapter, session_adapter),
                 hard_payload_limit_bytes=hard_payload_limit_bytes,
             )
             sync_engine = SyncEngine(
                 store=sync_store,
                 uow=db,
                 clock=db.clock,
-                blobs=blob_store,
+                blobs=_SyncBlobs(blob_store, snapshots, files),
                 pre_sync_hooks=(
                     (mirror_bridge,)
                     if (mirror_bridge is not None and reconcile_before_sync)
                     else ()
                 ),
-                post_sync_hooks=(mirror_bridge,) if mirror_bridge is not None else (),
+                post_sync_hooks=(mirror_bridge, files) if mirror_bridge is not None else (files,),
                 max_blob_bytes=max_blob_bytes,
                 blob_chunk_bytes=blob_chunk_bytes,
                 max_clock_skew_seconds=max_clock_skew_seconds,
@@ -292,7 +349,7 @@ class AppContainer:
                 activity_repository=ActivityRepository(db),
                 preferences=preferences,
                 models=models,
-                chat=SqliteChatHistory(db),
+                chat=chat,
                 chat_monitor=SqliteChatMonitor(db),
                 chat_settings=LocalChatSettingsStore(preferences, settings.paths.agent_dir),
                 classification=ClassificationWorker(

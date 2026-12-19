@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lifeprism.adapters.agent import AgentRuntime
+from lifeprism.adapters.agent.sessions import open_session
 from lifeprism.adapters.http.app import create_http_app
 from lifeprism.bootstrap import AppContainer
 from lifeprism.infra.config import Settings
@@ -78,7 +79,7 @@ def test_deepseek_anthropic_uses_versioned_messages_for_both_probe_and_chat() ->
     assert calls == [url, url]
 
 
-def configure(app: AppContainer, adapter: str) -> None:
+def configure(app: AppContainer, adapter: str, *, retries: int = 1) -> None:
     app.models.save(
         ModelUpdate.model_validate(
             {
@@ -96,7 +97,7 @@ def configure(app: AppContainer, adapter: str) -> None:
                             "base_url": "https://model.invalid/v1",
                             "models": [{"name": "chat", "max_tokens": 200, "temperature": None}],
                             "timeout": 5,
-                            "retries": 1,
+                            "retries": retries,
                         }
                     ],
                 },
@@ -277,6 +278,199 @@ def test_empty_file_does_not_break_followup_or_later_writes(tmp_path: Path) -> N
         assert app.chat.history("default")[0].answer == "完成"
 
 
+def trace_rows(root: Path) -> list[dict[str, Any]]:
+    files = list((root / "session" / "chat").glob("*.jsonl"))
+    assert len(files) == 1
+    return [json.loads(line) for line in files[0].read_text(encoding="utf-8").splitlines()]
+
+
+def test_legacy_import_once_and_failed_turn_not_replayed(tmp_path: Path) -> None:
+    requests: list[list[dict[str, Any]]] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        requests.append(args[4])
+        yield ChatTurnResult("" if len(requests) == 1 else "ok")
+
+    settings = Settings.for_testing(tmp_path)
+    with patch("lifeprism.adapters.agent.stream_chat", reply):
+        with AppContainer.build(settings) as app:
+            configure(app, "openai")
+            app.chat.begin("default", "pre", "legacy-question", None, None)
+            app.chat.finish("default", "pre", "completed", answer="legacy-answer")
+            run_with_tools(app)
+        with AppContainer.build(settings) as app:
+            run_with_tools(app, "r2")
+            assert requests[0] == requests[1]
+            assert "legacy-answer" in str(requests[1])
+            rows = trace_rows(tmp_path)
+            assert rows[0]["extra"]["imported_turns"] == 1
+            assert [r["data"]["reason_type"] for r in rows if r["type"] == "turn/end"] == [
+                "success",
+                "error",
+                "success",
+            ]
+            assert [r["turn"] for r in rows if r["type"] == "turn/start"] == [1, 2, 3]
+
+
+def test_restart_during_tool_continuation(tmp_path: Path) -> None:
+    prompts: list[list[dict[str, Any]]] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        prompts.append(args[4])
+        if len(prompts) == 1:
+            yield ChatTurnResult("", [ChatToolCall("id", "agent_list_files", "{}")])
+        else:
+            yield ChatTurnResult("ok")
+
+    settings = Settings.for_testing(tmp_path)
+    with patch("lifeprism.adapters.agent.stream_chat", reply):
+        with AppContainer.build(settings) as app:
+            configure(app, "openai")
+            run_with_tools(app)
+            path = next((tmp_path / "session" / "chat").glob("*.jsonl"))
+            # Simulate a process exit after the model requested a tool.
+            lines = path.read_bytes().splitlines(keepends=True)
+            end = next(i for i, line in enumerate(lines) if json.loads(line)["type"] == "tool/call")
+            path.write_bytes(b"".join(lines[:end]))
+            with app.db.transaction() as conn:
+                conn.execute("UPDATE chat_runs SET state='running', answer='' WHERE id='r1'")
+        with AppContainer.build(settings) as app:
+            run_with_tools(app, "r2")
+            assert len(prompts) == 3
+            assert prompts[-1] == prompts[0]
+            rows = trace_rows(tmp_path)
+            assert [r["data"]["reason_type"] for r in rows if r["type"] == "turn/end"] == [
+                "interrupted",
+                "success",
+            ]
+            assert [r["turn"] for r in rows if r["type"] == "turn/start"] == [1, 2]
+
+
+def test_unicode_and_broken_session_files(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        prompts.append(str(args[4]))
+        yield ChatTurnResult("first\u2028second")
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch("lifeprism.adapters.agent.stream_chat", reply),
+    ):
+        configure(app, "openai")
+        run_with_tools(app)
+        run_with_tools(app, "r2")
+        assert len(prompts) == 2
+        assert "first" in prompts[1]
+        folder = tmp_path / "session" / "chat"
+        path = next(folder.glob("*.jsonl"))
+        assert not list(app.settings.paths.agent_dir.rglob("*.jsonl"))
+        corrupted = path.read_bytes() + b'{"type":'
+        path.write_bytes(corrupted)
+        run_with_tools(app, "r3")
+        assert path.read_bytes() == corrupted
+        assert len(prompts) == 2
+        assert (
+            app.chat_monitor.page("2000", "2100", None, None, 0, 1).runs[0].failure
+            == "agent.session"
+        )
+        path.unlink()
+        run_with_tools(app, "r4")
+        assert not list(folder.glob("*.jsonl"))
+        assert len(prompts) == 2
+
+
+def test_output_limit_is_visible_in_trace(tmp_path: Path) -> None:
+    response = httpx.Response(
+        200, json={"choices": [{"message": {"content": "incomplete"}, "finish_reason": "length"}]}
+    )
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch.object(httpx.AsyncHTTPTransport, "handle_async_request", return_value=response),
+    ):
+        configure(app, "openai")
+        run_with_tools(app)
+        rows = trace_rows(tmp_path)
+        assert any(
+            row["type"] == "text-chunk" and row["data"]["finish_reason"] == ["length"]
+            for row in rows
+        )
+        assert app.chat.history("default")[0].state == "failed"
+
+
+def test_reuse_and_refresh_context(tmp_path: Path) -> None:
+    prompts: list[str] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        prompts.append(str(args[4]))
+        yield ChatTurnResult("ok")
+
+    async def exercise(app: AppContainer) -> None:
+        runtime = AgentRuntime(
+            app.chat, app.models, app.chat_settings, app.settings.paths.agent_dir, app.chat_monitor
+        )
+        with (
+            patch("lifeprism.adapters.agent.stream_chat", reply),
+            patch("lifeprism.adapters.agent.open_session", wraps=open_session) as opened,
+        ):
+            for run in ("r1", "r2"):
+                (app.settings.paths.agent_dir / "AGENTS.md").write_text(
+                    f"reminder-{run}", encoding="utf-8"
+                )
+                _, execution = await runtime.start("default", run, run, None, None, 1)
+                assert execution
+                assert execution.task
+                await execution.task
+            assert opened.call_count == 1
+            path = next((tmp_path / "session" / "chat").glob("*.jsonl"))
+            saved = path.read_bytes()
+            path.unlink()
+            _, missing = await runtime.start("default", "r3", "missing", None, None, 1)
+            assert missing
+            assert missing.task
+            await missing.task
+            assert not path.exists()
+            assert len(prompts) == 2
+            path.write_bytes(saved)
+            await runtime.close()
+
+    with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+        configure(app, "openai")
+        asyncio.run(exercise(app))
+        assert "reminder-r1" in prompts[0]
+        assert "reminder-r2" in prompts[1]
+        assert "reminder-r1" not in prompts[1]
+        rows = trace_rows(tmp_path)
+        assert sum(row["type"] == "request/header" for row in rows) == 2
+        runs = app.chat_monitor.page("2000", "2100", None, None, 0, 10).runs
+        assert runs[0].failure == "agent.session"
+        assert [r.trace_turn for r in runs] == [None, 2, 1]
+        assert {r.trace_id for r in runs[1:]} == {rows[0]["session_id"]}
+
+
+def test_transient_request_retries_in_same_turn(tmp_path: Path) -> None:
+    responses = [
+        httpx.Response(429, text="private-body"),
+        httpx.Response(
+            200, json={"choices": [{"message": {"content": "done"}, "finish_reason": "stop"}]}
+        ),
+    ]
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch.object(httpx.AsyncHTTPTransport, "handle_async_request", side_effect=responses),
+    ):
+        configure(app, "openai")
+        run_with_tools(app)
+        run = app.chat_monitor.page("2000", "2100", None, None, 0, 1).runs[0]
+        assert run.state == "completed"
+        assert run.requests == 2
+        rows = trace_rows(tmp_path)
+        assert [r["type"] for r in rows].count("llm/retry") == 1
+        assert [r["type"] for r in rows].count("user/message") == 1
+        assert [r["step"] for r in rows if r["type"] == "step/start"] == [1, 2]
+        assert "private-body" not in str(rows)
+
+
 @pytest.mark.parametrize("streamed", [True, False])
 def test_tool_reasoning_is_only_returned_in_the_current_turn(
     tmp_path: Path, streamed: bool
@@ -295,11 +489,16 @@ def test_tool_reasoning_is_only_returned_in_the_current_turn(
                 chunks = [
                     {"delta": {"reasoning_content": "never-"}},
                     {"delta": {"reasoning_content": "persist"}},
+                    {"delta": {"content": "intermediate"}},
                     {"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"},
                 ]
                 data = "".join(f"data: {json.dumps({'choices': [c]})}\n\n" for c in chunks)
                 return httpx.Response(200, content=data + "data: [DONE]\n\n")
-            msg = {"reasoning_content": "never-persist", "tool_calls": [call]}
+            msg = {
+                "reasoning_content": "never-persist",
+                "content": "intermediate",
+                "tool_calls": [call],
+            }
             return httpx.Response(
                 200, json={"choices": [{"message": msg, "finish_reason": "tool_calls"}]}
             )
@@ -317,6 +516,25 @@ def test_tool_reasoning_is_only_returned_in_the_current_turn(
         assert "never-persist" not in str(requests[2])
         assert "never-persist" not in str(app.chat.history("default"))
         assert "never-persist" not in str(app.chat_monitor.page("2000", "2100", None, None, 0, 5))
+        assert app.chat.history("default")[0].answer == "完成"
+        assert [m["role"] for m in requests[-1]["messages"]] == [
+            "system",
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "user",
+        ]
+        rows = trace_rows(tmp_path)
+        assert [r["turn"] for r in rows if r["type"] == "turn/start"] == [1, 2]
+        assert sum(r["type"] == "request/header" for r in rows) == 1
+        assert (
+            next(r for r in rows if r["type"] == "request/header")["data"]["params"]["max_tokens"]
+            == 200
+        )
+        assert {"reasoning", "content", "tool-call", "finish"} <= {
+            r["data"]["type"] for r in rows if r["type"] == "text-chunk"
+        }
 
 
 @pytest.mark.parametrize(
@@ -339,7 +557,7 @@ def test_followup_failure_is_actionable_and_redacted(
             httpx.AsyncHTTPTransport, "handle_async_request", side_effect=[first, response]
         ),
     ):
-        configure(app, "openai")
+        configure(app, "openai", retries=0)
         run_with_tools(app)
         run = app.chat_monitor.page("2000", "2100", None, None, 0, 1).runs[0]
         assert run.calls[0].outcome == "success"
@@ -769,6 +987,13 @@ def test_chat_settings_system_reminder_and_agent_file_tools(tmp_path: Path, adap
             assert report["totals"]["input_tokens"] == 50
             assert report["totals"]["output_tokens"] == 17
             assert report["totals"]["requests"] == 2
+            rows = trace_rows(tmp_path)
+            assert [
+                r["data"]["usage"]["total_tokens"] for r in rows if r["type"] == "assistant/message"
+            ] == [32, 35]
+            assert rows[-1]["type"] == "turn/end"
+            assert "tool-call" in [r["data"]["type"] for r in rows if r["type"] == "text-chunk"]
+            assert any("AGENTS.md" in str(r["data"]) for r in rows if r["type"] == "tool/result")
             calls = report["runs"][0]["calls"]
             assert [c["outcome"] for c in calls] == ["success", "denied"]
             assert calls[1]["failure"] == "permission_denied"

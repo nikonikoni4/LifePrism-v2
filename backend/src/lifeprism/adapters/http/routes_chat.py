@@ -42,6 +42,7 @@ class ChatTarget(LocalModel):
 
 class ChatPage(LocalModel):
     instance_id: str
+    session_generation: int = 0
     revision: int
     bot_name: str
     target: ChatTarget | None
@@ -94,9 +95,10 @@ def history(
     if ref:
         p = next(p for p in snapshot.config.providers if p.id == ref.provider_id)
         target = ChatTarget(name=p.name, address=p.base_url, model=ref.model)
-    turns = container.chat.history(DEFAULT_SESSION, before=before, limit=31)
+    generation, turns = container.chat.history_page(DEFAULT_SESSION, before=before, limit=31)
     return ChatPage(
         instance_id=container.instance_id,
+        session_generation=generation,
         revision=snapshot.revision,
         bot_name=container.chat_settings.bot_name(),
         target=target,

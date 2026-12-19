@@ -62,6 +62,12 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('shell') }),
   z.strictObject({
+    kind: z.literal('sessionTrace'),
+    id: z.uuid(),
+    turn: z.int().positive(),
+    action: z.enum(['read', 'reveal']),
+  }),
+  z.strictObject({
     kind: z.literal('setShell'),
     key: z.enum(['sync', 'mirror', 'tray', 'autostart', 'developer']),
     enabled: z.boolean(),
@@ -115,6 +121,11 @@ export type Results = {
   shell: ShellOptions;
   setShell: ShellOptions;
   monitor: MonitorPage;
+  sessionTrace: {
+    events: { step: number | null; type: string; json: string }[];
+    truncated: boolean;
+    imported: boolean;
+  };
   storage: Api['StorageUsage'];
   host: Api['SyncHostInfoResponse'];
   network: Api['SyncHostInfoResponse'];

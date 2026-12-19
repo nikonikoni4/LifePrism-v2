@@ -37,7 +37,7 @@ beforeEach(() => {
     agent_dir: 'D:/mock/agent',
   };
   vi.mocked(chatAdapter.history).mockImplementation(async () => ({
-    turns: [...turns], has_more: false, instance_id: 'test', revision: 1,
+    turns: [...turns], has_more: false, instance_id: 'test', revision: 1, session_generation: 0,
     bot_name: savedSettings.bot_name,
     target: { address: 'https://demo.invalid/v1', model: 'demo', name: '服务商' },
   }));
@@ -111,6 +111,26 @@ afterEach(() => {
 });
 
 describe('Window-wide chat', () => {
+  it('drops cached turns when a synced conversation replaces this branch', async () => {
+    let version = 1;
+    vi.mocked(chatAdapter.history).mockImplementation(async () => ({
+      instance_id: 'test', revision: 1, bot_name: '小屿', target: null,
+      session_generation: version, has_more: true,
+      turns: [{
+        seq: version, run_id: 'r' + version, created_at: new Date().toISOString(),
+        question: version === 1 ? '旧分支' : '新分支', answer: '完成',
+        reference: null, state: 'completed' as const, error: '',
+      }],
+    }));
+    mount();
+    click('打开全屏聊天');
+    await screen.findByText('旧分支');
+    version = 2;
+    fireEvent(window, new Event('lifeprism-models-saved'));
+    await screen.findByText('新分支');
+    expect(screen.queryByText('旧分支')).toBeNull();
+  });
+
   it('keeps the Dock inside full chat and leaves only after successful navigation', async () => {
     const { select } = mount();
     click('打开全屏聊天');

@@ -5,10 +5,16 @@ import json
 
 import pytest
 
-from myagent.agent.core.provider import Message
+from myagent.agent.core.provider import Message, Usage
 from myagent.agent.core.session.session import Session
 from myagent.agent.core.session.store import SessionStore
-from myagent.agent.core.session.types import SessionMetaData, UserMessageData
+from myagent.agent.core.session.types import (
+    AssistantMessageData,
+    SessionMetaData,
+    TurnEndData,
+    TurnStartData,
+    UserMessageData,
+)
 from myagent.agent.execption import SessionReBindError
 from myagent.infra.events.eventspec import SESSION_EVENT
 from myagent.infra.events.service import EventService
@@ -16,6 +22,33 @@ from myagent.infra.events.service import EventService
 
 def append_message(session: Session, content: str) -> None:
     session.append("user/message", UserMessageData(Message(role="user", content=content)), "append")
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_can_be_excluded_without_erasing_events(tmp_path):
+    store = SessionStore(tmp_path / "sessions", flat=True)
+    session = store.create("test", tmp_path)
+    session.bind(EventService())
+    try:
+        session.append("turn/start", TurnStartData())
+        append_message(session, "first")
+        session.append(
+            "assistant/message",
+            AssistantMessageData(Message("assistant", "ok"), Usage(2, 1, 3)),
+            "append",
+            [],
+        )
+        session.append("turn/end", TurnEndData("success", "", ""))
+        session.append("turn/start", TurnStartData())
+        append_message(session, "abandoned")
+        session.hide_failed_turns = True
+        session.append("turn/end", TurnEndData("interrupted", "", ""))
+    finally:
+        await session.presistence.stop()
+    restored = store.load(session.meta_data.session_id, tmp_path)
+    assert [m.content for m in restored.derive_messages()] == ["first", "ok"]
+    assert restored.record_list[2].data.usage.total_tokens == 3
+    assert restored.record_list[-2].data.message.content == "abandoned"
 
 
 async def stop_persistence(session: Session) -> None:

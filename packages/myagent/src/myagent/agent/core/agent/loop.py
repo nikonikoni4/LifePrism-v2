@@ -476,7 +476,7 @@ class ReActAgentLoop:
         except OSError:
             pass
 
-    async def turn(self, user_message):
+    async def turn(self, user_message, *, start_extra=None, end_extra=None):
         """完成一轮：写 turn 边界、驱动 step 循环、汇总并落定终态。
 
         Args:
@@ -498,9 +498,10 @@ class ReActAgentLoop:
         """
         # 步骤 1：预置终态，默认为本轮成功
         final_result = FinalResult(reason_type="success", reason_text="", error_type="")
+        failure = None
         try:
             # 步骤 2：写 turn/start 记录并广播
-            self._session.append("turn/start", TurnStartData())
+            self._session.append("turn/start", TurnStartData(extra=start_extra or {}))
             self._event_service.emit(TURN_START.name, TurnStartPayload())
             # 步骤 3：进入 step 循环（重试与终止由 step 内部决策）
             await self.step(user_message)
@@ -514,6 +515,7 @@ class ReActAgentLoop:
             raise
         # 步骤 5：其它异常——记 error + 异常链后原样上抛
         except Exception as e:
+            failure = e
             final_result.reason_type = "error"
             final_result.reason_text = _format_error_chain(e)
             final_result.error_type = type(e).__name__
@@ -526,6 +528,7 @@ class ReActAgentLoop:
                     reason_type=final_result.reason_type,
                     reason_text=final_result.reason_text,
                     error_type=final_result.error_type,
+                    extra=end_extra(final_result, failure) if end_extra else {},
                 ),
             )
             self._event_service.emit(TURN_END.name, TurnEndPayload())

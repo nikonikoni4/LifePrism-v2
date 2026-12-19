@@ -51,6 +51,9 @@ export function describeToolFailure(code: string): Explanation {
 }
 
 export function describeRunFailure(code: string): [stage: string, ...Explanation] {
+  if (code === 'agent.session') {
+    return ['会话存储', '无法读写会话文件', '请检查数据目录下的 session/chat 文件、权限和磁盘空间。'];
+  }
   if (code === 'agent.step_limit') {
     return ['助手执行', '已达到本轮步数上限', '请拆分任务，减少单次对话中的连续调用。'];
   }

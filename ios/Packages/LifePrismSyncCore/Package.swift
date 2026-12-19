@@ -8,12 +8,15 @@ let package = Package(
         .macOS(.v13),
     ],
     products: [
+        .library(name: "LifePrismSessionFormat", targets: ["LifePrismSessionFormat"]),
         .library(
             name: "LifePrismSyncCore",
             targets: ["LifePrismSyncCore"]
         ),
     ],
     targets: [
+        .target(name: "LifePrismSessionFormat"),
+        .testTarget(name: "LifePrismSessionFormatTests", dependencies: ["LifePrismSessionFormat"]),
         .target(
             name: "LifePrismSyncCore",
             dependencies: [],

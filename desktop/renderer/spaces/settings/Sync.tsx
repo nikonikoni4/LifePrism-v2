@@ -96,7 +96,9 @@ export function Sync({ shell, update, busy }: ShellProps) {
         <Row
           label="同步服务"
           description={
-            data?.enabled ? '服务正在运行，请在手机端发起同步。' : '关闭后将停止监听局域网端口。'
+            data?.enabled
+              ? '服务正在运行。兼容的配对设备会同步整份聊天会话，包括模型推理和工具原文。'
+              : '开启后，兼容的配对设备可同步整份聊天会话。关闭后将停止监听局域网端口。'
           }
           icon={<Wifi />}
         >

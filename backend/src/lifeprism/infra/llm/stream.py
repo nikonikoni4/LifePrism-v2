@@ -44,9 +44,21 @@ class StreamFailure(StrEnum):
 class StreamError(Exception):
     """Only static, display-safe messages may cross the adapter boundary."""
 
-    def __init__(self, reason: StreamFailure, *, status: int | None = None) -> None:
-        super().__init__(reason.value)
+    def __init__(
+        self, reason: StreamFailure, *, status: int | None = None, retry_after: str = ""
+    ) -> None:
+        super().__init__(reason.value if status is None else f"{reason.value} (HTTP {status})")
         self.code = f"http_{status}" if status is not None else reason.name.lower()
+        self.retryable = reason in {
+            StreamFailure.CONNECTION,
+            StreamFailure.TIMEOUT,
+            StreamFailure.DISCONNECTED,
+        } or status in {408, 429, 500, 502, 503, 504}
+        self.details = (
+            {"retry_after": int(retry_after)}
+            if retry_after.isdecimal() and len(retry_after) < 8
+            else {}
+        )
 
 
 @dataclass(slots=True)
@@ -82,6 +94,18 @@ class TokenUsage:
 @dataclass(frozen=True, slots=True)
 class ChatTextDelta:
     text: str
+
+
+@dataclass(frozen=True, slots=True)
+class ChatTraceDelta:
+    """Native session events, never forwarded to the chat text stream."""
+
+    reasoning_content: str | None = field(default=None, repr=False)
+    tool_index: int | None = None
+    tool_id: str | None = None
+    tool_name: str | None = None
+    tool_arguments_delta: str | None = field(default=None, repr=False)
+    finish_reason: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,20 +293,22 @@ async def _read_chat(
     usage: TokenUsage,
     *,
     allow_tools: bool,
-) -> AsyncIterator[ChatTextDelta | ChatTurnResult]:
+) -> AsyncIterator[ChatTextDelta | ChatTraceDelta | ChatTurnResult]:
     text_parts: list[str] = []
     reasoning_parts: list[str] = []
     text_length = 0
 
-    def record_reasoning(part: object) -> None:
+    def record_reasoning(part: object) -> ChatTraceDelta | None:
         # Some OpenAI-compatible APIs require the original reasoning on tool continuations.
         # It never becomes a text delta, a final answer or part of the next user turn.
         nonlocal text_length
-        if allow_tools and isinstance(part, str) and part:
+        if isinstance(part, str) and part:
             text_length += len(part)
             if text_length > _MAX_RESPONSE_CHARS:
                 raise StreamError(StreamFailure.RESPONSE_SIZE)
             reasoning_parts.append(part)
+            return ChatTraceDelta(reasoning_content=part)
+        return None
 
     def record_text(part: str) -> ChatTextDelta | None:
         nonlocal text_length
@@ -302,7 +328,6 @@ async def _read_chat(
         tool_calls: list[ChatToolCall] = []
         if anthropic:
             finish_reason: str | None = data.get("stop_reason")
-            _check_finish(finish_reason, allow_tools=allow_tools)
             for block in _as_dict_list(data.get("content")):
                 block_type = block.get("type")
                 if block_type == "text":
@@ -312,6 +337,9 @@ async def _read_chat(
                     delta = record_text(text)
                     if delta is not None:
                         yield delta
+                elif block_type == "thinking":
+                    if thought := record_reasoning(block.get("thinking")):
+                        yield thought
                 elif block_type == "tool_use" and allow_tools:
                     args_str = json.dumps(_as_dict(block.get("input")), ensure_ascii=False)
                     tool_calls.append(
@@ -324,9 +352,9 @@ async def _read_chat(
         else:
             choice = _as_dict(data["choices"][0])
             finish_reason = cast(str | None, choice.get("finish_reason"))
-            _check_finish(finish_reason, allow_tools=allow_tools)
             msg = _as_dict(choice.get("message"))
-            record_reasoning(msg.get("reasoning_content"))
+            if thought := record_reasoning(msg.get("reasoning_content")):
+                yield thought
             content = msg.get("content")
             if isinstance(content, str):
                 delta = record_text(content)
@@ -344,6 +372,16 @@ async def _read_chat(
                             arguments=str(fn.get("arguments") or "{}"),
                         )
                     )
+        for index, call in enumerate(tool_calls):
+            yield ChatTraceDelta(
+                tool_index=index,
+                tool_id=call.id,
+                tool_name=call.name,
+                tool_arguments_delta=call.arguments,
+            )
+        if finish_reason:
+            yield ChatTraceDelta(finish_reason=finish_reason)
+        _check_finish(finish_reason, allow_tools=allow_tools)
         yield ChatTurnResult(
             content="".join(text_parts),
             tool_calls=tool_calls,
@@ -387,9 +425,10 @@ async def _read_chat(
                 return
             if kind == "message_delta":
                 stop_reason = cast(str | None, _as_dict(payload.get("delta")).get("stop_reason"))
-                _check_finish(stop_reason, allow_tools=allow_tools)
                 if stop_reason is not None:
                     finish_reason = stop_reason
+                    yield ChatTraceDelta(finish_reason=finish_reason)
+                    _check_finish(stop_reason, allow_tools=allow_tools)
             elif kind == "content_block_start":
                 block = _as_dict(payload.get("content_block"))
                 block_type = block.get("type")
@@ -400,6 +439,9 @@ async def _read_chat(
                     delta = record_text(text)
                     if delta is not None:
                         yield delta
+                elif block_type == "thinking":
+                    if thought := record_reasoning(block.get("thinking")):
+                        yield thought
                 elif block_type == "tool_use" and allow_tools:
                     raw_index = payload.get("index")
                     idx = raw_index if isinstance(raw_index, int) else len(anthropic_block_order)
@@ -412,6 +454,12 @@ async def _read_chat(
                         acc.arguments_parts.append(json.dumps(initial_input, ensure_ascii=False))
                     anthropic_tools[idx] = acc
                     anthropic_block_order.append(idx)
+                    yield ChatTraceDelta(
+                        tool_index=idx,
+                        tool_id=acc.id,
+                        tool_name=acc.name,
+                        tool_arguments_delta=acc.arguments_parts[0] if initial_input else None,
+                    )
             elif kind == "content_block_delta":
                 delta_obj = _as_dict(payload.get("delta"))
                 delta_type = delta_obj.get("type")
@@ -422,23 +470,27 @@ async def _read_chat(
                     delta = record_text(text)
                     if delta is not None:
                         yield delta
+                elif delta_type == "thinking_delta":
+                    if thought := record_reasoning(delta_obj.get("thinking")):
+                        yield thought
                 elif delta_type == "input_json_delta" and allow_tools:
                     raw_index = payload.get("index")
                     idx = raw_index if isinstance(raw_index, int) else 0
                     partial_json = delta_obj.get("partial_json")
                     if idx in anthropic_tools and isinstance(partial_json, str):
                         anthropic_tools[idx].arguments_parts.append(partial_json)
+                        yield ChatTraceDelta(tool_index=idx, tool_arguments_delta=partial_json)
         elif payload.get("choices"):
             choices = _as_dict_list(payload.get("choices"))
             if not choices:
                 continue
             choice = choices[0]
             reason = cast(str | None, choice.get("finish_reason"))
-            _check_finish(reason, allow_tools=allow_tools)
             if reason is not None:
                 finish_reason = reason
             delta_obj = _as_dict(choice.get("delta"))
-            record_reasoning(delta_obj.get("reasoning_content"))
+            if thought := record_reasoning(delta_obj.get("reasoning_content")):
+                yield thought
             value = delta_obj.get("content")
             if value is not None:
                 if not isinstance(value, str):
@@ -461,6 +513,15 @@ async def _read_chat(
                     fn_args = fn.get("arguments")
                     if isinstance(fn_args, str):
                         acc.arguments_parts.append(fn_args)
+                    yield ChatTraceDelta(
+                        tool_index=idx,
+                        tool_id=tc_id if isinstance(tc_id, str) else None,
+                        tool_name=fn_name if isinstance(fn_name, str) else None,
+                        tool_arguments_delta=fn_args if isinstance(fn_args, str) else None,
+                    )
+            if reason:
+                yield ChatTraceDelta(finish_reason=reason)
+            _check_finish(reason, allow_tools=allow_tools)
             if reason in ("stop", "tool_calls"):
                 # OpenAI may send usage in a final choices=[] event before [DONE].
                 finished = True
@@ -481,7 +542,7 @@ async def stream_chat(
     usage: TokenUsage,
     messages: list[dict[str, Any]],
     tools: list[dict[str, Any]] | None = None,
-) -> AsyncIterator[ChatTextDelta | ChatTurnResult]:
+) -> AsyncIterator[ChatTextDelta | ChatTraceDelta | ChatTurnResult]:
     anthropic = provider.adapter == "anthropic"
     path = "/messages" if anthropic else "/chat/completions"
     allow_tools = bool(tools)
@@ -536,7 +597,9 @@ async def stream_chat(
             reason = StreamFailure.RATE_LIMIT
         elif status >= 500:
             reason = StreamFailure.PROVIDER_ERROR
-        raise StreamError(reason, status=status) from None
+        raise StreamError(
+            reason, status=status, retry_after=err.response.headers.get("retry-after", "")
+        ) from None
     except httpx.TimeoutException:
         raise StreamError(StreamFailure.TIMEOUT) from None
     except httpx.HTTPError:

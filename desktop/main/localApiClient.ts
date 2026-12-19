@@ -311,7 +311,7 @@ export class LocalApiClient {
   }
 
   async settings(
-    cmd: Exclude<import('@bridge/settings').SettingsCommand, { kind: 'shell' | 'setShell' }>,
+    cmd: Exclude<import('@bridge/settings').SettingsCommand, { kind: 'shell' | 'setShell' | 'sessionTrace' }>,
   ): Promise<unknown> {
     const conn = this.requireConnection();
     const routes = {
