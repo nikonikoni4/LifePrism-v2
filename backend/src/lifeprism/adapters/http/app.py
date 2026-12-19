@@ -179,6 +179,7 @@ def create_http_app(
         container.models,
         container.chat_settings,
         container.settings.paths.agent_dir,
+        monitor=container.chat_monitor,
     )
 
     @asynccontextmanager

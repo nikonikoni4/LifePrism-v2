@@ -316,6 +316,7 @@ export class LocalApiClient {
     const conn = this.requireConnection();
     const routes = {
       models: ['GET', 'settings/models'],
+      monitor: ['POST', 'settings/agent-monitor'],
       save: ['PUT', 'settings/models'],
       probe: ['POST', 'settings/models/probe'],
       capture: ['GET', 'settings/capture'],

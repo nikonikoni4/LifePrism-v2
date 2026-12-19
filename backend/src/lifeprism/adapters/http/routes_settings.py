@@ -8,9 +8,12 @@ from typing import Any
 
 import segno
 from fastapi import APIRouter, Request, Response
+from pydantic import Field
 
 from lifeprism.adapters.http.routes_sync_admin import ContainerDep, SyncHostInfoDep
+from lifeprism.adapters.http.schemas import UtcEpochMsField
 from lifeprism.contexts.activity.domain.classification import Label
+from lifeprism.contexts.chat.application.monitor import MonitorPage
 from lifeprism.infra.preferences import (
     CaptureSettings,
     CaptureState,
@@ -25,8 +28,32 @@ from lifeprism.infra.preferences import (
     disk_usage,
 )
 from lifeprism.shared import ConflictError, ValidationError
+from lifeprism.shared.time import epoch_ns_to_utc, format_utc_us
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
+
+
+class MonitorFilter(LocalModel):
+    start: UtcEpochMsField
+    end: UtcEpochMsField
+    model: str | None = Field(default=None, min_length=1, max_length=160)
+    tool: str | None = Field(default=None, min_length=1, max_length=128)
+    offset: int = Field(default=0, ge=0, le=2147483647)
+    limit: int = Field(default=15, ge=1, le=50)
+
+
+@router.post("/agent-monitor")
+def agent_monitor(body: MonitorFilter, container: ContainerDep) -> MonitorPage:
+    if body.start >= body.end:
+        raise ValidationError("查询结束时间必须晚于开始时间")
+    return container.chat_monitor.page(
+        format_utc_us(epoch_ns_to_utc(body.start * 1000000)),
+        format_utc_us(epoch_ns_to_utc(body.end * 1000000)),
+        body.model,
+        body.tool,
+        body.offset,
+        body.limit,
+    )
 
 
 @router.get("/models")

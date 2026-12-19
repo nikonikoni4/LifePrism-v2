@@ -12,8 +12,8 @@ import { ChatAvatar } from '@renderer/features/chat';
 
 export interface ModuleDockProps {
   entries: readonly DockEntryDeclaration[];
-  activeSpace: SpaceId;
-  onSelectSpace: (spaceId: SpaceId) => void;
+  activeSpace: SpaceId | 'chat';
+  onSelectSpace: (spaceId: SpaceId) => boolean;
   onOpenChat: () => void;
 }
 

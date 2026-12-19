@@ -11,7 +11,9 @@ from lifeprism.contexts.activity.infra import ActivityRepository, ActivitySyncAd
 from lifeprism.contexts.activity.infra.classification import ClassificationSyncAdapter
 from lifeprism.contexts.activity.infra.worker import ClassificationWorker
 from lifeprism.contexts.chat.application import ChatHistory, ChatSettingsPort
+from lifeprism.contexts.chat.application.monitor import ChatMonitor
 from lifeprism.contexts.chat.infra import LocalChatSettingsStore, SqliteChatHistory
+from lifeprism.contexts.chat.infra.monitor import SqliteChatMonitor
 from lifeprism.contexts.commitments.application import CommitmentService
 from lifeprism.contexts.commitments.infra import (
     CommitmentSyncAdapter,
@@ -91,6 +93,7 @@ class AppContainer:
     preferences: Preferences
     models: ModelService
     chat: ChatHistory
+    chat_monitor: ChatMonitor
     chat_settings: ChatSettingsPort
     blob_store: LocalBlobStore
     sync_store: SqliteSyncStore
@@ -290,6 +293,7 @@ class AppContainer:
                 preferences=preferences,
                 models=models,
                 chat=SqliteChatHistory(db),
+                chat_monitor=SqliteChatMonitor(db),
                 chat_settings=LocalChatSettingsStore(preferences, settings.paths.agent_dir),
                 classification=ClassificationWorker(
                     preferences,

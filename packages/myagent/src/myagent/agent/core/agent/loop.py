@@ -807,6 +807,8 @@ class ReActAgentLoop:
                     ),
                     is_error=tool_result.is_error,
                     duration_ms=tool_result.duration_ms,
+                    error_type=tool_result.error_type.value if tool_result.error_type else None,
+                    diagnostic_code=tool_result.diagnostic_code,
                 ),
                 surface_op="append",
                 source_event_seqs=[],

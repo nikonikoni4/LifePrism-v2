@@ -1,15 +1,21 @@
 import { app } from 'electron';
 import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
 import type { ShellOptions } from '@bridge/settings';
 import type { BackendProcessManager } from './backendProcess';
 
-const options = z.strictObject({ tray: z.boolean(), sync: z.boolean(), mirror: z.boolean() });
+const options = z.strictObject({
+  tray: z.boolean(),
+  sync: z.boolean(),
+  mirror: z.boolean(),
+  developer: z.boolean().default(false),
+});
 
 export class ShellPreferences {
   private readonly file: string;
-  private values = { tray: true, sync: false, mirror: true };
+  private values = { tray: true, sync: false, mirror: true, developer: false };
   private pending = false;
 
   constructor(
@@ -39,15 +45,25 @@ export class ShellPreferences {
     };
   }
 
-  private persist(value: z.infer<typeof options>) {
+  private async persist(value: z.infer<typeof options>) {
     mkdirSync(this.root, { recursive: true });
     writeFileSync(this.file + '.tmp', JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
-    renameSync(this.file + '.tmp', this.file);
+    // Windows may briefly hold the file between rapid updates. Keep the old file intact.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        renameSync(this.file + '.tmp', this.file);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (attempt >= 3 || (code !== 'EPERM' && code !== 'EBUSY')) throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
     this.values = value;
   }
 
   async update(
-    key: 'sync' | 'mirror' | 'tray' | 'autostart',
+    key: 'sync' | 'mirror' | 'tray' | 'autostart' | 'developer',
     enabled: boolean,
     backend: BackendProcessManager,
   ): Promise<ShellOptions> {
@@ -62,8 +78,8 @@ export class ShellPreferences {
     if (previous[key] === enabled) return this.read();
     this.pending = true;
     try {
-      this.persist({ ...previous, [key]: enabled });
-      if (key !== 'tray') {
+      await this.persist({ ...previous, [key]: enabled });
+      if (key === 'sync' || key === 'mirror') {
         try {
           const ready = await backend.reconfigure(this.values.sync, this.values.mirror);
           if (
@@ -73,7 +89,7 @@ export class ShellPreferences {
           )
             throw new Error('服务启动失败，已尝试恢复之前的设置');
         } catch (error) {
-          this.persist(previous);
+          await this.persist(previous);
           await backend.reconfigure(previous.sync, previous.mirror);
           throw error;
         }

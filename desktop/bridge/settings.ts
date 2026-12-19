@@ -9,7 +9,9 @@ export type Configuration = Api['ModelsConfig'];
 export type ModelSnapshot = Api['ModelSnapshot'];
 export type Capture = Api['CaptureSettings'];
 export type Classification = Api['ClassificationSettings'];
+export type MonitorPage = Api['MonitorPage'];
 export type ShellOptions = {
+  developer: boolean;
   tray: boolean;
   sync: boolean;
   mirror: boolean;
@@ -61,8 +63,19 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('shell') }),
   z.strictObject({
     kind: z.literal('setShell'),
-    key: z.enum(['sync', 'mirror', 'tray', 'autostart']),
+    key: z.enum(['sync', 'mirror', 'tray', 'autostart', 'developer']),
     enabled: z.boolean(),
+  }),
+  z.strictObject({
+    kind: z.literal('monitor'),
+    data: z.strictObject({
+      start: z.int().nonnegative(),
+      end: z.int().nonnegative(),
+      model: name.nullable(),
+      tool: z.string().min(1).max(128).nullable(),
+      offset: z.int().min(0).max(2147483647),
+      limit: z.int().min(1).max(50),
+    }),
   }),
   z.strictObject({ kind: z.literal('capture') }),
   z.strictObject({ kind: z.literal('classification') }),
@@ -101,6 +114,7 @@ export type Results = {
   probe: Api['ProbeResult'];
   shell: ShellOptions;
   setShell: ShellOptions;
+  monitor: MonitorPage;
   storage: Api['StorageUsage'];
   host: Api['SyncHostInfoResponse'];
   network: Api['SyncHostInfoResponse'];

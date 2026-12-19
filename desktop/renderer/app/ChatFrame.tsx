@@ -63,10 +63,25 @@ export function ChatFrame({ children, chatInstance, ...dock }: Props) {
     return () => window.removeEventListener('keydown', shortcut, true);
   }, [view]);
 
+  // The full-screen dialog owns its navigation. Keep the underlying editor inert.
+  const navigation = (
+    <ModuleDock
+      entries={dock.entries}
+      activeSpace={view === 'full' ? 'chat' : dock.activeSpace}
+      onOpenChat={() => {
+        if (view !== 'full') changeView('full');
+      }}
+      onSelectSpace={(space) => {
+        const allowed = dock.onSelectSpace(space);
+        if (allowed && view === 'full') changeView('closed');
+        return allowed;
+      }}
+    />
+  );
   return (
     <div className="relative flex h-screen w-screen overflow-hidden">
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden" inert={modal}>
-        <ModuleDock {...dock} onOpenChat={() => changeView('full')} />
+        {view !== 'full' && navigation}
         <div ref={page} className="flex min-h-0 flex-1 flex-col">
           {children}
         </div>
@@ -77,6 +92,7 @@ export function ChatFrame({ children, chatInstance, ...dock }: Props) {
       )}
       <ChatPanel
         key={chatInstance}
+        navigation={view === 'full' ? navigation : null}
         view={view}
         overlay={overlay}
         width={overlay ? 390 : Math.min(width, maxWidth)}

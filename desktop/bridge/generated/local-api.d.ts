@@ -674,6 +674,23 @@ export interface paths {
         patch: operations["update_mood_word_api_v1_mood_words__word_id__patch"];
         trace?: never;
     };
+    "/api/v1/settings/agent-monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Agent Monitor */
+        post: operations["agent_monitor_api_v1_settings_agent_monitor_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/capture": {
         parameters: {
             query?: never;
@@ -1919,6 +1936,92 @@ export interface components {
             /** Providers */
             providers: components["schemas"]["ProviderConfig"][];
         };
+        /** MonitorFilter */
+        MonitorFilter: {
+            /**
+             * End
+             * @description Unix epoch timestamp in UTC milliseconds.
+             */
+            end: number;
+            /**
+             * Limit
+             * @default 15
+             */
+            limit: number;
+            /** Model */
+            model?: string | null;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /**
+             * Start
+             * @description Unix epoch timestamp in UTC milliseconds.
+             */
+            start: number;
+            /** Tool */
+            tool?: string | null;
+        };
+        /** MonitorPage */
+        MonitorPage: {
+            /** By Tool */
+            by_tool: components["schemas"]["ToolTotals"][];
+            /** Models */
+            models: string[];
+            /** Runs */
+            runs: components["schemas"]["MonitoredRun"][];
+            /** Tools */
+            tools: string[];
+            totals: components["schemas"]["RunTotals"];
+        };
+        /** MonitoredCall */
+        MonitoredCall: {
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Failure */
+            failure: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "success" | "failed" | "denied" | "interrupted" | "cancelled" | "running";
+        };
+        /** MonitoredRun */
+        MonitoredRun: {
+            /** Attempt */
+            attempt: number;
+            /** Calls */
+            calls: components["schemas"]["MonitoredCall"][];
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Failure */
+            failure: string | null;
+            /** Input Tokens */
+            input_tokens: number | null;
+            /** Model */
+            model: string;
+            /** Number */
+            number: number;
+            /** Output Tokens */
+            output_tokens: number | null;
+            /** Reported */
+            reported: number;
+            /** Requests */
+            requests: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "completed" | "failed" | "cancelled" | "interrupted";
+        };
         /** MoodDeleteResponse */
         MoodDeleteResponse: {
             /** Deleted */
@@ -2216,6 +2319,31 @@ export interface components {
             id: string;
             target: components["schemas"]["Destination"] | null;
         };
+        /** RunTotals */
+        RunTotals: {
+            /** Average Ms */
+            average_ms: number | null;
+            /** Cancelled */
+            cancelled: number;
+            /** Completed */
+            completed: number;
+            /** Failed */
+            failed: number;
+            /** Input Tokens */
+            input_tokens: number | null;
+            /** Interrupted */
+            interrupted: number;
+            /** Output Tokens */
+            output_tokens: number | null;
+            /** Reported */
+            reported: number;
+            /** Requests */
+            requests: number;
+            /** Running */
+            running: number;
+            /** Total */
+            total: number;
+        };
         /** SaveCategory */
         SaveCategory: {
             /** Color */
@@ -2306,6 +2434,25 @@ export interface components {
             protocol_version: number;
             /** Tls Fingerprint */
             tls_fingerprint: string | null;
+        };
+        /** ToolTotals */
+        ToolTotals: {
+            /** Average Ms */
+            average_ms: number | null;
+            /** Cancelled */
+            cancelled: number;
+            /** Denied */
+            denied: number;
+            /** Failed */
+            failed: number;
+            /** Interrupted */
+            interrupted: number;
+            /** Name */
+            name: string;
+            /** Running */
+            running: number;
+            /** Success */
+            success: number;
         };
         /** Turn */
         Turn: {
@@ -4245,6 +4392,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MoodWordResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    agent_monitor_api_v1_settings_agent_monitor_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MonitorFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorPage"];
                 };
             };
             /** @description Validation Error */

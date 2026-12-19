@@ -19,7 +19,9 @@ from myagent.agent.core.session import (
     UserMessageData,
 )
 from myagent.agent.core.session.types import TurnEndData
+from myagent.infra.events.eventspec import SESSION_EVENT
 
+from lifeprism.adapters.agent.monitor import RunMonitor
 from lifeprism.adapters.agent.prompts import build_internal_prompt_sections
 from lifeprism.adapters.agent.tools import build_agent_workspace_tools
 from lifeprism.contexts.chat.application import (
@@ -29,11 +31,13 @@ from lifeprism.contexts.chat.application import (
     Turn,
     recent_pairs,
 )
+from lifeprism.contexts.chat.application.monitor import ChatMonitor
 from lifeprism.infra.llm import ModelService
 from lifeprism.infra.llm.stream import (
     ChatTextDelta,
     ChatTurnResult,
     StreamError,
+    StreamFailure,
     TokenUsage,
     stream_chat,
 )
@@ -48,6 +52,7 @@ _MAX_AGENT_STEPS = 8
 @dataclass(slots=True)
 class Execution:
     run_id: str
+    monitor: RunMonitor
     usage: TokenUsage = field(default_factory=TokenUsage)
     chunks: asyncio.Queue[str] = field(default_factory=asyncio.Queue[str])
     task: asyncio.Task[None] | None = None
@@ -78,9 +83,12 @@ class _ChatLLMClient:
         messages: list[Message],
         tools: list[dict[str, Any]] | None = None,
     ) -> AsyncIterator[StreamChunk | LLMResponse]:
-        wire_messages: list[dict[str, Any]] = [
-            cast(dict[str, Any], cast(Any, m).to_dict()) for m in messages
-        ]
+        try:
+            wire_messages: list[dict[str, Any]] = [
+                cast(dict[str, Any], cast(Any, m).to_dict()) for m in messages
+            ]
+        except (TypeError, ValueError):
+            raise StreamError(StreamFailure.MESSAGE_FORMAT) from None
         step_parts: list[str] = []
         step_started_emitting = False
         final_result: ChatTurnResult | None = None
@@ -99,26 +107,34 @@ class _ChatLLMClient:
                 final_result = item
 
         if final_result is None:
-            raise StreamError("模型连接中断。请重试")
+            raise StreamError(StreamFailure.DISCONNECTED)
 
         text = final_result.content or "".join(step_parts)
         if text.strip():
             self.emitted_segments.append(text)
+        # Reject unpairable calls before any writes can happen.
+        calls = final_result.tool_calls
+        if any(not tc.id.strip() or not tc.name.strip() for tc in calls) or len(
+            {tc.id for tc in calls}
+        ) != len(calls):
+            raise StreamError(StreamFailure.INVALID_TOOL_CALL)
         tool_calls = [
             RawToolCall.from_wire(tc.id, tc.name, tc.arguments) for tc in final_result.tool_calls
         ]
         if not tool_calls and not text.strip():
-            raise ValueError("Empty model response")
+            raise StreamError(StreamFailure.EMPTY_RESPONSE)
 
         yield LLMResponse(
             content=text if text else (None if tool_calls else ""),
             tool_call_requests=tool_calls,
+            reasoning_content=final_result.reasoning_content if tool_calls else None,
             finish_reason=final_result.finish_reason,
         )
 
 
 async def _run_agent_turn(
     *,
+    monitor: RunMonitor,
     model: str,
     bot_name: str,
     agents_md: str,
@@ -164,7 +180,10 @@ async def _run_agent_turn(
         if agents_md.strip():
             cast(Any, ctx.system_prompt).register_system_reminder(agents_md.strip())
         if agent_dir is not None:
-            ctx.agent_loop.tool_register.register(build_agent_workspace_tools(agent_dir))
+            tools = build_agent_workspace_tools(agent_dir)
+            ctx.agent_loop.tool_register.register(tools)
+            monitor.names = {tool.name for tool in tools}
+        cast(Any, ctx.event_service).register(SESSION_EVENT.name, monitor.observe)
 
         await cast(Any, ctx.agent_loop).turn(Message("user", prompt))
         end = session.record_list[-1]
@@ -183,7 +202,7 @@ async def _run_agent_turn(
             or not isinstance(final_content, str)
             or not final_content.strip()
         ):
-            raise RuntimeError("Missing final response")
+            raise StreamError(StreamFailure.EMPTY_RESPONSE)
         return final_content
     finally:
         await ctx.close()
@@ -196,11 +215,13 @@ class AgentRuntime:
         models: ModelService,
         chat_settings: ChatSettingsPort | None = None,
         agent_dir: Path | None = None,
+        monitor: ChatMonitor | None = None,
     ) -> None:
         self.history = history
         self.models = models
         self.chat_settings = chat_settings
         self.agent_dir = agent_dir
+        self.monitor = monitor
         self.active: dict[str, Execution] = {}
 
     def _load_bot_context(self) -> tuple[str, str]:
@@ -247,7 +268,7 @@ class AgentRuntime:
         turn, fresh = self.history.begin(sid, run_id, question, reference, retry_of)
         if not fresh:
             return turn, None
-        execution = Execution(run_id)
+        execution = Execution(run_id, RunMonitor(self.monitor, run_id, model.name))
         self.active[sid] = execution
 
         def call_stream(
@@ -272,6 +293,7 @@ class AgentRuntime:
                 )
                 async with asyncio.timeout(240):
                     answer = await _run_agent_turn(
+                        monitor=execution.monitor,
                         model=model.name,
                         bot_name=bot_name,
                         agents_md=agents_md,
@@ -293,12 +315,7 @@ class AgentRuntime:
                 self.history.finish(sid, run_id, "interrupted")
                 raise
             except Exception as exc:
-                cause = exc.__cause__ or exc
-                error = (
-                    str(cause)
-                    if isinstance(cause, StreamError)
-                    else "未能完成回复。请检查模型设置或稍后重试"
-                )
+                error = execution.monitor.describe_failure(exc)
                 self.history.finish(
                     sid,
                     run_id,
@@ -308,6 +325,7 @@ class AgentRuntime:
                     output_tokens=execution.usage.output_tokens,
                 )
             finally:
+                execution.monitor.finish(execution.usage)
                 if self.active.get(sid) is execution:
                     self.active.pop(sid)
                 execution.chunks.put_nowait("")
@@ -334,6 +352,7 @@ class AgentRuntime:
         if execution.task:
             execution.task.cancel()
             await asyncio.gather(execution.task, return_exceptions=True)
+        execution.monitor.finish(execution.usage)
         execution.chunks.put_nowait("")
         return turn
 

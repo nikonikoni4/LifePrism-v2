@@ -49,6 +49,7 @@ class ToolResult:
     content: str
     error_type: ToolErrorType | None = None
     duration_ms: int | None = None  # 本次工具执行耗时（墙钟毫秒），由 ToolRegister 填充
+    diagnostic_code: str | None = None  # 可选的工具专属故障码，不改变 error_type 的分类语义
 
     @property
     def is_error(self) -> bool:

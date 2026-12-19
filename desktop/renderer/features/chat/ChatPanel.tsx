@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ArrowLeft,
   ArrowUp,
@@ -27,6 +27,7 @@ export type ChatView = 'closed' | 'side' | 'full';
 type ChatTab = 'chat' | 'settings';
 
 interface PanelProps {
+  navigation?: ReactNode;
   view: ChatView;
   overlay: boolean;
   width: number;
@@ -77,6 +78,7 @@ const Message = memo(function Message({ turn, time, partial, retry }: {
 });
 
 export function ChatPanel({
+  navigation,
   view,
   overlay,
   width,
@@ -187,6 +189,7 @@ export function ChatPanel({
         }
       }}
     >
+      {navigation}
       {!overlay && view === 'side' && (
         <div
           className="chat-resize"

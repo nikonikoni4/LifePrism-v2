@@ -71,6 +71,16 @@ it('keeps private sessions out of IPC and resumes the same streamed chat after a
     const generation = restarted.connectionGen;
     await api.chat({ ...next, generation, run_id: 'third', retry_of: 'second' }, ignore);
     expect(requests).toHaveLength(3);
+    const report = await api.settings({
+      kind: 'monitor',
+      data: { start: 0, end: 4102444800000, offset: 0, limit: 15, tool: null, model: null },
+    });
+    expect(report).toMatchObject({
+      totals: { total: 3, completed: 2, cancelled: 1, input_tokens: null, output_tokens: null },
+      by_tool: [],
+      models: ['demo'],
+    });
+    expect(JSON.stringify(report)).not.toMatch(/提问|摘要|接着说|你好/);
     expect(requests[2]).toBe(requests[1]);
     expect(JSON.parse(requests[2]!).messages[1].content).toContain('摘要');
     expect(await api.chat({ ...context, generation, kind: 'history' }, ignore)).toMatchObject({

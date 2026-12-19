@@ -304,7 +304,7 @@
 .chat-resize:hover, .chat-resize:active {
   background: linear-gradient(90deg, transparent 3px, var(--accent) 3px 5px, transparent 5px);
 }
-.chat-panel button, .chat-proof summary {
+.chat-panel :where(.chat-main, .chat-sidebar) button, .chat-proof summary {
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -313,7 +313,7 @@
   border-radius: 9px;
 }
 .chat-panel button:disabled { opacity: .48; cursor: default; }
-.chat-panel button:not(:disabled):hover, .chat-proof summary:hover {
+.chat-panel :where(.chat-main, .chat-sidebar) button:not(:disabled):hover, .chat-proof summary:hover {
   color: var(--chat-deep);
   background: var(--hover);
 }

@@ -4,6 +4,7 @@ import {
   AudioLines,
   Boxes,
   Camera,
+  CodeXml,
   HardDrive,
   Monitor,
   PanelLeftClose,
@@ -16,6 +17,7 @@ import type { PageComponentProps } from '@renderer/shared/navigation';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Providers } from './Providers';
+import { DeveloperCenter } from './DeveloperCenter';
 import { General, Storage, Activity as Capture, Diagnostics, type ShellProps } from './System';
 import { Sync } from './Sync';
 import { Load, message, useSettings } from './parts';
@@ -41,6 +43,7 @@ const tabs = {
     '监控 轮询 idle 数据处理 自动分类 处理间隔 多用途应用 补分',
   ],
   screen: ['屏幕截图', Camera, '', '电脑活动', '清理'],
+  developer: ['开发者中心', CodeXml, '', '诊断', 'Agent 评测 日常监控 工具 调用 用量'],
   status: [
     '服务与诊断',
     Activity,
@@ -105,10 +108,12 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = () => {
     }
   };
   const props = shell.data ? { shell: shell.data, update, busy } : null;
-  const entries = (Object.keys(tabs) as Tab[]).filter((k) =>
-    (tabs[k][0] + tabs[k][2] + tabs[k][3] + tabs[k][4])
-      .toLowerCase()
-      .includes(search.trim().toLowerCase()),
+  const entries = (Object.keys(tabs) as Tab[]).filter(
+    (k) =>
+      (k !== 'developer' || shell.data?.developer) &&
+      (tabs[k][0] + tabs[k][2] + tabs[k][3] + tabs[k][4])
+        .toLowerCase()
+        .includes(search.trim().toLowerCase()),
   );
   const item = (k: Tab) => {
     const [name, Symbol] = tabs[k];
@@ -172,6 +177,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = () => {
           {!entries.length && <div className="group">没有匹配的设置</div>}
         </nav>
         <div className="asideFoot">
+          {entries.includes('developer') && item('developer')}
           {entries.includes('status') && item('status')}
           <div className="service">
             <i className={'dot ' + (ready ? '' : 'amber')} />
@@ -183,7 +189,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = () => {
       </aside>
       <main ref={main}>
         <div className="page">
-          {tab !== 'providers' && tab !== 'sync' && (
+          {tab !== 'providers' && tab !== 'sync' && tab !== 'developer' && (
             <header>
               <div>
                 <h1>{title}</h1>
@@ -220,6 +226,8 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = () => {
             <Storage {...props} />
           ) : tab === 'activity' ? (
             <Capture models={() => go('providers')} />
+          ) : tab === 'developer' && props.shell.developer ? (
+            <DeveloperCenter />
           ) : (
             <Providers />
           )}

@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import os
 import tempfile
+from collections.abc import Callable
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, override
 
@@ -16,8 +18,41 @@ _MAX_LIST_ENTRIES = 200
 _TMP_PREFIX = ".lifeprism-tmp-"
 
 
+class FileFailure(StrEnum):
+    NOT_FOUND = "file_not_found"
+    ENCODING = "file_encoding"
+    NO_MATCH = "edit_no_match"
+    AMBIGUOUS = "edit_ambiguous"
+    TOO_LARGE = "file_too_large"
+    IO = "file_io"
+
+
 class AgentPathError(ValueError):
     """Raised when a requested path escapes or violates the agent/ workspace sandbox."""
+
+
+class _FileError(ValueError):
+    def __init__(self, message: str, code: FileFailure) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+async def _workspace_call[**P](
+    operation: Callable[P, str], *args: P.args, **kwargs: P.kwargs
+) -> ToolResult | str:
+    try:
+        return await asyncio.to_thread(operation, *args, **kwargs)
+    except AgentPathError as exc:
+        return ToolResult.error(str(exc), ToolErrorType.Permission_Denied)
+    except _FileError as exc:
+        message, code = str(exc), exc.code
+    except FileNotFoundError:
+        message, code = "文件不存在，请先列出目录确认路径。", FileFailure.NOT_FOUND
+    except UnicodeError:
+        message, code = "文件内容不是有效的 UTF-8 文本。", FileFailure.ENCODING
+    except OSError:
+        message, code = "文件操作失败，请检查文件权限或占用情况。", FileFailure.IO
+    return ToolResult(message, ToolErrorType.TOOL_EXECUTION, diagnostic_code=code.value)
 
 
 def _is_link(path: Path) -> bool:
@@ -92,7 +127,7 @@ def resolve_agent_path(agent_dir: Path, raw_path: str, *, allow_root: bool = Fal
 def _atomic_write_text(agent_dir: Path, target: Path, content: str) -> None:
     encoded = content.encode("utf-8")
     if len(encoded) > _MAX_FILE_BYTES:
-        raise AgentPathError(f"文件内容过大（上限 {_MAX_FILE_BYTES} 字节）")
+        raise _FileError(f"文件内容过大（上限 {_MAX_FILE_BYTES} 字节）", FileFailure.TOO_LARGE)
     # Validate every parent directory inside agent_dir before creating it.
     root_resolved = agent_dir.resolve()
     rel_parent = target.parent.relative_to(root_resolved)
@@ -165,9 +200,12 @@ def _read_file_sync(agent_dir: Path, path: str) -> str:
         raise AgentPathError(f"目标是目录而非文件：{path}")
     size = target.stat().st_size
     if size > _MAX_FILE_BYTES:
-        raise AgentPathError(f"文件过大（{size} 字节，上限 {_MAX_FILE_BYTES} 字节）")
+        raise _FileError(
+            f"文件过大（{size} 字节，上限 {_MAX_FILE_BYTES} 字节）", FileFailure.TOO_LARGE
+        )
     text = target.read_text(encoding="utf-8")
-    return text.replace("\r\n", "\n").replace("\r", "\n")
+    # A tool message must be non-empty even when reading a new, zero-byte AGENTS.md.
+    return text or "文件为空（0 字节）。"
 
 
 def _write_file_sync(agent_dir: Path, path: str, content: str) -> str:
@@ -201,10 +239,11 @@ def _edit_file_sync(
     replacement = new_text.replace("\r\n", "\n").replace("\r", "\n")
     occurrences = current.count(needle)
     if occurrences == 0:
-        raise ValueError("未在文件中找到完全匹配的 old_text")
+        raise _FileError("未在文件中找到完全匹配的 old_text", FileFailure.NO_MATCH)
     if occurrences > 1 and not replace_all:
-        raise ValueError(
-            f"old_text 在文件中匹配了 {occurrences} 次；请提供更长上下文或传 replace_all=true"
+        raise _FileError(
+            f"old_text 在文件中匹配了 {occurrences} 次；请提供更长上下文或传 replace_all=true",
+            FileFailure.AMBIGUOUS,
         )
     updated = (
         current.replace(needle, replacement)
@@ -251,10 +290,7 @@ class AgentListFilesTool(Tool):
 
     @override
     async def execute(self, subdir: str = "") -> ToolResult | str:
-        try:
-            return await asyncio.to_thread(_list_files_sync, self._agent_dir, subdir)
-        except AgentPathError as exc:
-            return ToolResult.error(str(exc), ToolErrorType.Permission_Denied)
+        return await _workspace_call(_list_files_sync, self._agent_dir, subdir)
 
 
 class AgentReadFileTool(Tool):
@@ -291,12 +327,7 @@ class AgentReadFileTool(Tool):
 
     @override
     async def execute(self, path: str = "") -> ToolResult | str:
-        try:
-            return await asyncio.to_thread(_read_file_sync, self._agent_dir, path)
-        except AgentPathError as exc:
-            return ToolResult.error(str(exc), ToolErrorType.Permission_Denied)
-        except (FileNotFoundError, UnicodeDecodeError) as exc:
-            return ToolResult.error(str(exc), ToolErrorType.TOOL_EXECUTION)
+        return await _workspace_call(_read_file_sync, self._agent_dir, path)
 
 
 class AgentWriteFileTool(Tool):
@@ -337,10 +368,7 @@ class AgentWriteFileTool(Tool):
 
     @override
     async def execute(self, path: str = "", content: str = "") -> ToolResult | str:
-        try:
-            return await asyncio.to_thread(_write_file_sync, self._agent_dir, path, content)
-        except AgentPathError as exc:
-            return ToolResult.error(str(exc), ToolErrorType.Permission_Denied)
+        return await _workspace_call(_write_file_sync, self._agent_dir, path, content)
 
 
 class AgentEditFileTool(Tool):
@@ -395,14 +423,9 @@ class AgentEditFileTool(Tool):
         new_text: str = "",
         replace_all: bool = False,
     ) -> ToolResult | str:
-        try:
-            return await asyncio.to_thread(
-                _edit_file_sync, self._agent_dir, path, old_text, new_text, replace_all
-            )
-        except AgentPathError as exc:
-            return ToolResult.error(str(exc), ToolErrorType.Permission_Denied)
-        except (FileNotFoundError, ValueError, UnicodeDecodeError) as exc:
-            return ToolResult.error(str(exc), ToolErrorType.TOOL_EXECUTION)
+        return await _workspace_call(
+            _edit_file_sync, self._agent_dir, path, old_text, new_text, replace_all
+        )
 
 
 def build_agent_workspace_tools(agent_dir: Path) -> list[Tool]:

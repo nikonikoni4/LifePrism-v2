@@ -17,7 +17,13 @@ from lifeprism.adapters.http.app import create_http_app
 from lifeprism.bootstrap import AppContainer
 from lifeprism.infra.config import Settings
 from lifeprism.infra.llm import Gateway
-from lifeprism.infra.llm.stream import ChatTextDelta, ChatTurnResult, TokenUsage, stream_text
+from lifeprism.infra.llm.stream import (
+    ChatTextDelta,
+    ChatToolCall,
+    ChatTurnResult,
+    TokenUsage,
+    stream_text,
+)
 from lifeprism.infra.preferences import ModelConfig, ModelUpdate, ProviderConfig
 
 
@@ -139,7 +145,14 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
         with TestClient(api) as client:
             path = "/api/v1/chat/"
             assert client.get(path + "history").status_code == 401
+            monitor_url = "/api/v1/settings/agent-monitor"
+            window = {"start": 0, "end": 4102444800000}
+            assert client.post(monitor_url, json=window).status_code == 401
             client.headers["X-LifePrism-Token"] = token
+            empty = client.post(monitor_url, json=window).json()
+            assert empty["totals"]["total"] == 0
+            assert empty["totals"]["input_tokens"] is None
+            assert client.post(monitor_url, json={"start": 2, "end": 1}).status_code == 400
             assert client.get(path + "history").json()["turns"] == []
             assert {route for route in api.openapi()["paths"] if route.startswith(path)} == {
                 path + "history",
@@ -186,6 +199,15 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
             data.update(run_id="m3", retry_of="m2")
             assert send()[-1]["result"]["state"] == "completed"
             assert len(requests) == 3
+            metrics = client.post(monitor_url, json=window).json()
+            assert metrics["totals"]["total"] == 3
+            assert metrics["totals"]["failed"] == 1
+            assert metrics["totals"]["completed"] == 2
+            assert metrics["by_tool"] == []
+            assert [r["attempt"] for r in metrics["runs"]] == [2, 1, 1]
+            assert [r["number"] for r in metrics["runs"]] == [2, 2, 1]
+            assert metrics["runs"][1]["failure"] == "request.disconnected"
+            assert not any(t in str(metrics) for t in ("你好", "引文", "继续", "test-only"))
             assert requests[1] == requests[2]
             messages = requests[-1]["messages"]
             if adapter == "anthropic":
@@ -201,6 +223,258 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
                 client.get(path + "history", params={"before": rows[-1]["seq"]}).json()["turns"]
                 == rows[:1]
             )
+
+
+def run_with_tools(app: AppContainer, run_id: str = "r1") -> None:
+    async def exercise() -> None:
+        runtime = AgentRuntime(
+            app.chat, app.models, app.chat_settings, app.settings.paths.agent_dir, app.chat_monitor
+        )
+        _, execution = await runtime.start("default", run_id, "测试工具", None, None, 1)
+        assert execution
+        assert execution.task
+        await execution.task
+        await runtime.close()
+
+    asyncio.run(exercise())
+
+
+def test_empty_file_does_not_break_followup_or_later_writes(tmp_path: Path) -> None:
+    requests: list[list[dict[str, Any]]] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        requests.append(args[4])
+        steps = [
+            [
+                ChatToolCall("a", "agent_list_files", "{}"),
+                ChatToolCall("b", "agent_read_file", '{"path":"AGENTS.md"}'),
+            ],
+            [ChatToolCall("c", "agent_write_file", '{"path":"note","content":"abc"}')],
+            [ChatToolCall("d", "agent_edit_file", '{"path":"note","old_text":"b","new_text":"z"}')],
+        ]
+        if len(requests) <= len(steps):
+            yield ChatTurnResult("", steps[len(requests) - 1])
+        else:
+            yield ChatTurnResult("完成")
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch("lifeprism.adapters.agent.stream_chat", reply),
+    ):
+        configure(app, "openai")
+        paths = app.settings.paths
+        paths.agent_dir.mkdir(exist_ok=True)
+        paths.agents_md_path.write_bytes(b"")
+        run_with_tools(app)
+        run = app.chat_monitor.page("2000", "2100", None, None, 0, 1).runs[0]
+        assert run.state == "completed", run
+        assert len(requests) == 4
+        assert [msg["tool_call_id"] for msg in requests[1][-2:]] == ["a", "b"]
+        assert "0 字节" in requests[1][-1]["content"]
+        assert [call.outcome for call in run.calls] == ["success"] * 4
+        assert paths.agents_md_path.read_bytes() == b""
+        assert (paths.agent_dir / "note").read_bytes() == b"azc"
+        assert app.chat.history("default")[0].answer == "完成"
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_tool_reasoning_is_only_returned_in_the_current_turn(
+    tmp_path: Path, streamed: bool
+) -> None:
+    requests: list[dict[str, Any]] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        if len(requests) == 1:
+            call = {
+                "id": "a",
+                "index": 0,
+                "function": {"name": "agent_list_files", "arguments": "{}"},
+            }
+            if streamed:
+                chunks = [
+                    {"delta": {"reasoning_content": "never-"}},
+                    {"delta": {"reasoning_content": "persist"}},
+                    {"delta": {"tool_calls": [call]}, "finish_reason": "tool_calls"},
+                ]
+                data = "".join(f"data: {json.dumps({'choices': [c]})}\n\n" for c in chunks)
+                return httpx.Response(200, content=data + "data: [DONE]\n\n")
+            msg = {"reasoning_content": "never-persist", "tool_calls": [call]}
+            return httpx.Response(
+                200, json={"choices": [{"message": msg, "finish_reason": "tool_calls"}]}
+            )
+        return httpx.Response(200, json={"choices": [{"message": {"content": "完成"}}]})
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch.object(httpx.AsyncHTTPTransport, "handle_async_request", side_effect=reply),
+    ):
+        configure(app, "openai")
+        run_with_tools(app)
+        run_with_tools(app, "r2")
+        assert len(requests) == 3
+        assert requests[1]["messages"][-2].get("reasoning_content") == "never-persist"
+        assert "never-persist" not in str(requests[2])
+        assert "never-persist" not in str(app.chat.history("default"))
+        assert "never-persist" not in str(app.chat_monitor.page("2000", "2100", None, None, 0, 5))
+
+
+@pytest.mark.parametrize(
+    ("response", "code"),
+    [
+        (httpx.Response(429, text="secret"), "http_429"),
+        (httpx.Response(400, text="secret"), "http_400"),
+        (httpx.Response(200, content="data: secret\n\n"), "invalid_response"),
+        (httpx.Response(200, json={"choices": [{"message": {"content": ""}}]}), "empty_response"),
+    ],
+)
+def test_followup_failure_is_actionable_and_redacted(
+    tmp_path: Path, response: httpx.Response, code: str
+) -> None:
+    msg = {"tool_calls": [{"id": "a", "function": {"name": "agent_list_files", "arguments": "{}"}}]}
+    first = httpx.Response(200, json={"choices": [{"message": msg, "finish_reason": "tool_calls"}]})
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch.object(
+            httpx.AsyncHTTPTransport, "handle_async_request", side_effect=[first, response]
+        ),
+    ):
+        configure(app, "openai")
+        run_with_tools(app)
+        run = app.chat_monitor.page("2000", "2100", None, None, 0, 1).runs[0]
+        assert run.calls[0].outcome == "success"
+        assert run.requests == 2
+        assert run.failure == f"followup.{code}"
+        error = app.chat.history("default")[0].error
+        assert "工具" in error
+        assert "secret" not in error + str(run)
+
+
+def test_refuse_unpaired_tool_call_before_writing(tmp_path: Path) -> None:
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        yield ChatTurnResult(
+            "", [ChatToolCall("", "agent_write_file", '{"path":"note","content":"x"}')]
+        )
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch("lifeprism.adapters.agent.stream_chat", reply),
+    ):
+        configure(app, "openai")
+        run_with_tools(app)
+        assert not (app.settings.paths.agent_dir / "note").exists()
+        run = app.chat_monitor.page("2000", "2100", None, None, 0, 1).runs[0]
+        assert run.failure == "request.invalid_tool_call"
+        assert not run.calls
+
+
+def test_monitor_parallel_calls_and_filters(tmp_path: Path) -> None:
+    async def exercise(app: AppContainer) -> None:
+        runtime = AgentRuntime(
+            app.chat, app.models, agent_dir=app.settings.paths.agent_dir, monitor=app.chat_monitor
+        )
+        steps = 0
+
+        async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+            nonlocal steps
+            steps += 1
+            if steps == 1:
+                yield ChatTurnResult(
+                    "",
+                    [
+                        ChatToolCall("a", "agent_list_files", "{}"),
+                        ChatToolCall("b", "agent_read_file", '{"path":"private.txt"}'),
+                        ChatToolCall("c", "agent_list_files", "[]"),
+                        ChatToolCall("d", "private_unregistered_name", "{}"),
+                    ],
+                )
+            else:
+                yield ChatTurnResult("private reply")
+
+        with patch("lifeprism.adapters.agent.stream_chat", reply):
+            for rid in ("z", "a"):
+                _, execution = await runtime.start(
+                    "default", rid, "private question", None, None, 1
+                )
+                assert execution
+                assert execution.task
+                await execution.task
+            await runtime.close()
+
+        # Run identifiers are random. Page ties must follow insertion order.
+        with app.db.transaction() as conn:
+            conn.execute("UPDATE chat_diagnostics SET started_at='2026-12-19T00:00:00.000000Z'")
+        window = ("2000-01-01T00:00:00.000000Z", "2100-01-01T00:00:00.000000Z")
+        page = app.chat_monitor.page(*window, None, None, 0, 1)
+        assert page.totals.completed == 2
+        assert len(page.runs) == 1
+        assert page.runs[0].calls == []
+        assert page.totals.input_tokens is None
+        page = app.chat_monitor.page(*window, None, None, 1, 1)
+        assert "private" not in str(page)
+        assert [c.failure for c in page.runs[0].calls] == [
+            None,
+            "file_not_found",
+            "parse_not_object",
+            "tool_not_found",
+        ]
+        assert page.runs[0].calls[-1].name == "unknown"
+        filtered = app.chat_monitor.page(*window, page.models[0], "agent_list_files", 0, 5)
+        assert filtered.totals.total == 1
+        assert len(filtered.by_tool) == 1
+        assert filtered.by_tool[0].success == filtered.by_tool[0].failed == 1
+        assert filtered.runs == page.runs
+        assert app.chat_monitor.page(*window, "invalid", None, 0, 1).totals.total == 0
+        with app.db.read() as conn:
+            for sql in ("SELECT * FROM chat_tool_calls", "SELECT * FROM chat_diagnostics"):
+                assert "private" not in str([tuple(r) for r in conn.execute(sql)])
+
+    with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+        configure(app, "openai")
+        asyncio.run(exercise(app))
+
+
+def test_monitor_cancel_during_tool_and_recover_interrupted(tmp_path: Path) -> None:
+    async def exercise(app: AppContainer) -> None:
+        runtime = AgentRuntime(
+            app.chat, app.models, agent_dir=app.settings.paths.agent_dir, monitor=app.chat_monitor
+        )
+        started = asyncio.Event()
+
+        async def hang(*args: Any, **kwargs: Any) -> str:
+            started.set()
+            await asyncio.Event().wait()
+            return ""
+
+        async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+            yield ChatTurnResult("", [ChatToolCall("id", "agent_list_files", "{}")])
+
+        with (
+            patch("lifeprism.adapters.agent.stream_chat", reply),
+            patch("lifeprism.adapters.agent.tools.AgentListFilesTool.execute", hang),
+        ):
+            await runtime.start("default", "r1", "one", None, None, 1)
+            await asyncio.wait_for(started.wait(), 3)
+            assert read(app).by_tool[0].running == 1
+            await runtime.stop("default", "r1")
+            assert read(app).by_tool[0].cancelled == 1
+            await runtime.close()
+        app.chat.begin("default", "r2", "two", None, None)
+        app.chat_monitor.start("r2", "demo")
+        app.chat_monitor.called("r2", 1, "agent_list_files")
+
+    def read(app: AppContainer):
+        return app.chat_monitor.page("2000", "2100", None, None, 0, 10)
+
+    settings = Settings.for_testing(tmp_path)
+    with AppContainer.build(settings) as app:
+        configure(app, "openai")
+        asyncio.run(exercise(app))
+    with AppContainer.build(settings) as recovered:
+        page = read(recovered)
+        assert page.totals.cancelled == page.totals.interrupted == 1
+        assert page.by_tool[0].interrupted == page.by_tool[0].cancelled == 1
+        assert page.by_tool[0].failed == 0
 
 
 def test_stop_cancels_inference_and_shutdown_isolated(tmp_path: Path) -> None:
@@ -488,6 +762,20 @@ def test_chat_settings_system_reminder_and_agent_file_tools(tmp_path: Path, adap
             )
             refreshed = client.get("/api/v1/chat/settings").json()
             assert refreshed["agents_md"] == "# 偏好\n先给结论"
+            report = client.post(
+                "/api/v1/settings/agent-monitor", json={"start": 0, "end": 4102444800000}
+            ).json()
+            assert report["totals"]["total"] == 1
+            assert report["totals"]["input_tokens"] == 50
+            assert report["totals"]["output_tokens"] == 17
+            assert report["totals"]["requests"] == 2
+            calls = report["runs"][0]["calls"]
+            assert [c["outcome"] for c in calls] == ["success", "denied"]
+            assert calls[1]["failure"] == "permission_denied"
+            assert all(c["duration_ms"] >= 0 for c in calls)
+            assert not any(
+                s in str(report) for s in ("偏好", "阿默", "AGENTS.md", "test-only", "t1")
+            )
             with app.db.read() as conn:
                 assert tuple(
                     conn.execute("SELECT input_tokens,output_tokens FROM chat_runs").fetchone()

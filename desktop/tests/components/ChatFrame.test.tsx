@@ -111,6 +111,29 @@ afterEach(() => {
 });
 
 describe('Window-wide chat', () => {
+  it('keeps the Dock inside full chat and leaves only after successful navigation', async () => {
+    const { select } = mount();
+    click('打开全屏聊天');
+    type('先留着');
+    const dock = screen.getByTestId('module-dock');
+    expect(dock.closest('[inert]')).toBeNull();
+    expect(screen.getByRole('dialog')).toContainElement(dock);
+    expect(screen.getByTestId('dock-item-chat')).toHaveAttribute('aria-current', 'page');
+    fireEvent.focus(screen.getByRole('button', { name: '展开顶部导航 Dock' }));
+    expect(dock).toHaveClass('pointer-events-auto');
+    select.mockReturnValueOnce(false);
+    fireEvent.click(screen.getByTestId('dock-item-settings'));
+    expect(select).toHaveBeenCalledWith('settings');
+    expect(screen.getByRole('dialog')).toBeVisible();
+    select.mockReturnValueOnce(true);
+    fireEvent.click(screen.getByTestId('dock-item-settings'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getAllByTestId('module-dock')).toHaveLength(1);
+    click('打开聊天侧栏');
+    expect(input()).toHaveValue('先留着');
+    await screen.findByText('服务商 · demo');
+  });
+
   it('shares one draft across both entry points and page changes without pushing a navigation visit', () => {
     const { select, changePage } = mount();
     const diary = screen.getByLabelText('日记正文');
@@ -153,6 +176,7 @@ describe('Window-wide chat', () => {
     modal.remove();
     shortcut();
     expect(screen.getByRole('dialog')).toHaveAttribute('aria-modal', 'true');
+    expect(screen.getByTestId('module-dock').closest('[inert]')).not.toBeNull();
     expect(editor.closest('[inert]')).not.toBeNull();
     vi.stubGlobal('innerWidth', 1376);
     fireEvent.resize(window);

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any, cast
 
 import httpx
@@ -23,8 +24,29 @@ def _empty_str_parts() -> list[str]:
     return []
 
 
+class StreamFailure(StrEnum):
+    MESSAGE_FORMAT = "无法组装对话消息。请重新生成"
+    INVALID_TOOL_CALL = "模型返回的工具调用标识无效。请重新生成"
+    EMPTY_RESPONSE = "模型未返回回复或工具调用。请重新生成"
+    INVALID_RESPONSE = "模型响应格式异常。请检查接口协议"
+    RESPONSE_SIZE = "模型返回的数据过长。请缩小请求范围"
+    OUTPUT_LIMIT = "回复达到输出上限。请在设置中调高上限后重试"
+    INCOMPLETE = "模型未完成回复。请重新生成"
+    PROVIDER_ERROR = "模型服务未能完成回复。请稍后重试"
+    DISCONNECTED = "模型连接中断。请重试"
+    AUTH = "认证失败。请检查模型密钥和访问权限"
+    RATE_LIMIT = "模型服务暂时限流。请稍后重试"
+    HTTP = "模型请求失败。请检查模型地址、名称和参数"
+    TIMEOUT = "模型响应超时。请重试"
+    CONNECTION = "无法连接模型服务。请检查网络和接口地址"
+
+
 class StreamError(Exception):
     """Only static, display-safe messages may cross the adapter boundary."""
+
+    def __init__(self, reason: StreamFailure, *, status: int | None = None) -> None:
+        super().__init__(reason.value)
+        self.code = f"http_{status}" if status is not None else reason.name.lower()
 
 
 @dataclass(slots=True)
@@ -33,6 +55,8 @@ class TokenUsage:
 
     input_tokens: int | None = None
     output_tokens: int | None = None
+    requests: int = 0
+    reported: int = 0
 
     def observe(self, payload: dict[str, Any]) -> None:
         usage: dict[str, Any] = payload.get("usage") or {}
@@ -46,6 +70,9 @@ class TokenUsage:
             self.output_tokens = outgoing
 
     def add(self, other: TokenUsage) -> None:
+        self.requests += 1
+        if other.input_tokens is not None and other.output_tokens is not None:
+            self.reported += 1
         if other.input_tokens is not None:
             self.input_tokens = (self.input_tokens or 0) + other.input_tokens
         if other.output_tokens is not None:
@@ -69,6 +96,7 @@ class ChatTurnResult:
     content: str
     tool_calls: list[ChatToolCall] = field(default_factory=_empty_tool_calls)
     finish_reason: str | None = None
+    reasoning_content: str | None = field(default=None, repr=False)
 
 
 @dataclass(slots=True)
@@ -104,7 +132,7 @@ async def _events(response: httpx.Response) -> AsyncIterator[str]:
         if line.startswith("data:"):
             size += len(line)
             if size > 1_000_000:
-                raise StreamError("模型返回的数据过长")
+                raise StreamError(StreamFailure.RESPONSE_SIZE)
             lines.append(line[5:].lstrip())
         elif not line and lines:
             yield "\n".join(lines)
@@ -116,12 +144,12 @@ async def _events(response: httpx.Response) -> AsyncIterator[str]:
 
 def _check_finish(reason: str | None, *, allow_tools: bool) -> None:
     if reason in ("length", "max_tokens"):
-        raise StreamError("回复达到输出上限。请在设置中调高上限后重试")
+        raise StreamError(StreamFailure.OUTPUT_LIMIT)
     allowed: set[str | None] = {None, "stop", "end_turn", "stop_sequence"}
     if allow_tools:
         allowed.update({"tool_calls", "tool_use"})
     if reason not in allowed:
-        raise StreamError("模型未完成回复")
+        raise StreamError(StreamFailure.INCOMPLETE)
 
 
 def _extract_text_blocks(content: object) -> list[dict[str, Any]]:
@@ -243,7 +271,18 @@ async def _read_chat(
     allow_tools: bool,
 ) -> AsyncIterator[ChatTextDelta | ChatTurnResult]:
     text_parts: list[str] = []
+    reasoning_parts: list[str] = []
     text_length = 0
+
+    def record_reasoning(part: object) -> None:
+        # Some OpenAI-compatible APIs require the original reasoning on tool continuations.
+        # It never becomes a text delta, a final answer or part of the next user turn.
+        nonlocal text_length
+        if allow_tools and isinstance(part, str) and part:
+            text_length += len(part)
+            if text_length > _MAX_RESPONSE_CHARS:
+                raise StreamError(StreamFailure.RESPONSE_SIZE)
+            reasoning_parts.append(part)
 
     def record_text(part: str) -> ChatTextDelta | None:
         nonlocal text_length
@@ -251,12 +290,14 @@ async def _read_chat(
             return None
         text_length += len(part)
         if text_length > _MAX_RESPONSE_CHARS:
-            raise StreamError("模型返回的内容过长")
+            raise StreamError(StreamFailure.RESPONSE_SIZE)
         text_parts.append(part)
         return ChatTextDelta(part)
 
     if "application/json" in response.headers.get("content-type", ""):
         data: Any = json.loads(await response.aread())
+        if "error" in data:
+            raise StreamError(StreamFailure.PROVIDER_ERROR)
         usage.observe(data)
         tool_calls: list[ChatToolCall] = []
         if anthropic:
@@ -267,7 +308,7 @@ async def _read_chat(
                 if block_type == "text":
                     text = block.get("text")
                     if not isinstance(text, str):
-                        raise StreamError("模型未返回文本")
+                        raise StreamError(StreamFailure.INVALID_RESPONSE)
                     delta = record_text(text)
                     if delta is not None:
                         yield delta
@@ -285,13 +326,14 @@ async def _read_chat(
             finish_reason = cast(str | None, choice.get("finish_reason"))
             _check_finish(finish_reason, allow_tools=allow_tools)
             msg = _as_dict(choice.get("message"))
+            record_reasoning(msg.get("reasoning_content"))
             content = msg.get("content")
             if isinstance(content, str):
                 delta = record_text(content)
                 if delta is not None:
                     yield delta
             elif content is not None:
-                raise StreamError("模型未返回文本")
+                raise StreamError(StreamFailure.INVALID_RESPONSE)
             if allow_tools:
                 for tc in _as_dict_list(msg.get("tool_calls")):
                     fn = _as_dict(tc.get("function"))
@@ -306,6 +348,7 @@ async def _read_chat(
             content="".join(text_parts),
             tool_calls=tool_calls,
             finish_reason=finish_reason,
+            reasoning_content="".join(reasoning_parts) if tool_calls else None,
         )
         return
 
@@ -326,12 +369,13 @@ async def _read_chat(
                 content="".join(text_parts),
                 tool_calls=freeze_tools(),
                 finish_reason=finish_reason or "stop",
+                reasoning_content="".join(reasoning_parts) if openai_tools else None,
             )
             return
         payload = _as_dict(json.loads(event))
         usage.observe(payload)
         if "error" in payload:
-            raise StreamError("模型服务未能完成回复")
+            raise StreamError(StreamFailure.PROVIDER_ERROR)
         if anthropic:
             kind = payload.get("type")
             if kind == "message_stop":
@@ -352,7 +396,7 @@ async def _read_chat(
                 if block_type == "text":
                     text = block.get("text")
                     if not isinstance(text, str):
-                        raise StreamError("模型未返回文本")
+                        raise StreamError(StreamFailure.INVALID_RESPONSE)
                     delta = record_text(text)
                     if delta is not None:
                         yield delta
@@ -374,7 +418,7 @@ async def _read_chat(
                 if delta_type == "text_delta":
                     text = delta_obj.get("text")
                     if not isinstance(text, str):
-                        raise StreamError("模型未返回文本")
+                        raise StreamError(StreamFailure.INVALID_RESPONSE)
                     delta = record_text(text)
                     if delta is not None:
                         yield delta
@@ -394,10 +438,11 @@ async def _read_chat(
             if reason is not None:
                 finish_reason = reason
             delta_obj = _as_dict(choice.get("delta"))
+            record_reasoning(delta_obj.get("reasoning_content"))
             value = delta_obj.get("content")
             if value is not None:
                 if not isinstance(value, str):
-                    raise StreamError("模型未返回文本")
+                    raise StreamError(StreamFailure.INVALID_RESPONSE)
                 delta = record_text(value)
                 if delta is not None:
                     yield delta
@@ -420,11 +465,12 @@ async def _read_chat(
                 # OpenAI may send usage in a final choices=[] event before [DONE].
                 finished = True
     if not finished:
-        raise StreamError("模型连接中断。请重试")
+        raise StreamError(StreamFailure.DISCONNECTED)
     yield ChatTurnResult(
         content="".join(text_parts),
         tool_calls=freeze_tools(),
         finish_reason=finish_reason,
+        reasoning_content="".join(reasoning_parts) if openai_tools else None,
     )
 
 
@@ -474,18 +520,27 @@ async def stream_chat(
             ) as response,
         ):
             response.raise_for_status()
-            async for item in _read_chat(response, anthropic, step_usage, allow_tools=allow_tools):
-                yield item
+            try:
+                async for item in _read_chat(
+                    response, anthropic, step_usage, allow_tools=allow_tools
+                ):
+                    yield item
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError):
+                raise StreamError(StreamFailure.INVALID_RESPONSE) from None
     except httpx.HTTPStatusError as err:
-        if err.response.status_code in (401, 403):
-            raise StreamError("认证失败。请检查模型密钥和访问权限") from None
-        if err.response.status_code == 429:
-            raise StreamError("模型服务暂时限流。请稍后重试") from None
-        raise StreamError("模型请求失败。请检查模型地址、名称和参数") from None
+        status = err.response.status_code
+        reason = StreamFailure.HTTP
+        if status in (401, 403):
+            reason = StreamFailure.AUTH
+        elif status == 429:
+            reason = StreamFailure.RATE_LIMIT
+        elif status >= 500:
+            reason = StreamFailure.PROVIDER_ERROR
+        raise StreamError(reason, status=status) from None
     except httpx.TimeoutException:
-        raise StreamError("模型响应超时。请重试") from None
+        raise StreamError(StreamFailure.TIMEOUT) from None
     except httpx.HTTPError:
-        raise StreamError("无法连接模型服务。请检查网络和接口地址") from None
+        raise StreamError(StreamFailure.CONNECTION) from None
     finally:
         usage.add(step_usage)
 

@@ -2295,6 +2295,276 @@
         "title": "ModelsConfig",
         "type": "object"
       },
+      "MonitorFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "description": "Unix epoch timestamp in UTC milliseconds.",
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "title": "End",
+            "type": "integer",
+            "x-timezone": "UTC",
+            "x-unit": "milliseconds"
+          },
+          "limit": {
+            "default": 15,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "start": {
+            "description": "Unix epoch timestamp in UTC milliseconds.",
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "title": "Start",
+            "type": "integer",
+            "x-timezone": "UTC",
+            "x-unit": "milliseconds"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "MonitorFilter",
+        "type": "object"
+      },
+      "MonitorPage": {
+        "properties": {
+          "by_tool": {
+            "items": {
+              "$ref": "#/components/schemas/ToolTotals"
+            },
+            "title": "By Tool",
+            "type": "array"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/MonitoredRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/RunTotals"
+          }
+        },
+        "required": [
+          "models",
+          "tools",
+          "totals",
+          "by_tool",
+          "runs"
+        ],
+        "title": "MonitorPage",
+        "type": "object"
+      },
+      "MonitoredCall": {
+        "properties": {
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "success",
+              "failed",
+              "denied",
+              "interrupted",
+              "cancelled",
+              "running"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "outcome",
+          "duration_ms",
+          "failure"
+        ],
+        "title": "MonitoredCall",
+        "type": "object"
+      },
+      "MonitoredRun": {
+        "properties": {
+          "attempt": {
+            "title": "Attempt",
+            "type": "integer"
+          },
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/MonitoredCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "reported": {
+            "title": "Reported",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "cancelled",
+              "interrupted"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "attempt",
+          "started_at",
+          "model",
+          "state",
+          "duration_ms",
+          "failure",
+          "input_tokens",
+          "output_tokens",
+          "requests",
+          "reported",
+          "calls"
+        ],
+        "title": "MonitoredRun",
+        "type": "object"
+      },
       "MoodDeleteResponse": {
         "properties": {
           "deleted": {
@@ -3123,6 +3393,90 @@
         "title": "RemoveCategory",
         "type": "object"
       },
+      "RunTotals": {
+        "properties": {
+          "average_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Ms"
+          },
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "completed": {
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "reported": {
+            "title": "Reported",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "completed",
+          "failed",
+          "cancelled",
+          "interrupted",
+          "running",
+          "average_ms",
+          "input_tokens",
+          "output_tokens",
+          "requests",
+          "reported"
+        ],
+        "title": "RunTotals",
+        "type": "object"
+      },
       "SaveCategory": {
         "additionalProperties": false,
         "properties": {
@@ -3432,6 +3786,61 @@
           "lan_addresses"
         ],
         "title": "SyncHostInfoResponse",
+        "type": "object"
+      },
+      "ToolTotals": {
+        "properties": {
+          "average_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Average Ms"
+          },
+          "cancelled": {
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "denied": {
+            "title": "Denied",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "interrupted": {
+            "title": "Interrupted",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "success": {
+            "title": "Success",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "success",
+          "failed",
+          "denied",
+          "interrupted",
+          "cancelled",
+          "running",
+          "average_ms"
+        ],
+        "title": "ToolTotals",
         "type": "object"
       },
       "Turn": {
@@ -6767,6 +7176,47 @@
         "summary": "Update Mood Word",
         "tags": [
           "mood"
+        ]
+      }
+    },
+    "/api/v1/settings/agent-monitor": {
+      "post": {
+        "operationId": "agent_monitor_api_v1_settings_agent_monitor_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MonitorFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Agent Monitor",
+        "tags": [
+          "settings"
         ]
       }
     },

@@ -138,9 +138,9 @@ export const AppShell: React.FC = () => {
       entries={appCatalog.dockEntries}
       activeSpace={highlightedSpace}
       onSelectSpace={(space) => {
-        if (window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }))) {
-          selectSpace(space);
-        }
+        const allowed = window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }));
+        if (allowed) selectSpace(space);
+        return allowed;
       }}
     >
       {/* Non-blocking local backend status banner when starting / degraded */}

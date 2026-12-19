@@ -11,41 +11,56 @@ import { Panel, Row, Switch, Load, useSettings, message } from './parts';
 
 export type ShellProps = {
   shell: ShellOptions;
-  update: (key: 'tray' | 'autostart' | 'sync' | 'mirror', v: boolean) => void;
+  update: (key: 'tray' | 'autostart' | 'sync' | 'mirror' | 'developer', v: boolean) => void;
   busy: boolean;
 };
 export function General({ shell, update, busy }: ShellProps) {
   return (
-    <Panel title="启动与托盘">
-      <Row
-        label="开机自动启动"
-        description={
-          shell.canAutostart
-            ? '登录 Windows 后自动启动 LifePrism。'
-            : '安装版可用，开发环境不会更改 Windows 登录项。'
-        }
-        icon={<Power />}
-      >
-        <Switch
+    <>
+      <Panel title="启动与托盘">
+        <Row
           label="开机自动启动"
-          disabled={!shell.canAutostart || busy}
-          value={shell.autostart}
-          onChange={(v) => update('autostart', v)}
-        />
-      </Row>
-      <Row
-        label="关闭窗口后最小化到托盘"
-        description="保留后台活动采集与同步服务。可从托盘菜单彻底退出。"
-        icon={<PanelsTopLeft />}
-      >
-        <Switch
+          description={
+            shell.canAutostart
+              ? '登录 Windows 后自动启动 LifePrism。'
+              : '安装版可用，开发环境不会更改 Windows 登录项。'
+          }
+          icon={<Power />}
+        >
+          <Switch
+            label="开机自动启动"
+            disabled={!shell.canAutostart || busy}
+            value={shell.autostart}
+            onChange={(v) => update('autostart', v)}
+          />
+        </Row>
+        <Row
           label="关闭窗口后最小化到托盘"
-          disabled={busy}
-          value={shell.tray}
-          onChange={(v) => update('tray', v)}
-        />
-      </Row>
-    </Panel>
+          description="保留后台活动采集与同步服务。可从托盘菜单彻底退出。"
+          icon={<PanelsTopLeft />}
+        >
+          <Switch
+            label="关闭窗口后最小化到托盘"
+            disabled={busy}
+            value={shell.tray}
+            onChange={(v) => update('tray', v)}
+          />
+        </Row>
+      </Panel>
+      <Panel title="开发者选项">
+        <Row
+          label="开发者模式"
+          description="在设置中显示开发者中心。关闭后仍会在本机记录脱敏的 Agent 运行数据。"
+        >
+          <Switch
+            label="开发者模式"
+            disabled={busy}
+            value={shell.developer}
+            onChange={(v) => update('developer', v)}
+          />
+        </Row>
+      </Panel>
+    </>
   );
 }
 const size = (n: number) =>
