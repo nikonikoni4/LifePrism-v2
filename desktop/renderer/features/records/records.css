@@ -564,6 +564,23 @@
   background: #f8e7de;
   margin-bottom: 14px;
 }
+.cr-notice {
+  position: sticky;
+  top: 65px;
+  z-index: 2;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #f1ede4;
+  color: #5a5246;
+  font-size: 13px;
+  margin-bottom: 14px;
+}
+.cr-media-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
 .cr-dialog label,
 .cr-popup label {
   display: flex;

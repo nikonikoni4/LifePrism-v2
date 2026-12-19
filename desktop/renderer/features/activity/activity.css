@@ -16,6 +16,15 @@
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
 }
+/* Match LifeWatch's global font-sans: every form control inherits Inter instead of UA fonts. */
+.activity-space button,
+.activity-space input,
+.activity-space select,
+.activity-space optgroup,
+.activity-space option,
+.activity-space textarea {
+  font-family: var(--font-sans);
+}
 .activity-space .font-mono {
   font-family: var(--font-mono);
 }

@@ -197,6 +197,20 @@ def test_offline_provider_does_not_receive_the_entire_backlog(tmp_path: Path) ->
         assert app.classification.state().pending == 15
 
 
+def test_invalid_json_reports_the_failing_stage(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=Clock()) as app,
+        patch.object(app.models, "complete", return_value="private-response"),
+    ):
+        insert(app)
+        enable(app)
+        app.classification.process()
+        error = app.classification.state().error or ""
+        assert "单用途" in error
+        assert "JSON" in error
+        assert "private-response" not in error
+
+
 def test_retry_recovery_and_local_api(tmp_path: Path) -> None:
     clock = Clock()
     with (
@@ -386,6 +400,192 @@ def test_delete_during_model_call(tmp_path: Path) -> None:
         assert app.classification.state().classified == 0
         assert app.classification.state().pending == 0
         assert app.classification.review.mappings("", "all", 10, 0)[1] == 0
+
+
+def test_mapping_sync_rewrites_matching_history_within_date_range(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=Clock()) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True, allowed_hosts=("testserver",))
+        ) as client,
+    ):
+
+        def save(day: int, name: str = "Code.exe", title: str = "Docs") -> str:
+            key = new_uuid7()
+            start = EPOCH + timedelta(days=day)
+            app.activity_repository.save(
+                Segment(key, Window(name, title), start, start + timedelta(seconds=30))
+            )
+            return key
+
+        first = save(1)
+        middle = save(2)
+        last = save(3)
+        other = save(2, name="chrome", title="Page")
+        dest = {"category_id": "cat-work", "subcategory_id": None}
+        assert client.put(
+            ACTIVITY + "/labels",
+            json={"ids": [first], "target": dest, "remember": True},
+        ).is_success
+        with app.db.read() as conn:
+            before = conn.execute(
+                "SELECT updated_at,sync_seq FROM activity_labels WHERE id=?", (first,)
+            ).fetchone()
+        target = {"category_id": "cat-study", "subcategory_id": None}
+        start_ms = int((EPOCH + timedelta(days=2)).timestamp() * 1000)
+        end_ms = int((EPOCH + timedelta(days=3)).timestamp() * 1000)
+        assert client.put(
+            ACTIVITY + "/mappings",
+            json={
+                "keys": [{"app": "code", "title": ""}],
+                "target": target,
+                "sync": {"start": start_ms, "end": end_ms},
+            },
+        ).is_success
+        with app.db.read() as conn:
+            assert (
+                conn.execute(
+                    "SELECT updated_at,sync_seq FROM activity_labels WHERE id=?", (first,)
+                ).fetchone()
+                == before
+            )
+            rows = {
+                row[0]: (row[1], row[2])
+                for row in conn.execute(
+                    "SELECT id,category_id,source FROM activity_labels WHERE deleted_at IS NULL"
+                ).fetchall()
+            }
+            mapping = conn.execute(
+                "SELECT category_id FROM activity_mappings WHERE app='code' AND title=''"
+            ).fetchone()
+        assert rows == {
+            first: ("cat-work", "manual"),
+            middle: ("cat-study", "manual"),
+        }
+        assert last not in rows
+        assert other not in rows
+        assert mapping[0] == "cat-study"
+
+
+def test_mapping_sync_accepts_blank_range_as_all_history(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=Clock()) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True, allowed_hosts=("testserver",))
+        ) as client,
+    ):
+
+        def save(day: int) -> str:
+            key = new_uuid7()
+            start = EPOCH + timedelta(days=day)
+            app.activity_repository.save(
+                Segment(key, Window("Code.exe", "Docs"), start, start + timedelta(seconds=30))
+            )
+            return key
+
+        first, second = save(1), save(5)
+        dest = {"category_id": "cat-work", "subcategory_id": None}
+        assert client.put(
+            ACTIVITY + "/labels", json={"ids": [first], "target": dest, "remember": True}
+        ).is_success
+        target = {"category_id": "cat-study", "subcategory_id": None}
+        assert client.put(
+            ACTIVITY + "/mappings",
+            json={
+                "keys": [{"app": "code", "title": ""}],
+                "target": target,
+                "sync": {"start": None, "end": None},
+            },
+        ).is_success
+        with app.db.read() as conn:
+            labels = dict(
+                conn.execute(
+                    "SELECT id,category_id FROM activity_labels WHERE deleted_at IS NULL"
+                ).fetchall()
+            )
+        assert labels == {first: "cat-study", second: "cat-study"}
+
+
+def test_mapping_sync_rejects_reversed_range(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=Clock()) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True, allowed_hosts=("testserver",))
+        ) as client,
+    ):
+        key = insert(app)
+        dest = {"category_id": "cat-study", "subcategory_id": None}
+        assert client.put(
+            ACTIVITY + "/labels", json={"ids": [key], "target": dest, "remember": True}
+        ).is_success
+        bad = client.put(
+            ACTIVITY + "/mappings",
+            json={
+                "keys": [{"app": "code", "title": ""}],
+                "target": {"category_id": "cat-work", "subcategory_id": None},
+                "sync": {"start": 2000, "end": 1000},
+            },
+        )
+        assert bad.is_error
+
+
+def test_labels_sync_rewrites_multipurpose_history_by_app_and_title(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=Clock()) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True, allowed_hosts=("testserver",))
+        ) as client,
+    ):
+        config = app.classification.state().config
+        config.multipurpose = ["chrome"]
+        app.classification.configure(config)
+
+        def save(
+            day: int, name: str = "chrome", title: str = "Docs", hour: int = 8, minute: int = 0
+        ) -> str:
+            key = new_uuid7()
+            start = EPOCH + timedelta(days=day, hours=hour, minutes=minute)
+            app.activity_repository.save(
+                Segment(key, Window(name, title), start, start + timedelta(seconds=30))
+            )
+            return key
+
+        edited = save(1, hour=9)
+        same_key = save(2, hour=9)
+        tab_suffix = save(2, title="DOCS 和另外 2 个标签页", minute=30)
+        other_title = save(2, title="Mail", minute=1)
+        outside = save(4)
+        other_app = save(2, name="Code.exe", minute=1)
+        dest = {"category_id": "cat-work", "subcategory_id": None}
+        start_ms = int((EPOCH + timedelta(days=2)).timestamp() * 1000)
+        end_ms = int((EPOCH + timedelta(days=3)).timestamp() * 1000)
+        assert client.put(
+            ACTIVITY + "/labels",
+            json={
+                "ids": [edited],
+                "target": dest,
+                "remember": True,
+                "sync": {"start": start_ms, "end": end_ms},
+            },
+        ).is_success
+        with app.db.read() as conn:
+            labels = dict(
+                conn.execute(
+                    "SELECT id,category_id FROM activity_labels WHERE deleted_at IS NULL"
+                ).fetchall()
+            )
+            mapped = conn.execute(
+                "SELECT category_id FROM activity_mappings WHERE app='chrome' AND title='docs'"
+            ).fetchone()
+        assert labels == {
+            edited: "cat-work",
+            same_key: "cat-work",
+            tab_suffix: "cat-work",
+        }
+        assert other_title not in labels
+        assert outside not in labels
+        assert other_app not in labels
+        assert mapped[0] == "cat-work"
 
 
 def test_review_reassignment_and_mapping_edit(tmp_path: Path) -> None:

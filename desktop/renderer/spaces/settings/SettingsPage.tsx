@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FC } from 'react';
 import {
   Activity,
+  ArrowLeft,
   AudioLines,
   Boxes,
   Camera,
@@ -40,10 +41,10 @@ const tabs = {
     Monitor,
     '管理窗口采集、空闲判定和活动分类。',
     '电脑活动',
-    '监控 轮询 idle 数据处理 自动分类 处理间隔 多用途应用 补分',
+    '监控 轮询 idle 数据处理 自动分类 处理间隔 多用途应用',
   ],
   screen: ['屏幕截图', Camera, '', '电脑活动', '清理'],
-  developer: ['开发者中心', CodeXml, '', '诊断', 'Agent 评测 日常监控 工具 调用 用量'],
+  developer: ['开发者中心', CodeXml, '', '诊断', 'Agent 评测 日常监控 工具 调用 用量 分类监控'],
   status: [
     '服务与诊断',
     Activity,
@@ -53,9 +54,11 @@ const tabs = {
   ],
 } as const;
 type Tab = keyof typeof tabs;
-export const SettingsPage: FC<PageComponentProps<'settings.home'>> = () => {
-  const [tab, setTab] = useState<Tab>('providers'),
-    [compact, collapse] = useState(false),
+export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, nav }) => {
+  const [tab, setTab] = useState<Tab>(
+    params.classificationRun ? 'developer' : params.activitySettings ? 'activity' : 'providers',
+  );
+  const [compact, collapse] = useState(false),
     [search, filter] = useState('');
   const [busy, lock] = useState(false),
     [error, fail] = useState('');
@@ -165,6 +168,12 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = () => {
           <kbd>Ctrl K</kbd>
         </label>
         <nav>
+          {nav.canGoBack && (params.classificationRun || params.activitySettings) && (
+            <button className="nav" onClick={nav.goBack} title="返回电脑监控">
+              <ArrowLeft />
+              <span>返回电脑监控</span>
+            </button>
+          )}
           {['系统', 'AI 服务', '电脑活动'].map((g) => {
             const keys = entries.filter((k) => tabs[k][3] === g);
             return keys.length ? (
@@ -227,7 +236,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = () => {
           ) : tab === 'activity' ? (
             <Capture models={() => go('providers')} />
           ) : tab === 'developer' && props.shell.developer ? (
-            <DeveloperCenter />
+            <DeveloperCenter initialRun={params.classificationRun} nav={nav} />
           ) : (
             <Providers />
           )}

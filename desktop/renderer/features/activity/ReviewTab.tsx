@@ -24,20 +24,25 @@ import { bounds, clock, duration, formatDuration, message, useEdit, type TreeIte
 type SortField = 'duration' | 'timestamp';
 const size = 50;
 type Selection = { ids: string[]; keys: { app: string; title: string }[]; remove: boolean };
-export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; mappings: boolean }) {
+export function ReviewTab({
+  categories, mappings, review,
+}: { categories: TreeItem[]; mappings: boolean; review?: { id: string; day: string } }) {
+  const [focus, setFocus] = useState(review?.id);
   const today = useToday();
   const prevTodayRef = useRef(today);
   const [dateRange, setDateRange] = useState<{ start: string; end: string }>({
-    start: today,
-    end: today,
+    start: review?.day ?? today,
+    end: review?.day ?? today,
   });
   useEffect(() => {
     const prev = prevTodayRef.current;
     if (prev !== today) {
       prevTodayRef.current = today;
-      setDateRange((r) => (r.start === prev && r.end === prev ? { start: today, end: today } : r));
+      if (!focus) {
+        setDateRange((r) => (r.start === prev && r.end === prev ? { start: today, end: today } : r));
+      }
     }
-  }, [today]);
+  }, [today, focus]);
   const [currentPage, setCurrentPage] = useState(1);
   const [searchTerm, setSearchTerm] = useState('');
   const [appTypeFilter, setAppTypeFilter] = useState<'all' | 'multi' | 'single'>('all');
@@ -50,11 +55,14 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
   const [category, setCategory] = useState('');
   const [sub, setSub] = useState('');
   const [remember, setRemember] = useState(false);
+  const [syncHistory, setSyncHistory] = useState(false);
+  const [syncStart, setSyncStart] = useState('');
+  const [syncEnd, setSyncEnd] = useState('');
   const edit = useEdit();
   const page = { offset: (currentPage - 1) * size, limit: size, search: searchTerm };
   const valid = !!(dateRange.start && dateRange.end && dateRange.start <= dateRange.end);
   const logs = useQuery({
-    queryKey: ['activity', 'review', page, dateRange, categoryFilter, showUncategorized, sort, desc],
+    queryKey: ['activity', 'review', page, dateRange, categoryFilter, showUncategorized, sort, desc, focus],
     enabled: !mappings && valid,
     queryFn: () =>
       requestActivity({
@@ -62,6 +70,7 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
         data: {
           ...page,
           ...bounds(dateRange.start, dateRange.end),
+          ...(focus ? { activity_id: focus } : {}),
           category: showUncategorized ? '' : categoryFilter || null,
           sub: null,
           order: sort === 'duration' ? (desc ? 'longest' : 'shortest') : desc ? 'recent' : 'oldest',
@@ -128,6 +137,9 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
     setCategory(first?.category_id ?? '');
     setSub(first?.subcategory_id ?? '');
     setRemember(false);
+    setSyncHistory(false);
+    setSyncStart('');
+    setSyncEnd('');
     edit.reset();
     setSelection({
       ids: rows.map((r) => r.id),
@@ -157,19 +169,32 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
     if (!selection) return;
     const { remove, ids, keys } = selection;
     const target = { category_id: category, subcategory_id: sub || null };
+    const sync =
+      !remove && syncHistory
+        ? {
+            start: syncStart ? bounds(syncStart).start : null,
+            end: syncEnd ? bounds(syncEnd).end : null,
+          }
+        : undefined;
     if (mappings)
       edit.mutate(
         remove
           ? { kind: 'removeMappings', data: { keys } }
-          : { kind: 'editMappings', data: { keys, target } },
+          : { kind: 'editMappings', data: { keys, target, ...(sync ? { sync } : {}) } },
         { onSuccess: finish },
       );
     else
       edit.mutate(
-        remove ? { kind: 'remove', data: { ids } } : { kind: 'labels', data: { ids, target, remember } },
+        remove
+          ? { kind: 'remove', data: { ids } }
+          : {
+              kind: 'labels',
+              data: { ids, target, remember, ...(sync ? { sync } : {}) },
+            },
         { onSuccess: finish },
       );
   };
+  const syncInvalid = syncHistory && !!syncStart && !!syncEnd && syncStart > syncEnd;
   const [appName, setAppName] = useState('');
   const [settingsError, setSettingsError] = useState('');
   const [savingApp, setSavingApp] = useState(false);
@@ -198,6 +223,23 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
   };
   return (
     <div className="@container flex flex-col h-full">
+      {focus && (
+        <div className="flex items-center gap-4 bg-blue-50 px-5 py-2 text-sm text-slate-600">
+          正在查看分类监控关联的活动
+          <button
+            className="text-blue-600"
+            onClick={() => {
+              setFocus(undefined);
+              setSelectedIds(new Set());
+              setSearchTerm('');
+              setCategoryFilter('');
+              setShowUncategorized(false);
+            }}
+          >
+            取消定位
+          </button>
+        </div>
+      )}
       {mappings ? (
         <div className="p-6 border-b border-gray-100 flex flex-col flex-wrap xl:flex-row gap-3 justify-between items-center bg-gray-50/50">
           <div className="flex items-center gap-3 flex-1 min-w-[420px]">
@@ -744,7 +786,7 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
           action={selection.remove ? '确认删除' : '保存修改'}
           busy={isProcessing}
           error={edit.error}
-          disabled={!selection.remove && !category}
+          disabled={!selection.remove && (!category || syncInvalid)}
           danger={selection.remove}
           onCancel={() => {
             setSelection(null);
@@ -800,7 +842,49 @@ export function ReviewTab({ categories, mappings }: { categories: TreeItem[]; ma
                   同时更新分类映射，用于后续活动
                 </label>
               ) : (
-                <p>映射将用于后续活动，保留已有记录的分类。</p>
+                <p>映射将用于后续活动。</p>
+              )}
+              <label className="flex gap-2">
+                <input
+                  type="checkbox"
+                  checked={syncHistory}
+                  onChange={(e) => setSyncHistory(e.target.checked)}
+                />
+                同步同类历史活动分类
+              </label>
+              {syncHistory && (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <label className="flex-1 text-xs text-slate-500">
+                      开始日期（可选）
+                      <input
+                        type="date"
+                        aria-label="同步开始日期"
+                        className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-lg text-sm text-slate-700"
+                        value={syncStart}
+                        onChange={(e) => setSyncStart(e.target.value)}
+                      />
+                    </label>
+                    <label className="flex-1 text-xs text-slate-500">
+                      结束日期（可选）
+                      <input
+                        type="date"
+                        aria-label="同步结束日期"
+                        className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-lg text-sm text-slate-700"
+                        value={syncEnd}
+                        onChange={(e) => setSyncEnd(e.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    留空表示全部历史；单用途按应用匹配，多用途按应用和标题匹配。
+                  </p>
+                  {syncInvalid && (
+                    <p role="alert" className="text-xs text-red-600">
+                      结束日期不能早于开始日期。
+                    </p>
+                  )}
+                </div>
               )}
             </>
           )}

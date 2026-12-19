@@ -121,4 +121,82 @@ describe('LocalApiClient runtime schema validation & connection isolation (CT-03
       code: 'STALE_CONNECTION_GEN',
     });
   });
+
+  it('uploads in-memory media buffer with octet-stream headers and connection guards', async () => {
+    const conn: ActiveBackendConnection = {
+      connectionGen: 4,
+      instanceId: 'win#a1b2c3d4e5f6',
+      localUrl: 'http://127.0.0.1:19001',
+      localPort: 19001,
+      localApiToken: 'tok-media',
+      mirrorEnabled: true,
+      syncEnabled: false,
+    };
+    const api = new LocalApiClient(makeMockBackend(conn));
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    globalThis.fetch = vi.fn(async (url, init) => {
+      expect(String(url)).toContain('/api/v1/media?');
+      expect(String(url)).toContain('owner_type=diary');
+      expect(String(url)).toContain('owner_id=2026-12-19');
+      expect(String(url)).toContain('ext=png');
+      expect(init?.method).toBe('POST');
+      expect(init?.redirect).toBe('error');
+      const headers = init?.headers as Record<string, string>;
+      expect(headers['X-LifePrism-Token']).toBe('tok-media');
+      expect(headers['Content-Type']).toBe('application/octet-stream');
+      expect(headers['Content-Length']).toBe(String(pngBytes.byteLength));
+      return new Response(
+        JSON.stringify({
+          id: 'att_123',
+          owner_type: 'diary',
+          owner_id: '2026-12-19',
+          sha256: 'a'.repeat(64),
+          media_kind: 'image',
+          ext: 'png',
+          mime_type: 'image/png',
+          size_bytes: pngBytes.byteLength,
+          sort_order: 2,
+          transcript_text: null,
+          created_at: '2026-12-19T13:00:00.000000Z',
+          updated_at: '2026-12-19T13:00:00.000000Z',
+          updated_by: 'win#a1b2c3d4e5f6',
+          deleted_at: null,
+          sync_seq: 1,
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } },
+      );
+    }) as unknown as typeof fetch;
+
+    const uploaded = await api.uploadMediaBuffer({
+      bytes: pngBytes,
+      ownerType: 'diary',
+      ownerId: '2026-12-19',
+      mediaKind: 'image',
+      ext: 'png',
+      mimeType: 'image/png',
+      sortOrder: 2,
+      connectionGen: 4,
+      expectedInstanceId: 'win#a1b2c3d4e5f6',
+      attachmentId: 'att_123',
+    });
+
+    expect(uploaded.item.id).toBe('att_123');
+    expect(uploaded.connectionGen).toBe(4);
+    expect(uploaded.instanceId).toBe('win#a1b2c3d4e5f6');
+
+    await expect(
+      api.uploadMediaBuffer({
+        bytes: pngBytes,
+        ownerType: 'diary',
+        ownerId: '2026-12-19',
+        mediaKind: 'image',
+        ext: 'png',
+        mimeType: 'image/png',
+        sortOrder: 3,
+        connectionGen: 3,
+        expectedInstanceId: 'win#a1b2c3d4e5f6',
+      }),
+    ).rejects.toMatchObject({ code: 'STALE_CONNECTION_GEN' });
+  });
 });

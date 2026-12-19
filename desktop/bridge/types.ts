@@ -197,6 +197,27 @@ export type MediaPickUploadOutcomeDto =
   | { ok: true; cancelled: false; items: MediaAttachmentDto[]; failures: Array<{ fileName: string; reason: string }> }
   | { ok: false; code: string; detail: string };
 
+export interface MediaUploadBytesItemDto {
+  fileName: string;
+  mimeType?: string;
+  bytes: Uint8Array;
+}
+
+export type MediaBatchUploadOutcomeDto =
+  | {
+      ok: true;
+      empty: true;
+      items: [];
+      failures: [];
+    }
+  | {
+      ok: true;
+      empty: false;
+      items: MediaAttachmentDto[];
+      failures: Array<{ fileName: string; reason: string }>;
+    }
+  | { ok: false; code: string; detail: string };
+
 export interface MoodListEntriesParamsDto {
   startTime?: string;
   endTime?: string;
@@ -491,6 +512,21 @@ export interface DesktopBridgeApi {
       expectedInstanceId?: string;
       startSortOrder?: number;
     }): Promise<MediaPickUploadOutcomeDto>;
+    uploadFromClipboard(params: {
+      ownerType: MediaOwnerType;
+      ownerId: string;
+      connectionGen: number;
+      expectedInstanceId?: string;
+      startSortOrder?: number;
+    }): Promise<MediaBatchUploadOutcomeDto>;
+    uploadBytes(params: {
+      ownerType: MediaOwnerType;
+      ownerId: string;
+      connectionGen: number;
+      expectedInstanceId?: string;
+      startSortOrder?: number;
+      items: MediaUploadBytesItemDto[];
+    }): Promise<MediaBatchUploadOutcomeDto>;
     delete(
       attachmentId: string,
       connectionGen: number,

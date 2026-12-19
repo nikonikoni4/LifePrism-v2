@@ -19,6 +19,7 @@ import { useFollowTodayDate } from '@renderer/shared/time';
 import { Dialog } from './Dialog';
 import { lazy, Suspense } from 'react';
 import {
+  bounds,
   dateKey as formatDateToYYYYMMDD,
   parseLocalDate,
   clock,
@@ -94,10 +95,18 @@ const Timeline: React.FC = () => {
   const edit = useEdit();
   const isSaving = edit.isPending;
   const [deleting, setDeleting] = useState<string | null>(null);
+  const [showSaveDialog, setShowSaveDialog] = useState(false);
+  const [syncHistory, setSyncHistory] = useState(false);
+  const [syncStart, setSyncStart] = useState('');
+  const [syncEnd, setSyncEnd] = useState('');
   const pending = activityLogs.find((e) => e.id === deleting);
   const select = (id: string | null) => {
     setSelectedTimeRange(null);
     setSelectedEventId(id);
+    setShowSaveDialog(false);
+    setSyncHistory(false);
+    setSyncStart('');
+    setSyncEnd('');
     edit.reset();
   };
   const handleCloseOverview = () => setSelectedTimeRange(null);
@@ -187,16 +196,35 @@ const Timeline: React.FC = () => {
     setEditedSubCategory(null);
   };
 
+  const syncInvalid = syncHistory && !!syncStart && !!syncEnd && syncStart > syncEnd;
+
   const handleSaveCategory = () => {
-    if (!selectedEvent || !editedCategory) return;
-    edit.mutate({
-      kind: 'labels',
-      data: {
-        ids: [selectedEvent.id],
-        target: { category_id: editedCategory, subcategory_id: editedSubCategory },
-        remember: false,
+    if (!selectedEvent || !editedCategory || syncInvalid) return;
+    const sync = syncHistory
+      ? {
+          start: syncStart ? bounds(syncStart).start : null,
+          end: syncEnd ? bounds(syncEnd).end : null,
+        }
+      : undefined;
+    edit.mutate(
+      {
+        kind: 'labels',
+        data: {
+          ids: [selectedEvent.id],
+          target: { category_id: editedCategory, subcategory_id: editedSubCategory },
+          remember: false,
+          ...(sync ? { sync } : {}),
+        },
       },
-    });
+      {
+        onSuccess: () => {
+          setShowSaveDialog(false);
+          setSyncHistory(false);
+          setSyncStart('');
+          setSyncEnd('');
+        },
+      },
+    );
   };
   const activeCategoryDef = editedCategory ? categories.find((c) => c.id === editedCategory) : null;
 
@@ -757,7 +785,13 @@ const Timeline: React.FC = () => {
                     <Undo2 size={16} />
                   </button>
                   <button
-                    onClick={handleSaveCategory}
+                    onClick={() => {
+                      edit.reset();
+                      setSyncHistory(false);
+                      setSyncStart('');
+                      setSyncEnd('');
+                      setShowSaveDialog(true);
+                    }}
                     disabled={!hasChanges || isSaving}
                     className={`flex-1 flex items-center justify-center gap-2 px-3 py-3 rounded-xl font-medium transition-all ${
                       hasChanges
@@ -765,17 +799,8 @@ const Timeline: React.FC = () => {
                         : 'bg-gray-100 text-gray-400 cursor-not-allowed'
                     }`}
                   >
-                    {isSaving ? (
-                      <>
-                        <Loader2 size={16} className="animate-spin" />
-                        保存中...
-                      </>
-                    ) : (
-                      <>
-                        <Save size={16} />
-                        {hasChanges ? '保存修改' : '无修改'}
-                      </>
-                    )}
+                    <Save size={16} />
+                    {hasChanges ? '保存修改' : '无修改'}
                   </button>
 
                   <button
@@ -824,6 +849,76 @@ const Timeline: React.FC = () => {
           )}
         </div>
       </div>
+
+      {showSaveDialog && selectedEvent && editedCategory && (
+        <Dialog
+          title="修改 1 条活动"
+          action="保存修改"
+          busy={isSaving}
+          error={edit.error}
+          disabled={syncInvalid}
+          onCancel={() => {
+            setShowSaveDialog(false);
+            edit.reset();
+          }}
+          onConfirm={handleSaveCategory}
+        >
+          <p className="font-semibold">
+            {selectedEvent.app} · {selectedEvent.title || '按应用匹配'}
+          </p>
+          <p>
+            目标分类：
+            <span className="font-semibold text-slate-800">
+              {activeCategoryDef?.name || ''}
+              {editedSubCategory
+                ? ` / ${activeCategoryDef?.subcategories?.find((s) => s.id === editedSubCategory)?.name || ''}`
+                : ''}
+            </span>
+          </p>
+          <label className="flex gap-2 items-center">
+            <input
+              type="checkbox"
+              checked={syncHistory}
+              onChange={(e) => setSyncHistory(e.target.checked)}
+            />
+            同步同类历史活动分类
+          </label>
+          {syncHistory && (
+            <div className="space-y-2">
+              <div className="flex gap-2">
+                <label className="flex-1 text-xs text-slate-500">
+                  开始日期（可选）
+                  <input
+                    type="date"
+                    aria-label="同步开始日期"
+                    className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-lg text-sm text-slate-700"
+                    value={syncStart}
+                    onChange={(e) => setSyncStart(e.target.value)}
+                  />
+                </label>
+                <label className="flex-1 text-xs text-slate-500">
+                  结束日期（可选）
+                  <input
+                    type="date"
+                    aria-label="同步结束日期"
+                    className="mt-1 w-full px-3 py-2 border border-gray-200 rounded-lg text-sm text-slate-700"
+                    value={syncEnd}
+                    onChange={(e) => setSyncEnd(e.target.value)}
+                  />
+                </label>
+              </div>
+              <p className="text-xs text-slate-400">
+                留空表示全部历史；单用途按应用匹配，多用途按应用和标题匹配。
+              </p>
+              {syncInvalid && (
+                <p role="alert" className="text-xs text-red-600">
+                  结束日期不能早于开始日期。
+                </p>
+              )}
+            </div>
+          )}
+        </Dialog>
+      )}
 
       {pending && (
         <Dialog

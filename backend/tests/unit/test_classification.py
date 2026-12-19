@@ -6,6 +6,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from lifeprism.contexts.activity.application.classification import classify, decode
+from lifeprism.contexts.activity.application.diagnostics import ModelCall
 from lifeprism.contexts.activity.domain.classification import Category, Item, Label, clean
 
 TREE = {
@@ -61,3 +62,17 @@ def test_batches_and_partial_results() -> None:
     }
     assert len(prompts) == 3
     assert not decode("bad json", [ITEM], TREE)
+
+
+def test_partial_batch_distinguishes_abstention_and_invalid_classifications() -> None:
+    items = [Item(str(i), i, "chrome", str(i), 10, True) for i in range(6)]
+    call = ModelCall("short", [it.id for it in items])
+    text = '{"0":["a","x"],"1":["b","x"],"2":[],"3":null,"4":["missing",null]}'
+    assert decode(text, items, TREE, call) == {"0": Label("a", "x")}
+    assert call.issues == {
+        "1": "HIERARCHY",
+        "2": "INVALID_SHAPE",
+        "3": "ABSTAIN",
+        "4": "UNKNOWN_ID",
+        "5": "MISSING",
+    }

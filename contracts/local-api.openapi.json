@@ -120,6 +120,19 @@
       "ActivityFilter": {
         "additionalProperties": false,
         "properties": {
+          "activity_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Activity Id"
+          },
           "category": {
             "anyOf": [
               {
@@ -493,6 +506,420 @@
         "title": "ChatTarget",
         "type": "object"
       },
+      "ClassificationDetail": {
+        "properties": {
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/ModelCall"
+            },
+            "title": "Calls",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ClassificationItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "reasons": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "object"
+          },
+          "run": {
+            "$ref": "#/components/schemas/ClassificationRun"
+          },
+          "stages": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "object"
+          }
+        },
+        "required": [
+          "run",
+          "items",
+          "calls",
+          "reasons",
+          "stages"
+        ],
+        "title": "ClassificationDetail",
+        "type": "object"
+      },
+      "ClassificationFilter": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "description": "Unix epoch timestamp in UTC milliseconds.",
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "title": "End",
+            "type": "integer",
+            "x-timezone": "UTC",
+            "x-unit": "milliseconds"
+          },
+          "limit": {
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "start": {
+            "description": "Unix epoch timestamp in UTC milliseconds.",
+            "maximum": 253402300799999.0,
+            "minimum": 0.0,
+            "title": "Start",
+            "type": "integer",
+            "x-timezone": "UTC",
+            "x-unit": "milliseconds"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "success",
+                  "failed",
+                  "skipped",
+                  "partial"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "trigger": {
+            "anyOf": [
+              {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "trigger",
+          "status",
+          "offset",
+          "limit"
+        ],
+        "title": "ClassificationFilter",
+        "type": "object"
+      },
+      "ClassificationItem": {
+        "properties": {
+          "activity_id": {
+            "title": "Activity Id",
+            "type": "string"
+          },
+          "app": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "App"
+          },
+          "attempts": {
+            "default": 0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "category_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "outcome": {
+            "enum": [
+              "model",
+              "cache",
+              "filtered",
+              "waiting",
+              "failed",
+              "skipped",
+              "abstained"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "representative": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Representative"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Retry At",
+            "x-timezone": "UTC"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Started At",
+            "x-timezone": "UTC"
+          },
+          "subcategory_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subcategory Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          }
+        },
+        "required": [
+          "activity_id",
+          "outcome"
+        ],
+        "title": "ClassificationItem",
+        "type": "object"
+      },
+      "ClassificationPage": {
+        "properties": {
+          "abstained": {
+            "title": "Abstained",
+            "type": "integer"
+          },
+          "cached": {
+            "title": "Cached",
+            "type": "integer"
+          },
+          "classified": {
+            "title": "Classified",
+            "type": "integer"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/ClassificationRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs",
+          "count",
+          "total",
+          "cached",
+          "classified",
+          "failed",
+          "abstained",
+          "requests"
+        ],
+        "title": "ClassificationPage",
+        "type": "object"
+      },
+      "ClassificationRun": {
+        "properties": {
+          "abstained": {
+            "title": "Abstained",
+            "type": "integer"
+          },
+          "cached": {
+            "title": "Cached",
+            "type": "integer"
+          },
+          "classified": {
+            "title": "Classified",
+            "type": "integer"
+          },
+          "duration_ms": {
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "filtered": {
+            "title": "Filtered",
+            "type": "integer"
+          },
+          "groups": {
+            "title": "Groups",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "requests": {
+            "title": "Requests",
+            "type": "integer"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string",
+            "x-timezone": "UTC"
+          },
+          "status": {
+            "enum": [
+              "success",
+              "partial",
+              "failed",
+              "skipped"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "trace": {
+            "title": "Trace",
+            "type": "boolean"
+          },
+          "trigger": {
+            "enum": [
+              "manual",
+              "auto"
+            ],
+            "title": "Trigger",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "started_at",
+          "trigger",
+          "status",
+          "duration_ms",
+          "total",
+          "cached",
+          "classified",
+          "failed",
+          "filtered",
+          "groups",
+          "skipped",
+          "abstained",
+          "requests",
+          "error",
+          "trace"
+        ],
+        "title": "ClassificationRun",
+        "type": "object"
+      },
       "ClassificationSettings": {
         "additionalProperties": false,
         "properties": {
@@ -565,12 +992,66 @@
             "title": "Failed",
             "type": "integer"
           },
+          "last_checked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Last Checked",
+            "x-timezone": "UTC"
+          },
+          "last_result": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Result"
+          },
+          "last_run": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run"
+          },
+          "monitor_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monitor Error"
+          },
           "pending": {
             "title": "Pending",
             "type": "integer"
           },
+          "retrying": {
+            "title": "Retrying",
+            "type": "integer"
+          },
           "running": {
             "title": "Running",
+            "type": "boolean"
+          },
+          "trace_enabled": {
+            "title": "Trace Enabled",
             "type": "boolean"
           }
         },
@@ -580,7 +1061,13 @@
           "pending",
           "failed",
           "classified",
-          "error"
+          "error",
+          "retrying",
+          "last_checked",
+          "last_run",
+          "last_result",
+          "trace_enabled",
+          "monitor_error"
         ],
         "title": "ClassificationState",
         "type": "object"
@@ -1712,6 +2199,16 @@
             "title": "Remember",
             "type": "boolean"
           },
+          "sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "target": {
             "$ref": "#/components/schemas/Destination"
           }
@@ -1735,6 +2232,16 @@
             "minItems": 1,
             "title": "Keys",
             "type": "array"
+          },
+          "sync": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncRange"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "target": {
             "$ref": "#/components/schemas/Destination"
@@ -2134,6 +2641,64 @@
         "title": "MirrorReconcileResponse",
         "type": "object"
       },
+      "ModelCall": {
+        "properties": {
+          "activity_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Activity Ids",
+            "type": "array"
+          },
+          "duration_ms": {
+            "default": 0,
+            "title": "Duration Ms",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "issues": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Issues",
+            "type": "object"
+          },
+          "location": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Location"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/ModelMetrics"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "activity_ids"
+        ],
+        "title": "ModelCall",
+        "type": "object"
+      },
       "ModelConfig": {
         "additionalProperties": false,
         "properties": {
@@ -2170,6 +2735,117 @@
           "max_tokens"
         ],
         "title": "ModelConfig",
+        "type": "object"
+      },
+      "ModelMetrics": {
+        "properties": {
+          "attempts": {
+            "default": 0,
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "errors": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Errors",
+            "type": "array"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "max_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Tokens"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "temperature": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Temperature"
+          },
+          "truncated": {
+            "default": false,
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "title": "ModelMetrics",
         "type": "object"
       },
       "ModelRef": {
@@ -3420,6 +4096,21 @@
         "title": "RemoveCategory",
         "type": "object"
       },
+      "RunKey": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-f0-9-]{36}$",
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "RunKey",
+        "type": "object"
+      },
       "RunTotals": {
         "properties": {
           "average_ms": {
@@ -3815,6 +4506,45 @@
         "title": "SyncHostInfoResponse",
         "type": "object"
       },
+      "SyncRange": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "anyOf": [
+              {
+                "description": "Unix epoch timestamp in UTC milliseconds.",
+                "maximum": 253402300799999.0,
+                "minimum": 0.0,
+                "type": "integer",
+                "x-timezone": "UTC",
+                "x-unit": "milliseconds"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "description": "Unix epoch timestamp in UTC milliseconds.",
+                "maximum": 253402300799999.0,
+                "minimum": 0.0,
+                "type": "integer",
+                "x-timezone": "UTC",
+                "x-unit": "milliseconds"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          }
+        },
+        "title": "SyncRange",
+        "type": "object"
+      },
       "ToolTotals": {
         "properties": {
           "average_ms": {
@@ -3868,6 +4598,20 @@
           "average_ms"
         ],
         "title": "ToolTotals",
+        "type": "object"
+      },
+      "TraceSetting": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "TraceSetting",
         "type": "object"
       },
       "Turn": {
@@ -7367,6 +8111,47 @@
         ]
       }
     },
+    "/api/v1/settings/classification/detail": {
+      "post": {
+        "operationId": "classification_detail_api_v1_settings_classification_detail_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Classification Detail",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/v1/settings/classification/labels/{activity_id}": {
       "put": {
         "operationId": "correct_activity_api_v1_settings_classification_labels__activity_id__put",
@@ -7419,6 +8204,47 @@
         ]
       }
     },
+    "/api/v1/settings/classification/monitor": {
+      "post": {
+        "operationId": "classification_monitor_api_v1_settings_classification_monitor_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClassificationFilter"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Classification Monitor",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/v1/settings/classification/retry": {
       "post": {
         "operationId": "retry_classification_api_v1_settings_classification_retry_post",
@@ -7456,6 +8282,47 @@
           }
         },
         "summary": "Run Classification",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/v1/settings/classification/trace": {
+      "put": {
+        "operationId": "classification_trace_api_v1_settings_classification_trace_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TraceSetting"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClassificationState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Classification Trace",
         "tags": [
           "settings"
         ]

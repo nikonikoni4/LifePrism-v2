@@ -6,7 +6,15 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Literal
 
-from lifeprism.contexts.activity.domain.classification import Category, Item, Label, app_key, clean
+from lifeprism.contexts.activity.application.diagnostics import ClassificationItem, ModelCall
+from lifeprism.contexts.activity.domain.classification import (
+    Category,
+    Item,
+    Label,
+    app_key,
+    clean,
+    entry_key,
+)
 from lifeprism.infra.db import Database
 from lifeprism.infra.preferences import ClassificationSettings
 from lifeprism.shared import (
@@ -34,6 +42,30 @@ class Batch:
     size: int
     items: list[Item] = field(default_factory=list[Item])
     descriptions: dict[str, str] = field(default_factory=dict[str, str])
+
+    outcomes: list[ClassificationItem] = field(default_factory=list[ClassificationItem])
+    calls: list[ModelCall] = field(default_factory=list[ModelCall])
+
+    def assigned(
+        self,
+        key: str,
+        label: Label,
+        source: Literal["model", "cache"],
+        representative: str | None = None,
+    ) -> None:
+        path = self.tree[label.category_id].name
+        if label.subcategory_id:
+            path += " / " + self.tree[label.subcategory_id].name
+        self.outcomes.append(
+            ClassificationItem(
+                key,
+                source,
+                path,
+                representative=representative,
+                category_id=label.category_id,
+                subcategory_id=label.subcategory_id,
+            )
+        )
 
     def unique(self) -> list[Item]:
         # Pick the longest actual span, never sum separate visits into a long one.
@@ -80,7 +112,7 @@ class ClassificationRepository:
         }
         return {k: v for k, v in tree.items() if k not in disabled and v.parent_id not in disabled}
 
-    def counts(self) -> tuple[int, int, int]:
+    def counts(self) -> tuple[int, int, int, int]:
         with self.db.read() as conn:
             counts = dict(conn.execute("SELECT state,count(*) FROM activity_queue GROUP BY state"))
             done = conn.execute(
@@ -90,6 +122,9 @@ class ClassificationRepository:
                 counts.get("pending", 0) + counts.get("waiting", 0),
                 counts.get("failed", 0),
                 done,
+                conn.execute(
+                    "SELECT count(*) FROM activity_queue WHERE state='pending' AND attempts>0"
+                ).fetchone()[0],
             )
 
     def requeue(self, *, include_filtered: bool = False) -> None:
@@ -127,10 +162,19 @@ class ClassificationRepository:
     def correct(self, key: str, label: Label) -> None:
         self.correct_many([key], label)
 
-    def correct_many(self, keys: list[str], label: Label, *, multi: set[str] | None = None) -> None:
+    def correct_many(
+        self,
+        keys: list[str],
+        label: Label,
+        *,
+        multi: set[str] | None = None,
+        remember: bool = True,
+        spread: tuple[str | None, str | None] | None = None,
+    ) -> None:
         with self.db.transaction() as conn:
             if not label.valid(self.tree(conn)):
                 raise ValidationError("分类不存在或层级不匹配")
+            spread_keys: dict[tuple[str, str], None] = {}
             for key in dict.fromkeys(keys):
                 row = conn.execute(
                     "SELECT app,title FROM window_activity WHERE id=? AND deleted_at IS NULL",
@@ -143,11 +187,58 @@ class ClassificationRepository:
                     continue
                 item = clean(key, 0, row[0], row[1], 0, 0, multi)
                 if not item:
-                    raise ValidationError("无法为该活动建立映射")
-                conn.execute(
-                    "INSERT OR REPLACE INTO activity_mappings(app,title,category_id,subcategory_id) VALUES (?,?,?,?)",
-                    (*item.key, label.category_id, label.subcategory_id),
-                )
+                    if remember:
+                        raise ValidationError("无法为该活动建立映射")
+                    continue
+                if spread is not None:
+                    spread_keys[item.key] = None
+                if remember:
+                    conn.execute(
+                        "INSERT OR REPLACE INTO activity_mappings(app,title,category_id,subcategory_id) VALUES (?,?,?,?)",
+                        (*item.key, label.category_id, label.subcategory_id),
+                    )
+            if spread is not None:
+                start, end = spread
+                for app, title in spread_keys:
+                    self.spread_label(conn, app, title, label, start, end)
+
+    def spread_label(
+        self,
+        conn: sqlite3.Connection,
+        app: str,
+        title: str,
+        label: Label,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> int:
+        """Rewrite matching historical labels in a range; an empty title matches the app only."""
+        if start is not None and end is not None and start >= end:
+            raise ValidationError("同步结束时间必须晚于开始时间")
+        multi = bool(title)
+        sql = """SELECT w.id,w.app,w.title,l.category_id,l.subcategory_id,l.source
+            FROM window_activity w
+            LEFT JOIN activity_labels l ON l.id=w.id AND l.deleted_at IS NULL
+            WHERE w.deleted_at IS NULL"""
+        args: list[str] = []
+        if start is not None:
+            sql += " AND w.started_at>=?"
+            args.append(start)
+        if end is not None:
+            sql += " AND w.started_at<?"
+            args.append(end)
+        changed = 0
+        for row in conn.execute(sql, args).fetchall():
+            if entry_key(row[1], row[2], multi) != (app, title):
+                continue
+            if (
+                row[5] == "manual"
+                and row[3] == label.category_id
+                and row[4] == label.subcategory_id
+            ):
+                continue
+            self._assign(conn, row[0], label, "manual")
+            changed += 1
+        return changed
 
     def take(self, config: ClassificationSettings) -> Batch:
         now = self.db.clock.now_utc()
@@ -177,6 +268,7 @@ class ClassificationRepository:
                 )
                 if item is None:
                     conn.execute("UPDATE activity_queue SET state='filtered' WHERE id=?", (key,))
+                    batch.outcomes.append(ClassificationItem(key, "filtered"))
                     continue
                 hit = conn.execute(
                     "SELECT category_id,subcategory_id FROM activity_mappings WHERE app=? AND title=?",
@@ -184,7 +276,9 @@ class ClassificationRepository:
                 ).fetchone()
                 if hit and (label := Label(*hit)).valid(batch.tree):
                     self._assign(conn, key, label, "cache")
+                    batch.assigned(key, label, "cache")
                 elif not config.enabled:
+                    batch.outcomes.append(ClassificationItem(key, "waiting"))
                     conn.execute("UPDATE activity_queue SET state='waiting' WHERE id=?", (key,))
                 else:
                     batch.items.append(item)
@@ -197,12 +291,30 @@ class ClassificationRepository:
             return batch
 
     def finish(self, batch: Batch, results: dict[str, Label], interval: int) -> int:
-        labels = {it.key: results[it.id] for it in batch.unique() if it.id in results}
+        representatives = {it.key: it.id for it in batch.unique()}
+        problems = {
+            key: call.error or call.issues.get(key)
+            for call in batch.calls
+            if call.stage in ("single", "short", "long")
+            for key in call.activity_ids
+        }
+        upstream = {
+            key: call.error
+            for call in batch.calls
+            if call.error and call.error != "DEFERRED"
+            for key in call.activity_ids
+        }
         failures = 0
         with self.db.transaction() as conn:
             tree = self.automatic_tree(conn)
             if tree != batch.tree:
+                batch.outcomes.extend(
+                    ClassificationItem(it.id, "skipped", error="TREE_CHANGED") for it in batch.items
+                )
                 return 0
+            # Publish new mappings after the batch. Repeats in this batch share the
+            # same model answer and must not be reported as cache hits.
+            learned: dict[tuple[str, str], Label] = {}
             for item in batch.items:
                 # A correction removes the work item. Checkpoint updates advance sync_seq.
                 row = conn.execute(
@@ -210,7 +322,11 @@ class ClassificationRepository:
                         WHERE q.id=? AND w.sync_seq=? AND q.state='pending' AND w.deleted_at IS NULL""",
                     (item.id, item.seq),
                 ).fetchone()
+                rep = representatives[item.key]
                 if not row:
+                    batch.outcomes.append(
+                        ClassificationItem(item.id, "skipped", error="CHANGED", representative=rep)
+                    )
                     continue
                 if desc := batch.descriptions.get(item.app):
                     conn.execute(
@@ -224,20 +340,38 @@ class ClassificationRepository:
                 ).fetchone()
                 if override and (current := Label(*override)).valid(tree):
                     self._assign(conn, item.id, current, "cache")
+                    batch.assigned(item.id, current, "cache", rep)
                     continue
-                label = labels.get(item.key)
+                label = results.get(rep)
                 if label and label.valid(tree):
                     self._assign(conn, item.id, label, "model")
-                    conn.execute(
-                        """INSERT OR REPLACE INTO activity_mappings
-                        (app,title,category_id,subcategory_id) VALUES (?,?,?,?)""",
-                        (*item.key, label.category_id, label.subcategory_id),
-                    )
+                    batch.assigned(item.id, label, "model", rep)
+                    learned[item.key] = label
                 else:
+                    code = problems.get(rep) or "MISSING"
+                    if code == "DEFERRED":
+                        code = upstream.get(rep, "DEFERRED")
+                        if code == "DEFERRED":
+                            batch.outcomes.append(
+                                ClassificationItem(
+                                    item.id, "skipped", error=code, representative=rep
+                                )
+                            )
+                            continue
                     failures += 1
                     attempts = row[0] + 1
                     due = self.db.clock.now_utc() + timedelta(
                         minutes=interval * 2 ** (attempts - 1)
+                    )
+                    batch.outcomes.append(
+                        ClassificationItem(
+                            item.id,
+                            "abstained" if code == "ABSTAIN" else "failed",
+                            error=code,
+                            attempts=attempts,
+                            retry_at=format_utc_us(due) if attempts < 3 else None,
+                            representative=rep,
+                        )
                     )
                     conn.execute(
                         "UPDATE activity_queue SET attempts=?,due=?,state=? WHERE id=?",
@@ -248,6 +382,11 @@ class ClassificationRepository:
                             item.id,
                         ),
                     )
+            conn.executemany(
+                """INSERT OR REPLACE INTO activity_mappings
+                (app,title,category_id,subcategory_id) VALUES (?,?,?,?)""",
+                ((*key, label.category_id, label.subcategory_id) for key, label in learned.items()),
+            )
         return failures
 
 

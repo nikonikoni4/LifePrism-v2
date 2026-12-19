@@ -110,6 +110,18 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
       media: {
         list: vi.fn(async () => []),
         pickAndUpload: vi.fn(async () => ({ ok: true as const, cancelled: true as const, items: [] as [] })),
+        uploadFromClipboard: vi.fn(async () => ({
+          ok: true as const,
+          empty: true as const,
+          items: [] as [],
+          failures: [] as [],
+        })),
+        uploadBytes: vi.fn(async () => ({
+          ok: true as const,
+          empty: false as const,
+          items: [],
+          failures: [],
+        })),
         delete: vi.fn(),
         updateSortOrder: vi.fn(),
         updateTranscript: vi.fn(),

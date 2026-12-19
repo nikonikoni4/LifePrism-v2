@@ -6,7 +6,13 @@ const pages = {
   review: ['数据审核', '查看活动记录，核对并修改分类。'],
   mapCache: ['映射缓存', '管理应用和窗口标题对应的分类规则。'],
 };
-export default function CategoryPage({ activeTab }: { activeTab: keyof typeof pages }) {
+export default function CategoryPage({
+  activeTab,
+  review,
+}: {
+  activeTab: keyof typeof pages;
+  review?: { id: string; day: string };
+}) {
   const [title, description] = pages[activeTab];
   const { categories, query } = useCategories();
   if (query.isPending) return <p className="p-10">正在加载分类…</p>;
@@ -27,7 +33,11 @@ export default function CategoryPage({ activeTab }: { activeTab: keyof typeof pa
         {activeTab === 'settings' ? (
           <CategorySettingsTab categories={categories} />
         ) : (
-          <ReviewTab categories={categories} mappings={activeTab === 'mapCache'} />
+          <ReviewTab
+            categories={categories}
+            mappings={activeTab === 'mapCache'}
+            review={activeTab === 'review' ? review : undefined}
+          />
         )}
       </div>
     </div>

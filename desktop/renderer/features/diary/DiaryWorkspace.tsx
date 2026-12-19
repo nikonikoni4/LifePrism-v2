@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { DIARY_MAX_CONTENT_CHARS } from '@bridge/schemas';
-import { MediaStrip } from '@renderer/features/media';
+import { MediaDropOverlay, MediaStrip } from '@renderer/features/media';
 import { DiaryMoodBar } from '@renderer/features/mood';
 import { SafeMarkdown } from '@renderer/shared/markdown/SafeMarkdown';
 import { countDiaryWords, formatChineseDate } from './diaryStats';
@@ -78,6 +78,8 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
 }) => {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const editorScopeRef = useRef<HTMLDivElement | null>(null);
+  const [isDraggingMedia, setIsDraggingMedia] = useState(false);
 
   const dateInfo = formatChineseDate(dateKey);
   const content = sessionState?.contentMd ?? '';
@@ -521,7 +523,8 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
         </div>
       ) : (
         /* Edit or Split View */
-        <div className="flex-1 min-h-0 flex flex-col">
+        <div ref={editorScopeRef} className="relative flex-1 min-h-0 flex flex-col">
+          <MediaDropOverlay visible={isDraggingMedia} variant="editorial" />
           {/* Lightweight Markdown Formatting Ribbon */}
           <div className="px-5 sm:px-8 lg:px-10 py-2 border-b border-[#E6DFCF] bg-[#F3EFE6]/80 flex items-center justify-between flex-wrap gap-3">
             <div className="flex items-center gap-1" role="toolbar" aria-label="Markdown 格式工具栏">
@@ -572,7 +575,14 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
               }`}
             >
               <div className={mode === 'split' ? 'w-full flex-1 flex flex-col' : 'max-w-2xl w-full mx-auto flex-1 flex flex-col'}>
-                <MediaStrip ownerType="diary" ownerId={dateKey} editable={true} />
+                <MediaStrip
+                  ownerType="diary"
+                  ownerId={dateKey}
+                  editable={true}
+                  intakeScopeRef={editorScopeRef}
+                  intakeDisabled={editorDisabled}
+                  onDraggingFilesChange={setIsDraggingMedia}
+                />
 
                 <label htmlFor="diary-content-input" className="sr-only">
                   日记正文（纯 Markdown）

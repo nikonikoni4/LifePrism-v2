@@ -6,6 +6,7 @@ import type { PageComponentProps } from '@renderer/shared/navigation';
 import Timeline from './Timeline';
 import CategoryPage from './CategoryPage';
 import { Dashboard } from './Dashboard';
+import { useClassification } from './ClassificationAction';
 
 const navItems = [
   { id: 'overview', label: '概览', icon: LayoutDashboard },
@@ -21,6 +22,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
   const [isCollapsed, setCollapsed] = useState(false);
   const onToggle = () => setCollapsed(!isCollapsed);
   const ready = useBackendStatusStore((s) => s.status.state === 'ready');
+  const { action, notice } = useClassification(nav);
   return (
     <div className="activity-space flex w-full h-full bg-[#F3F4F6] text-slate-800">
       <div
@@ -101,13 +103,14 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
           })}
         </nav>
       </div>
-      <main className="flex-1 min-w-0 h-full">
+      <main className="flex-1 min-w-0 h-full relative">
+        {ready && notice}
         {!ready ? null : currentPage === 'timeline' ? (
           <Timeline />
         ) : currentPage === 'overview' ? (
-          <Dashboard />
+          <Dashboard classification={action} />
         ) : (
-          <CategoryPage key={currentPage} activeTab={currentPage} />
+          <CategoryPage key={currentPage} activeTab={currentPage} review={params.review} />
         )}
       </main>
     </div>

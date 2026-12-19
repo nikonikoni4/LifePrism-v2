@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { ActivityCommand } from '@bridge/activity';
+import { activityCommand, type ActivityCommand } from '@bridge/activity';
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { ActivityPage } from '@renderer/features/activity/ActivityPage';
 // Load the real chart dependencies before timing lazy view interactions in jsdom.
@@ -228,5 +228,117 @@ describe('Computer activity', () => {
     fireEvent.click(screen.getByText('缩略图'));
     await screen.findByText('20分钟');
     expect(screen.queryByText('40分钟')).toBeNull();
+  });
+
+  it('sends an empty sync range as all history when reviewing an activity classification', async () => {
+    ready();
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = false;
+      },
+    });
+    const date = new Date();
+    date.setHours(11, 0, 0, 0);
+    const row = {
+      id: 'row0',
+      app: 'Code',
+      title: 'Test',
+      started_at: date.toISOString(),
+      ended_at: new Date(date.getTime() + 1200000).toISOString(),
+      category_id: 'work',
+      subcategory_id: null,
+      app_description: null,
+    };
+    const commands: ActivityCommand[] = [];
+    vi.mocked(requestActivity).mockImplementation(async (cmd: ActivityCommand) => {
+      if (cmd.kind === 'categories')
+        return [
+          { id: 'work', name: '工作', parent_id: null, color: '#3344aa', enabled: true },
+          { id: 'study', name: '学习', parent_id: null, color: '#33aa44', enabled: true },
+        ];
+      if (cmd.kind === 'labels' || cmd.kind === 'editMappings') {
+        commands.push(cmd);
+        return null;
+      }
+      return { items: [row], total: 1 };
+    });
+    show();
+    fireEvent.click(screen.getByTitle('数据审核'));
+    await waitFor(() => expect(requestActivity).toHaveBeenCalled());
+    fireEvent.click(await screen.findByTitle('修改并选择是否更新映射'));
+    fireEvent.change(screen.getByLabelText('主分类'), { target: { value: 'study' } });
+    fireEvent.click(screen.getByLabelText('同步同类历史活动分类'));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0]).toMatchObject({
+      kind: 'labels',
+      data: { target: { category_id: 'study', subcategory_id: null }, sync: { start: null, end: null } },
+    });
+    expect(activityCommand.safeParse(commands[0]).success).toBe(true);
+  });
+
+  it('shows a date-range dialog when saving a timeline classification change', async () => {
+    ready();
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = false;
+      },
+    });
+    const date = new Date();
+    date.setHours(11, 0, 0, 0);
+    const row = {
+      id: 'row0',
+      app: 'Code',
+      title: 'Test',
+      started_at: date.toISOString(),
+      ended_at: new Date(date.getTime() + 1200000).toISOString(),
+      category_id: 'work',
+      subcategory_id: null,
+      app_description: null,
+    };
+    const commands: ActivityCommand[] = [];
+    vi.mocked(requestActivity).mockImplementation(async (cmd: ActivityCommand) => {
+      if (cmd.kind === 'categories')
+        return [
+          { id: 'work', name: '工作', parent_id: null, color: '#3344aa', enabled: true },
+          { id: 'study', name: '学习', parent_id: null, color: '#33aa44', enabled: true },
+        ];
+      if (cmd.kind === 'labels') {
+        commands.push(cmd);
+        return null;
+      }
+      return { items: [row], total: 1 };
+    });
+    show();
+    fireEvent.click(await screen.findByText('缩略图'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Code Test 11:00:00' }));
+    fireEvent.click(screen.getByRole('button', { name: '学习' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+    const dialog = await screen.findByRole('dialog', { name: '修改 1 条活动' });
+    fireEvent.click(within(dialog).getByLabelText('同步同类历史活动分类'));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存修改' }));
+    await waitFor(() => expect(commands).toHaveLength(1));
+    expect(commands[0]).toMatchObject({
+      kind: 'labels',
+      data: {
+        ids: ['row0'],
+        target: { category_id: 'study', subcategory_id: null },
+        sync: { start: null, end: null },
+      },
+    });
   });
 });

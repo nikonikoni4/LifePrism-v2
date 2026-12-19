@@ -27,6 +27,8 @@ export const IPC_CHANNELS = {
 
   MEDIA_LIST: 'lifeprism:media:list',
   MEDIA_PICK_AND_UPLOAD: 'lifeprism:media:pickAndUpload',
+  MEDIA_UPLOAD_FROM_CLIPBOARD: 'lifeprism:media:uploadFromClipboard',
+  MEDIA_UPLOAD_BYTES: 'lifeprism:media:uploadBytes',
   MEDIA_DELETE: 'lifeprism:media:delete',
   MEDIA_UPDATE_SORT_ORDER: 'lifeprism:media:updateSortOrder',
   MEDIA_UPDATE_TRANSCRIPT: 'lifeprism:media:updateTranscript',

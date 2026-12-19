@@ -173,12 +173,36 @@ export const mediaOwnerSchema = z.object({
   includeDeleted: z.boolean().optional(),
 });
 
+export const MEDIA_UPLOAD_BYTES_MAX_FILES = 20;
+export const MEDIA_UPLOAD_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
+export const MEDIA_UPLOAD_AV_BYTES_MAX_BYTES = 50 * 1024 * 1024;
+const MEDIA_UPLOAD_BYTES_HARD_CAP = 64 * 1024 * 1024;
+
 export const mediaPickUploadSchema = z.object({
   ownerType: mediaOwnerTypeSchema,
   ownerId: z.string().min(1).max(128),
   connectionGen: safeNonNegIntSchema,
   expectedInstanceId: instanceIdSchema.optional(),
   startSortOrder: safeNonNegIntSchema.optional(),
+});
+
+export const mediaUploadFromClipboardSchema = mediaPickUploadSchema;
+
+export const mediaUploadBytesItemSchema = z.object({
+  fileName: z.string().trim().min(1).max(255),
+  mimeType: z.string().trim().min(1).max(128).optional(),
+  bytes: z
+    .instanceof(Uint8Array)
+    .refine((value) => value.byteLength <= MEDIA_UPLOAD_BYTES_HARD_CAP, '单个文件体积超出粘贴/拖拽上限'),
+});
+
+export const mediaUploadBytesSchema = z.object({
+  ownerType: mediaOwnerTypeSchema,
+  ownerId: z.string().min(1).max(128),
+  connectionGen: safeNonNegIntSchema,
+  expectedInstanceId: instanceIdSchema.optional(),
+  startSortOrder: safeNonNegIntSchema.optional(),
+  items: z.array(mediaUploadBytesItemSchema).min(1).max(MEDIA_UPLOAD_BYTES_MAX_FILES),
 });
 
 export const mediaDeleteSchema = z.object({

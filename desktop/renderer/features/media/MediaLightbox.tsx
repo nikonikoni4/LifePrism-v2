@@ -78,6 +78,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
       role="dialog"
       aria-modal="true"
       aria-label="媒体预览"
+      data-media-paste-ignore="true"
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#14110e]/85 backdrop-blur-sm p-4 sm:p-8"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();

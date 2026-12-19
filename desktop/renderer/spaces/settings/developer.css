@@ -155,6 +155,51 @@
   .dev-run[open] > summary svg {
     transform: rotate(90deg);
   }
+  .classify-run {
+    cursor: pointer;
+  }
+  .classify-run:hover {
+    background: var(--light);
+  }
+  .classify-counts {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 22px;
+    font-size: 13px;
+    color: var(--muted);
+    margin: 8px 0 16px;
+  }
+  .classify-counts b {
+    color: var(--ink);
+    margin-left: 5px;
+  }
+  .classify-title {
+    max-width: clamp(145px, 26cqi, 380px);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+  }
+  .classify-calls details > summary {
+    display: grid;
+    grid-template-columns: minmax(100px,1fr) minmax(80px,1fr) auto auto;
+    gap: 14px;
+    align-items: center;
+    border-top: 1px solid var(--line);
+    cursor: pointer;
+    margin: 0;
+    padding: 14px 0;
+    font-size: 13px;
+  }
+  .classify-calls summary span, .classify-linked {
+    overflow-wrap: anywhere;
+    margin: 0;
+  }
+  .classify-linked {
+    user-select: text;
+    border-top: 1px solid var(--line);
+    padding: 6px 0;
+  }
   .dev-model {
     overflow: hidden;
     text-overflow: ellipsis;

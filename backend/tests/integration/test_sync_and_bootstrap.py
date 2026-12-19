@@ -607,6 +607,7 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
             13,
             14,
             15,
+            16,
         ]
 
         bad_rows = [

@@ -195,6 +195,18 @@ function createMoodMockBridge() {
         cancelled: true as const,
         items: [] as [],
       })),
+      uploadFromClipboard: vi.fn(async () => ({
+        ok: true as const,
+        empty: true as const,
+        items: [] as [],
+        failures: [] as [],
+      })),
+      uploadBytes: vi.fn(async () => ({
+        ok: true as const,
+        empty: false as const,
+        items: [],
+        failures: [],
+      })),
       delete: vi.fn(async (id) => ({ id, deleted: true })),
       updateSortOrder: vi.fn(),
       updateTranscript: vi.fn(),

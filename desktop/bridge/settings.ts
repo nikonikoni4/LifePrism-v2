@@ -85,6 +85,27 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('capture') }),
   z.strictObject({ kind: z.literal('classification') }),
+  z.strictObject({
+    kind: z.literal('classificationMonitor'),
+    data: z.strictObject({
+      start: z.int().nonnegative(),
+      end: z.int().nonnegative(),
+      offset: z.int().min(0).max(2147483647),
+      limit: z.int().min(1).max(50),
+      trigger: z.enum(['manual', 'auto']).nullable(),
+      status: z.enum(['success', 'failed', 'partial', 'skipped']).nullable(),
+    }),
+  }),
+  z.strictObject({ kind: z.literal('classificationDetail'), data: z.strictObject({ id: z.uuid() }) }),
+  z.strictObject({
+    kind: z.literal('setClassificationTrace'),
+    data: z.strictObject({ enabled: z.boolean() }),
+  }),
+  z.strictObject({
+    kind: z.literal('revealClassificationTrace'),
+    id: z.uuid(),
+    started: z.iso.datetime(),
+  }),
   z.strictObject({ kind: z.literal('runClassification') }),
   z.strictObject({ kind: z.literal('retryClassification') }),
   z.strictObject({
@@ -136,10 +157,12 @@ export type Results = {
   capture: Api['CaptureState'];
   setCapture: Api['CaptureState'];
   classification: Api['ClassificationState'];
+  classificationMonitor: Api['ClassificationPage'];
+  classificationDetail: Api['ClassificationDetail'];
+  setClassificationTrace: Api['ClassificationState'];
+  revealClassificationTrace: void;
   setClassification: Api['ClassificationState'];
   runClassification: Api['ClassificationState'];
   retryClassification: Api['ClassificationState'];
 };
-export type SettingsRequest = <C extends SettingsCommand>(
-  command: C,
-) => Promise<Results[C['kind']]>;
+export type SettingsRequest = <C extends SettingsCommand>(command: C) => Promise<Results[C['kind']]>;

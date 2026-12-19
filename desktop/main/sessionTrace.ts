@@ -8,6 +8,29 @@ type Trace = Results['sessionTrace'];
 type Command = Extract<SettingsCommand, { kind: 'sessionTrace' }>;
 const previewLimit = 512 * 1024;
 
+export async function revealClassificationTrace(
+  root: string,
+  day: string,
+  id: string,
+  reveal: (file: string) => void,
+) {
+  const folder = join(root, 'diagnostics');
+  const base = join(folder, 'classification');
+  const dated = join(base, day);
+  const file = join(dated, id + '.jsonl');
+  try {
+    for (const dir of [folder, base, dated]) {
+      const stat = await lstat(dir);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error();
+    }
+    const stat = await lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error();
+    reveal(file);
+  } catch {
+    throw new Error('分类轨迹文件不存在或已过期');
+  }
+}
+
 export async function sessionTrace(
   root: string,
   cmd: Command,

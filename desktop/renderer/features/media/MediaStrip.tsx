@@ -1,5 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, ArrowRight, ImagePlus, Mic, Paperclip, Play, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ClipboardPaste,
+  ImagePlus,
+  Mic,
+  Paperclip,
+  Play,
+  Trash2,
+} from 'lucide-react';
 import type { MediaAttachmentDto, MediaOwnerType } from '@bridge/types';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import {
@@ -10,6 +19,7 @@ import {
   useReorderMedia,
 } from './api';
 import { MediaLightbox } from './MediaLightbox';
+import { useMediaIntake } from './useMediaIntake';
 
 export interface MediaStripProps {
   ownerType: MediaOwnerType;
@@ -21,6 +31,12 @@ export interface MediaStripProps {
   variant?: 'editorial' | 'glass';
   /** Compact height for dense timeline cards. */
   compact?: boolean;
+  /** Optional parent container ref for scoped Ctrl+V paste and Drag & Drop. */
+  intakeScopeRef?: RefObject<HTMLElement | null>;
+  /** Disable paste/drop intake temporarily (e.g. while diary session is connecting). */
+  intakeDisabled?: boolean;
+  /** Notify parent when files are dragged over `intakeScopeRef` to render a drop overlay. */
+  onDraggingFilesChange?: (dragging: boolean) => void;
 }
 
 function formatDuration(seconds: number): string {
@@ -184,6 +200,9 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
   preloadedItems,
   variant = 'editorial',
   compact = false,
+  intakeScopeRef,
+  intakeDisabled = false,
+  onDraggingFilesChange,
 }) => {
   const status = useBackendStatusStore((s) => s.status);
   const useQueryFallback = preloadedItems === undefined;
@@ -196,8 +215,10 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
   const deleteMutation = useDeleteMedia(ownerType, ownerId);
   const reorderMutation = useReorderMedia(ownerType, ownerId);
 
+  const stripRef = useRef<HTMLElement>(null);
   const [lightboxAttachmentId, setLightboxAttachmentId] = useState<string | null>(null);
   const [uploadNotices, setUploadNotices] = useState<string[]>([]);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
   const [videoDurations, setVideoDurations] = useState<Record<string, number>>({});
 
@@ -205,6 +226,12 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
   useEffect(() => {
     setBrokenIds({});
   }, [status.connectionGen, ownerType, ownerId]);
+
+  useEffect(() => {
+    if (!statusNotice) return;
+    const timer = window.setTimeout(() => setStatusNotice(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [statusNotice]);
 
   const sorted = useMemo(
     () => [...items].sort((a, b) => a.sort_order - b.sort_order),
@@ -219,6 +246,22 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
     [sorted],
   );
 
+  const intake = useMediaIntake({
+    ownerType,
+    ownerId,
+    enabled: editable,
+    disabled: intakeDisabled || uploadMutation.isPending,
+    scopeRef: intakeScopeRef ?? stripRef,
+    getNextSortOrder: () =>
+      sorted.length > 0 ? Math.max(...sorted.map((x) => x.sort_order)) + 1 : 0,
+    onStatusNotice: (msg) => setStatusNotice(msg),
+    onFailures: (msgs) => setUploadNotices(msgs),
+  });
+
+  useEffect(() => {
+    onDraggingFilesChange?.(intake.isDraggingFiles);
+  }, [intake.isDraggingFiles, onDraggingFilesChange]);
+
   // Per diary spec: hide completely when empty in read mode.
   if (!editable && !isLoading && !isError && sorted.length === 0) {
     return null;
@@ -226,6 +269,7 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
 
   const handleUpload = async () => {
     setUploadNotices([]);
+    setStatusNotice(null);
     const nextSort = sorted.length > 0 ? Math.max(...sorted.map((x) => x.sort_order)) + 1 : 0;
     const outcome = await uploadMutation.mutateAsync(nextSort);
     if (!outcome.ok) {
@@ -285,7 +329,7 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
     );
   };
 
-  const busy = status.state !== 'ready' || uploadMutation.isPending;
+  const busy = status.state !== 'ready' || uploadMutation.isPending || intake.isPending || intakeDisabled;
   const isGlass = variant === 'glass';
   const singleHeightClass = compact
     ? 'w-full aspect-[16/10] max-h-[240px] rounded-2xl'
@@ -295,6 +339,7 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
 
   return (
     <section
+      ref={stripRef}
       aria-label="媒体附件"
       data-testid="media-strip"
       className={
@@ -391,9 +436,23 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
             </div>
           )}
 
-          {/* Subtle floating "+ 添加" pill on collage bottom-left in edit mode */}
+          {/* Subtle action pills below collage in edit mode */}
           {editable && (
-            <div className="mt-2 flex items-center justify-end">
+            <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void intake.pasteFromClipboard()}
+                title="从剪贴板粘贴图片或媒体文件 (Ctrl+V)"
+                className={
+                  isGlass
+                    ? 'inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full bg-black/5 hover:bg-black/10 text-current transition-colors cursor-pointer disabled:opacity-50'
+                    : 'inline-flex items-center gap-1.5 text-xs px-3 py-1 rounded-full bg-[#ebe4d5]/80 hover:bg-[#e2d9c5] text-[#665640] transition-colors cursor-pointer disabled:opacity-50'
+                }
+              >
+                <ClipboardPaste className="w-3.5 h-3.5" />
+                <span>{intake.isPending ? '粘贴中…' : '粘贴剪贴板'}</span>
+              </button>
               <button
                 type="button"
                 disabled={busy}
@@ -476,7 +535,7 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
 
       {/* Minimal Ghost Trigger in Edit Mode when No Media Yet (zero bulky box!) */}
       {editable && !isLoading && visualItems.length === 0 && (
-        <div className="flex items-center">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             disabled={busy}
@@ -490,6 +549,30 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
             <ImagePlus className={isGlass ? 'w-3.5 h-3.5' : 'w-3.5 h-3.5 text-[#9a7742]'} />
             <span>{uploadMutation.isPending ? '上传中…' : '添加照片、视频或录音'}</span>
           </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void intake.pasteFromClipboard()}
+            title="从剪贴板粘贴图片或媒体文件 (Ctrl+V)"
+            className={
+              isGlass
+                ? 'inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full text-current opacity-65 hover:opacity-100 hover:bg-black/5 transition-all cursor-pointer disabled:opacity-35'
+                : 'inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full text-[#7c6d58] hover:text-[#3b3328] hover:bg-[#ebe4d5]/85 transition-colors cursor-pointer disabled:opacity-50'
+            }
+          >
+            <ClipboardPaste className={isGlass ? 'w-3.5 h-3.5' : 'w-3.5 h-3.5 text-[#9a7742]'} />
+            <span>{intake.isPending ? '粘贴中…' : '粘贴剪贴板'}</span>
+          </button>
+        </div>
+      )}
+
+      {statusNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-6 left-1/2 -translate-x-1/2 z-50 rounded-full bg-[#2E2923]/90 text-[#FAF8F3] text-xs px-4 py-2 shadow-lg backdrop-blur-md"
+        >
+          {statusNotice}
         </div>
       )}
 

@@ -12,7 +12,7 @@ const orange = '#FA8C16';
 const control =
   'flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-slate-600 text-sm font-semibold hover:bg-gray-50 hover:border-gray-300 transition-all shadow-sm';
 
-export function Dashboard() {
+export function Dashboard({ classification }: { classification: React.ReactNode }) {
   const [day, setDay, today] = useFollowTodayDate();
   const [filter, setFilter] = useState('');
   const { categories, query } = useCategories();
@@ -114,6 +114,7 @@ export function Dashboard() {
                 <RefreshCw size={16} className={busy ? 'animate-spin' : ''} />
                 刷新
               </button>
+              {classification}
             </div>
           </div>
           {error && (

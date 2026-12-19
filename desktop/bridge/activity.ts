@@ -19,6 +19,7 @@ const page = {
   limit: z.int().min(1).max(1000),
 };
 const time = z.int().min(0).max(253402300799999);
+const syncRange = z.strictObject({ start: time.nullable(), end: time.nullable() });
 export const activityCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('categories') }),
   z.strictObject({
@@ -39,6 +40,7 @@ export const activityCommand = z.discriminatedUnion('kind', [
     kind: z.literal('logs'),
     data: z.strictObject({
       ...page,
+      activity_id: key.optional(),
       start: time,
       end: time,
       order: z.enum(['oldest', 'recent', 'longest', 'shortest']),
@@ -48,14 +50,17 @@ export const activityCommand = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     kind: z.literal('labels'),
-    data: z.strictObject({ ids, target, remember: z.boolean() }),
+    data: z.strictObject({ ids, target, remember: z.boolean(), sync: syncRange.optional() }),
   }),
   z.strictObject({ kind: z.literal('remove'), data: z.strictObject({ ids }) }),
   z.strictObject({
     kind: z.literal('mappings'),
     data: z.strictObject({ ...page, mode: z.enum(['all', 'multi', 'single']) }),
   }),
-  z.strictObject({ kind: z.literal('editMappings'), data: z.strictObject({ keys, target }) }),
+  z.strictObject({
+    kind: z.literal('editMappings'),
+    data: z.strictObject({ keys, target, sync: syncRange.optional() }),
+  }),
   z.strictObject({ kind: z.literal('removeMappings'), data: z.strictObject({ keys }) }),
 ]);
 export type ActivityCommand = z.infer<typeof activityCommand>;

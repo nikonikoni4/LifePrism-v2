@@ -89,6 +89,8 @@ function createMinimalMoodBridge(existingEntry: MoodEntryDto) {
     media: {
       list: vi.fn(async () => []),
       pickAndUpload: vi.fn(),
+      uploadFromClipboard: vi.fn(),
+      uploadBytes: vi.fn(),
       delete: vi.fn(),
       updateTranscript: vi.fn(),
       updateSortOrder: vi.fn(),

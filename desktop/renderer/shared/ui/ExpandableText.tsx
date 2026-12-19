@@ -184,6 +184,7 @@ export function ExpandableText({
           ref={dialog}
           className="lp-writer"
           aria-label={title + ' · ' + label}
+          data-media-paste-allow="true"
           onCancel={(e) => {
             e.preventDefault();
             e.stopPropagation();

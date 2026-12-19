@@ -3,6 +3,7 @@ import { ExpandableText } from '@renderer/shared/ui/ExpandableText';
 import { Check, Clock, Plus, Settings2, Volume2, VolumeX, X } from 'lucide-react';
 import type { MediaAttachmentDto, MoodEntryDto } from '@bridge/types';
 import {
+  MediaDropOverlay,
   MediaStrip,
   useCleanupOwnerMedia,
   useOwnerTypeMedia,
@@ -112,6 +113,8 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
   const [isManagingLexicon, setIsManagingLexicon] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const writerCardRef = useRef<HTMLDivElement | null>(null);
+  const [isDraggingMedia, setIsDraggingMedia] = useState(false);
 
   // Inline quick-add states in Step 2
   const [isAddingWord, setIsAddingWord] = useState(false);
@@ -899,9 +902,11 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
               className="w-full max-w-xl flex flex-col items-center relative z-30"
             >
               <div
+                ref={writerCardRef}
                 className="w-full relative backdrop-blur-md rounded-[36px] shadow-2xl border overflow-hidden bg-white/86"
                 style={{ borderColor: ink.hairline }}
               >
+                <MediaDropOverlay visible={isDraggingMedia} variant="glass" />
                 {/* Card Meta Header */}
                 <div
                   className="px-7 sm:px-9 pt-6 pb-3.5 flex flex-wrap items-center justify-between gap-3 border-b"
@@ -971,6 +976,8 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
                       editable
                       variant="glass"
                       compact
+                      intakeScopeRef={writerCardRef}
+                      onDraggingFilesChange={setIsDraggingMedia}
                     />
                   </div>
                 </div>

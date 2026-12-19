@@ -125,12 +125,16 @@ class ActivityReview:
         order: str,
         limit: int,
         offset: int,
+        activity_id: str | None = None,
     ) -> tuple[list[ActivityEntry], int]:
         if end <= start:
             raise ValidationError("结束时间必须晚于开始时间")
         sql = """ FROM window_activity w LEFT JOIN activity_labels l ON l.id=w.id AND l.deleted_at IS NULL
             WHERE w.deleted_at IS NULL AND w.started_at<? AND w.ended_at>?"""
         args: list[str] = [end, start]
+        if activity_id:
+            sql += " AND w.id=?"
+            args.append(activity_id)
         if search:
             sql += " AND (instr(lower(w.app),lower(?)) OR instr(lower(w.title),lower(?)))"
             args.extend((search, search))
@@ -185,10 +189,17 @@ class ActivityReview:
             )
             return [ActivityMapping(*r) for r in rows], total
 
-    def edit_mappings(self, keys: list[tuple[str, str]], target: Label | None) -> None:
+    def edit_mappings(
+        self,
+        keys: list[tuple[str, str]],
+        target: Label | None,
+        *,
+        spread: tuple[str | None, str | None] | None = None,
+    ) -> None:
         with self.db.transaction() as conn:
             if target and not target.valid(self.repo.tree(conn)):
                 raise ValidationError("分类不存在或层级不匹配")
+            updated: list[tuple[str, str]] = []
             for app, title in set(keys):
                 if target:
                     result = conn.execute(
@@ -201,3 +212,9 @@ class ActivityReview:
                     )
                 if not result.rowcount:
                     raise ValidationError("映射已变更。请刷新后重试")
+                if target:
+                    updated.append((app, title))
+            if target and spread is not None:
+                start, end = spread
+                for app, title in updated:
+                    self.repo.spread_label(conn, app, title, target, start, end)

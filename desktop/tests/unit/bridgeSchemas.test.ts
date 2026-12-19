@@ -6,6 +6,9 @@ import {
   diaryDraftLookupSchema,
   diaryDraftSaveSchema,
   diarySaveRequestSchema,
+  MEDIA_UPLOAD_BYTES_MAX_FILES,
+  mediaUploadBytesSchema,
+  mediaUploadFromClipboardSchema,
 } from '@bridge/schemas';
 
 describe('IPC Zod schemas match real backend identifier formats', () => {
@@ -91,5 +94,48 @@ describe('IPC Zod schemas match real backend identifier formats', () => {
         }).success,
       ).toBe(false);
     }
+  });
+
+  it('validates media clipboard and bytes upload schemas with count and type guards', () => {
+    expect(
+      mediaUploadFromClipboardSchema.parse({
+        ownerType: 'diary',
+        ownerId: '2026-12-19',
+        connectionGen: 2,
+        expectedInstanceId: realInstanceId,
+        startSortOrder: 1,
+      }).ownerType,
+    ).toBe('diary');
+
+    expect(
+      mediaUploadBytesSchema.parse({
+        ownerType: 'custom_record',
+        ownerId: 'rec-1',
+        connectionGen: 2,
+        expectedInstanceId: realInstanceId,
+        items: [{ fileName: 'shot.png', mimeType: 'image/png', bytes: new Uint8Array([1, 2, 3]) }],
+      }).items,
+    ).toHaveLength(1);
+
+    expect(
+      mediaUploadBytesSchema.safeParse({
+        ownerType: 'diary',
+        ownerId: '2026-12-19',
+        connectionGen: 2,
+        items: [],
+      }).success,
+    ).toBe(false);
+
+    expect(
+      mediaUploadBytesSchema.safeParse({
+        ownerType: 'diary',
+        ownerId: '2026-12-19',
+        connectionGen: 2,
+        items: Array.from({ length: MEDIA_UPLOAD_BYTES_MAX_FILES + 1 }, (_, i) => ({
+          fileName: `shot-${i}.png`,
+          bytes: new Uint8Array([1]),
+        })),
+      }).success,
+    ).toBe(false);
   });
 });

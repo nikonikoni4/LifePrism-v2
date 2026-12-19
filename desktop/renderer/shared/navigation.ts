@@ -25,8 +25,11 @@ export interface TargetParamsMap {
   'mindspace.values': Record<string, never>;
   'mindspace.commitments': Record<string, never>;
   'records.home': { typeId?: string };
-  'activity.home': { initialPage?: 'overview' | 'timeline' };
-  'settings.home': Record<string, never>;
+  'activity.home': {
+    initialPage?: 'overview' | 'timeline' | 'review';
+    review?: { id: string; day: string };
+  };
+  'settings.home': { classificationRun?: string; activitySettings?: boolean };
 }
 
 export type NavTarget<T extends TargetId = TargetId> = {

@@ -94,6 +94,18 @@ function createMockBridge(initialEntry: DiaryEntryDto): DesktopBridgeApi {
         cancelled: true as const,
         items: [] as [],
       })),
+      uploadFromClipboard: vi.fn(async () => ({
+        ok: true as const,
+        empty: true as const,
+        items: [] as [],
+        failures: [] as [],
+      })),
+      uploadBytes: vi.fn(async () => ({
+        ok: true as const,
+        empty: false as const,
+        items: [],
+        failures: [],
+      })),
       delete: vi.fn(),
       updateSortOrder: vi.fn(),
       updateTranscript: vi.fn(),

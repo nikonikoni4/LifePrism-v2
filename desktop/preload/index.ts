@@ -73,6 +73,9 @@ const api: DesktopBridgeApi = {
   media: {
     list: (params) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_LIST, params),
     pickAndUpload: (params) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_PICK_AND_UPLOAD, params),
+    uploadFromClipboard: (params) =>
+      ipcRenderer.invoke(IPC_CHANNELS.MEDIA_UPLOAD_FROM_CLIPBOARD, params),
+    uploadBytes: (params) => ipcRenderer.invoke(IPC_CHANNELS.MEDIA_UPLOAD_BYTES, params),
     delete: (attachmentId, connectionGen, expectedInstanceId) =>
       ipcRenderer.invoke(IPC_CHANNELS.MEDIA_DELETE, {
         attachmentId,

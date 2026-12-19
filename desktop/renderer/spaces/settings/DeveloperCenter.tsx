@@ -8,6 +8,8 @@ import { formatLocalDateTime, useToday } from '@renderer/shared/time';
 import { Load, Panel } from './parts';
 import { describeRunFailure, describeToolFailure } from './diagnostics';
 import './developer.css';
+import { ClassificationMonitor } from './ClassificationMonitor';
+import type { PageNavContext } from '@renderer/shared/navigation';
 
 type Run = MonitorPage['runs'][number];
 type Tool = MonitorPage['by_tool'][number];
@@ -31,10 +33,8 @@ const outcomes = {
 const count = (n: number | null) => (n == null ? '—' : n.toLocaleString('zh-CN'));
 const elapsed = (n: number | null) =>
   n == null ? '—' : n >= 1000 ? `${(n / 1000).toFixed(2)} 秒` : `${Math.round(n)} 毫秒`;
-const percent = (ok: number, valid: number) =>
-  valid ? `${+((100 * ok) / valid).toFixed(1)}%` : '—';
-const calls = (t: Tool) =>
-  t.success + t.failed + t.denied + t.interrupted + t.cancelled + t.running;
+const percent = (ok: number, valid: number) => (valid ? `${+((100 * ok) / valid).toFixed(1)}%` : '—');
+const calls = (t: Tool) => t.success + t.failed + t.denied + t.interrupted + t.cancelled + t.running;
 const modelUsage = (r: Run | MonitorPage['totals']) =>
   r.input_tokens === null && r.output_tokens === null
     ? '—'
@@ -199,8 +199,7 @@ function SessionTrace({ id, turn }: { id: string; turn: number }) {
               <details>
                 <summary>
                   <ChevronRight aria-hidden="true" />
-                  {Object.hasOwn(eventNames, type) ? eventNames[type] : '会话事件'}{' '}
-                  <code>{type}</code>
+                  {Object.hasOwn(eventNames, type) ? eventNames[type] : '会话事件'} <code>{type}</code>
                 </summary>
                 <pre>{json}</pre>
               </details>
@@ -280,11 +279,7 @@ function RunDetails({ run, tool }: { run: Run; tool: string }) {
           <p>本次未调用工具</p>
         )}
         {expanded && run.trace_id && run.trace_turn && (
-          <SessionTrace
-            key={run.trace_id + run.trace_turn}
-            id={run.trace_id}
-            turn={run.trace_turn}
-          />
+          <SessionTrace key={run.trace_id + run.trace_turn} id={run.trace_id} turn={run.trace_turn} />
         )}
       </div>
     </details>
@@ -409,17 +404,20 @@ function DailyMonitor() {
               </p>
             </div>
           )}
-          <p className="dev-note">
-            仅统计本机执行。监控数据已脱敏，完整执行轨迹随会话文件同步。
-          </p>
+          <p className="dev-note">仅统计本机执行。监控数据已脱敏，完整执行轨迹随会话文件同步。</p>
         </>
       )}
     </>
   );
 }
 
-export function DeveloperCenter() {
-  const [tab, setTab] = useState<'monitor' | 'evaluation'>('monitor');
+export function DeveloperCenter({
+  initialRun,
+  nav,
+}: { initialRun?: string; nav?: PageNavContext } = {}) {
+  const [tab, setTab] = useState<'monitor' | 'evaluation' | 'classification'>(
+    initialRun ? 'classification' : 'monitor',
+  );
   return (
     <div className="dev-center">
       <header>
@@ -427,7 +425,10 @@ export function DeveloperCenter() {
       </header>
       <div className="dev-tabs" role="group" aria-label="开发者工具">
         <button aria-pressed={tab === 'monitor'} onClick={() => setTab('monitor')}>
-          日常监控
+          Agent 监控
+        </button>
+        <button aria-pressed={tab === 'classification'} onClick={() => setTab('classification')}>
+          分类监控
         </button>
         <button aria-pressed={tab === 'evaluation'} onClick={() => setTab('evaluation')}>
           Agent 评测
@@ -435,6 +436,8 @@ export function DeveloperCenter() {
       </div>
       {tab === 'monitor' ? (
         <DailyMonitor />
+      ) : tab === 'classification' ? (
+        <ClassificationMonitor initialRun={initialRun} nav={nav} />
       ) : (
         <div className="dev-placeholder panel">
           <FlaskConical />

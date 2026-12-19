@@ -4,7 +4,7 @@ import io
 import json
 from base64 import b64encode
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import Any, Literal
 
 import segno
 from fastapi import APIRouter, Request, Response
@@ -12,6 +12,10 @@ from pydantic import Field
 
 from lifeprism.adapters.http.routes_sync_admin import ContainerDep, SyncHostInfoDep
 from lifeprism.adapters.http.schemas import UtcEpochMsField
+from lifeprism.contexts.activity.application.diagnostics import (
+    ClassificationDetail,
+    ClassificationPage,
+)
 from lifeprism.contexts.activity.domain.classification import Label
 from lifeprism.contexts.chat.application.monitor import MonitorPage
 from lifeprism.infra.preferences import (
@@ -94,6 +98,49 @@ class StorageUsage(LocalModel):
     media_bytes: int
     screenshot_bytes: int
     diary_directory: str
+
+
+class ClassificationFilter(LocalModel):
+    start: UtcEpochMsField
+    end: UtcEpochMsField
+    trigger: Literal["auto", "manual"] | None
+    status: Literal["success", "failed", "skipped", "partial"] | None
+    offset: int = Field(ge=0, le=2147483647)
+    limit: int = Field(ge=1, le=50)
+
+
+class RunKey(LocalModel):
+    id: str = Field(pattern=r"^[a-f0-9-]{36}$")
+
+
+class TraceSetting(LocalModel):
+    enabled: bool
+
+
+@router.post("/classification/monitor")
+def classification_monitor(
+    body: ClassificationFilter, container: ContainerDep
+) -> ClassificationPage:
+    if body.start >= body.end:
+        raise ValidationError("查询结束时间必须晚于开始时间")
+    return container.classification.monitor.page(
+        format_utc_us(epoch_ns_to_utc(body.start * 1000000)),
+        format_utc_us(epoch_ns_to_utc(body.end * 1000000)),
+        body.trigger,
+        body.status,
+        body.offset,
+        body.limit,
+    )
+
+
+@router.post("/classification/detail")
+def classification_detail(body: RunKey, container: ContainerDep) -> ClassificationDetail:
+    return container.classification.monitor.detail(body.id)
+
+
+@router.put("/classification/trace")
+def classification_trace(body: TraceSetting, container: ContainerDep) -> ClassificationState:
+    return container.classification.set_trace(body.enabled)
 
 
 @router.get("/classification")

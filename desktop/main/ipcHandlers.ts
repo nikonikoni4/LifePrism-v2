@@ -1,14 +1,13 @@
 import { handleHomeLayout } from './homeLayout';
-import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, stat } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
-import { BrowserWindow, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
+import { lstat, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { activityCommand } from '@bridge/activity';
 import { chatCommand } from '@bridge/chat';
 import { settingsCommand } from '@bridge/settings';
 import type { ShellPreferences } from './shellPreferences';
-import { sessionTrace } from './sessionTrace';
+import { sessionTrace, revealClassificationTrace } from './sessionTrace';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
 import {
   recordChangeSchema,
@@ -29,6 +28,8 @@ import {
   mediaPickUploadSchema,
   mediaSortOrderSchema,
   mediaTranscriptSchema,
+  mediaUploadBytesSchema,
+  mediaUploadFromClipboardSchema,
   moodCreateEntrySchema,
   moodCreateFactorSchema,
   moodCreateWordSchema,
@@ -47,49 +48,22 @@ import {
 } from '@bridge/schemas';
 import type {
   DataChangeEventDto,
-  MediaAttachmentDto,
-  MediaKind,
+  MediaBatchUploadOutcomeDto,
   MediaPickUploadOutcomeDto,
 } from '@bridge/types';
 import type { BackendProcessManager } from './backendProcess';
 import type { EmergencyDraftStore } from './draftStore';
-import { LocalApiError, type LocalApiClient } from './localApiClient';
-
-interface MediaFormatRule {
-  kind: MediaKind;
-  mimeType: string;
-  maxBytes: number;
-}
-
-const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-const AV_MAX_BYTES = 200 * 1024 * 1024;
-
-const SUPPORTED_MEDIA_EXTS: Record<string, MediaFormatRule> = {
-  jpg: { kind: 'image', mimeType: 'image/jpeg', maxBytes: IMAGE_MAX_BYTES },
-  jpeg: { kind: 'image', mimeType: 'image/jpeg', maxBytes: IMAGE_MAX_BYTES },
-  png: { kind: 'image', mimeType: 'image/png', maxBytes: IMAGE_MAX_BYTES },
-  webp: { kind: 'image', mimeType: 'image/webp', maxBytes: IMAGE_MAX_BYTES },
-  gif: { kind: 'image', mimeType: 'image/gif', maxBytes: IMAGE_MAX_BYTES },
-  avif: { kind: 'image', mimeType: 'image/avif', maxBytes: IMAGE_MAX_BYTES },
-  mp4: { kind: 'video', mimeType: 'video/mp4', maxBytes: AV_MAX_BYTES },
-  webm: { kind: 'video', mimeType: 'video/webm', maxBytes: AV_MAX_BYTES },
-  m4a: { kind: 'audio', mimeType: 'audio/mp4', maxBytes: AV_MAX_BYTES },
-  mp3: { kind: 'audio', mimeType: 'audio/mpeg', maxBytes: AV_MAX_BYTES },
-  wav: { kind: 'audio', mimeType: 'audio/wav', maxBytes: AV_MAX_BYTES },
-  ogg: { kind: 'audio', mimeType: 'audio/ogg', maxBytes: AV_MAX_BYTES },
-  aac: { kind: 'audio', mimeType: 'audio/aac', maxBytes: AV_MAX_BYTES },
-};
+import { type LocalApiClient } from './localApiClient';
+import {
+  extractClipboardMediaEntries,
+  SUPPORTED_MEDIA_EXTS,
+  uploadMediaByteItems,
+  uploadMediaFilePaths,
+} from './mediaUpload';
 
 export interface RegisteredWindowMeta {
   window: BrowserWindow;
   purpose: WindowPurpose;
-}
-
-function sanitizeRendererError(err: unknown, fallback: string): string {
-  if (err instanceof LocalApiError) {
-    return err.message;
-  }
-  return fallback;
 }
 
 export function registerIpcHandlers(deps: {
@@ -196,6 +170,17 @@ export function registerIpcHandlers(deps: {
     if (!parsed.success) throw new Error('设置参数无效，请检查名称、地址和数值范围');
     const cmd = parsed.data;
     if (cmd.kind === 'shell') return deps.preferences.read();
+    if (
+      ['classificationMonitor', 'classificationDetail', 'setClassificationTrace', 'revealClassificationTrace'].includes(cmd.kind)
+      && !deps.preferences.read().developer
+    ) {
+      throw new Error('请先开启开发者模式');
+    }
+    if (cmd.kind === 'revealClassificationTrace') {
+      return revealClassificationTrace(
+        backend.getDataDir(), cmd.started.substring(0, 10), cmd.id, (file) => shell.showItemInFolder(file),
+      );
+    }
     if (cmd.kind === 'sessionTrace') {
       if (!deps.preferences.read().developer) throw new Error('请先开启开发者模式');
       return sessionTrace(backend.getDataDir(), cmd, (file) => shell.showItemInFolder(file));
@@ -368,62 +353,76 @@ export function registerIpcHandlers(deps: {
         return { ok: true, cancelled: true, items: [] };
       }
 
-      const uploaded: MediaAttachmentDto[] = [];
-      const failures: Array<{ fileName: string; reason: string }> = [];
-      let sortOrder = params.startSortOrder ?? 0;
-      let eventGen = params.connectionGen;
-      let eventInstanceId: string | null = params.expectedInstanceId ?? null;
+      const batch = await uploadMediaFilePaths(apiClient, pickResult.filePaths, params);
 
-      for (const filePath of pickResult.filePaths) {
-        const fileName = basename(filePath);
-        const ext = extname(filePath).replace(/^\./, '').toLowerCase();
-        const rule = SUPPORTED_MEDIA_EXTS[ext];
-        if (!rule) {
-          failures.push({ fileName, reason: `不支持的文件格式 (.${ext || '未知'})` });
-          continue;
-        }
-        try {
-          const info = await stat(filePath);
-          if (info.size === 0) {
-            failures.push({ fileName, reason: '文件为空，跳过上传' });
-            continue;
-          }
-          if (info.size > rule.maxBytes) {
-            const limitMb = Math.round(rule.maxBytes / (1024 * 1024));
-            failures.push({ fileName, reason: `超出当前单文件上限 (${limitMb} MB)` });
-            continue;
-          }
-          const res = await apiClient.streamUploadMediaFile({
-            filePath,
-            ownerType: params.ownerType,
-            ownerId: params.ownerId,
-            mediaKind: rule.kind,
-            ext,
-            mimeType: rule.mimeType,
-            sortOrder,
-            connectionGen: params.connectionGen,
-            expectedInstanceId: params.expectedInstanceId,
-            attachmentId: `att_${randomUUID().replace(/-/g, '')}`,
-          });
-          uploaded.push(res.item);
-          eventGen = res.connectionGen;
-          eventInstanceId = res.instanceId;
-          sortOrder += 1;
-        } catch (err) {
-          failures.push({
-            fileName,
-            reason: sanitizeRendererError(err, '上传失败，请稍后重试'),
-          });
-        }
-      }
-
-      if (uploaded.length > 0 && eventInstanceId) {
-        emitScopedChange(eventGen, eventInstanceId, 'media', {
+      if (batch.items.length > 0 && batch.eventInstanceId) {
+        emitScopedChange(batch.eventGen, batch.eventInstanceId, 'media', {
           ownerType: params.ownerType,
           ownerId: params.ownerId,
         });
       }
-      return { ok: true, cancelled: false, items: uploaded, failures };
+      return { ok: true, cancelled: false, items: batch.items, failures: batch.failures };
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_UPLOAD_FROM_CLIPBOARD,
+    async (event, rawParams: unknown): Promise<MediaBatchUploadOutcomeDto> => {
+      authorizeSender(event, ['main']);
+      const params = mediaUploadFromClipboardSchema.parse(rawParams);
+
+      let extracted;
+      try {
+        extracted = await extractClipboardMediaEntries(clipboard);
+      } catch {
+        return {
+          ok: false,
+          code: 'CLIPBOARD_READ_FAILED',
+          detail: '暂时无法读取系统剪贴板，请重试',
+        };
+      }
+
+      if (extracted.kind === 'empty') {
+        return { ok: true, empty: true, items: [], failures: [] };
+      }
+
+      const batch =
+        extracted.kind === 'filePaths'
+          ? await uploadMediaFilePaths(apiClient, extracted.paths, params)
+          : await uploadMediaByteItems(apiClient, extracted.items, params);
+
+      if (batch.items.length > 0 && batch.eventInstanceId) {
+        emitScopedChange(batch.eventGen, batch.eventInstanceId, 'media', {
+          ownerType: params.ownerType,
+          ownerId: params.ownerId,
+        });
+      }
+      return { ok: true, empty: false, items: batch.items, failures: batch.failures };
+    },
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.MEDIA_UPLOAD_BYTES,
+    async (event, rawParams: unknown): Promise<MediaBatchUploadOutcomeDto> => {
+      authorizeSender(event, ['main']);
+      const parsed = mediaUploadBytesSchema.safeParse(rawParams);
+      if (!parsed.success) {
+        return {
+          ok: false,
+          code: 'INVALID_MEDIA_UPLOAD',
+          detail: parsed.error.issues[0]?.message ?? '媒体上传参数无效，请检查文件大小与数量限制',
+        };
+      }
+      const params = parsed.data;
+      const batch = await uploadMediaByteItems(apiClient, params.items, params);
+
+      if (batch.items.length > 0 && batch.eventInstanceId) {
+        emitScopedChange(batch.eventGen, batch.eventInstanceId, 'media', {
+          ownerType: params.ownerType,
+          ownerId: params.ownerId,
+        });
+      }
+      return { ok: true, empty: false, items: batch.items, failures: batch.failures };
     },
   );
 

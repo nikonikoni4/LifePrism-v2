@@ -1,8 +1,14 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUp, ArrowDown, Paperclip, Plus, X, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowUp, ArrowDown, ClipboardPaste, Paperclip, Plus, X, Trash2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import type { RecordTypeDto, RecordFieldDto, MediaAttachmentDto } from '@bridge/types';
-import { MediaStrip, useDeleteMedia, usePickAndUploadMedia } from '@renderer/features/media';
+import {
+  MediaDropOverlay,
+  MediaStrip,
+  useDeleteMedia,
+  useMediaIntake,
+  usePickAndUploadMedia,
+} from '@renderer/features/media';
 import { valuesApi } from '@renderer/features/values';
 import { commitmentsApi } from '@renderer/features/commitments';
 import { dateTimeLocalInputToIso } from '@renderer/shared/time';
@@ -15,20 +21,27 @@ function Dialog({
   close,
   busy,
   error,
+  notice,
+  dialogRef,
+  overlay,
   children,
 }: {
   title: string;
   close: () => void;
   busy: boolean;
   error: string;
+  notice?: string | null;
+  dialogRef?: RefObject<HTMLDialogElement | null>;
+  overlay?: ReactNode;
   children: ReactNode;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
+  const internalRef = useRef<HTMLDialogElement>(null);
+  const ref = dialogRef ?? internalRef;
   useEffect(() => {
     const el = ref.current!;
     el.showModal?.();
     return () => el.close?.();
-  }, []);
+  }, [ref]);
   return (
     <dialog
       ref={ref}
@@ -39,6 +52,7 @@ function Dialog({
         if (!busy) close();
       }}
     >
+      {overlay}
       <div className="cr-row cr-heading">
         <h2>{title}</h2>
         <button disabled={busy} onClick={close} aria-label="关闭">
@@ -48,6 +62,11 @@ function Dialog({
       {error && (
         <div role="alert" className="cr-error">
           {error}
+        </div>
+      )}
+      {notice && (
+        <div role="status" aria-live="polite" className="cr-notice">
+          {notice}
         </div>
       )}
       <fieldset disabled={busy}>{children}</fieldset>
@@ -357,6 +376,8 @@ export function EntryEditor({
   const [transcripts, setTranscripts] = useState<Record<string, string>>({});
   const [busy, wait] = useState(false);
   const [error, fail] = useState('');
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const readOnly = type.source_kind === 'external';
   const [preview, setPreview] = useState(!!old);
   const upload = usePickAndUploadMedia('custom_record', id);
@@ -370,6 +391,24 @@ export function EntryEditor({
         (order.indexOf(b.id) < 0 ? order.length + b.sort_order : order.indexOf(b.id)),
     )
     .map((m, i) => ({ ...m, sort_order: i }));
+  useEffect(() => {
+    if (!pasteNotice) return;
+    const timer = window.setTimeout(() => setPasteNotice(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [pasteNotice]);
+  const intake = useMediaIntake({
+    ownerType: 'custom_record',
+    ownerId: id,
+    enabled: !preview && !readOnly,
+    disabled: busy || upload.isPending,
+    scopeRef: dialogRef,
+    getNextSortOrder: () => Math.max(-1, ...media.map((m) => m.sort_order)) + 1,
+    onUploaded: (items) => {
+      add((prev) => [...prev, ...items]);
+    },
+    onStatusNotice: (msg) => setPasteNotice(msg),
+    onFailures: (msgs) => fail(msgs.join('、')),
+  });
   function moveMedia(index: number, delta: number) {
     const ids = media.map((m) => m.id);
     ids.splice(index + delta, 0, ...ids.splice(index, 1));
@@ -476,8 +515,11 @@ export function EntryEditor({
   return (
     <Dialog
       title={old ? (preview ? '记录详情' : '编辑记录') : '新建记录'}
-      busy={busy || upload.isPending}
+      busy={busy || upload.isPending || intake.isPending}
       error={error}
+      notice={pasteNotice}
+      dialogRef={dialogRef}
+      overlay={<MediaDropOverlay visible={intake.isDraggingFiles} variant="records" />}
       close={() => void cancel()}
     >
       <div className="cr-row">
@@ -545,10 +587,21 @@ export function EntryEditor({
               </button>
             </div>
           ))}
-          <button className="cr-tool" onClick={() => void pick()}>
-            <Paperclip size={16} />
-            {upload.isPending ? '正在添加…' : '添加图片、视频或音频'}
-          </button>
+          <div className="cr-media-tools">
+            <button type="button" className="cr-tool" onClick={() => void pick()}>
+              <Paperclip size={16} />
+              {upload.isPending ? '正在添加…' : '添加图片、视频或音频'}
+            </button>
+            <button
+              type="button"
+              className="cr-tool"
+              title="从剪贴板粘贴图片或媒体文件 (Ctrl+V)"
+              onClick={() => void intake.pasteFromClipboard()}
+            >
+              <ClipboardPaste size={16} />
+              {intake.isPending ? '正在粘贴…' : '粘贴剪贴板'}
+            </button>
+          </div>
         </>
       )}
       {(!preview || text) && (

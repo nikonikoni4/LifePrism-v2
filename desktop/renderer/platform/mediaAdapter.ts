@@ -1,9 +1,11 @@
 import { MEDIA_PROTOCOL_SCHEME } from '@bridge/channels';
 import type {
   MediaAttachmentDto,
+  MediaBatchUploadOutcomeDto,
   MediaDeleteResponseDto,
   MediaOwnerType,
   MediaPickUploadOutcomeDto,
+  MediaUploadBytesItemDto,
 } from '@bridge/types';
 import { getDesktopBridge } from './bridge';
 
@@ -23,6 +25,25 @@ export const mediaAdapter = {
     startSortOrder?: number;
   }): Promise<MediaPickUploadOutcomeDto> {
     return getDesktopBridge().media.pickAndUpload(params);
+  },
+  uploadFromClipboard(params: {
+    ownerType: MediaOwnerType;
+    ownerId: string;
+    connectionGen: number;
+    expectedInstanceId?: string;
+    startSortOrder?: number;
+  }): Promise<MediaBatchUploadOutcomeDto> {
+    return getDesktopBridge().media.uploadFromClipboard(params);
+  },
+  uploadBytes(params: {
+    ownerType: MediaOwnerType;
+    ownerId: string;
+    connectionGen: number;
+    expectedInstanceId?: string;
+    startSortOrder?: number;
+    items: MediaUploadBytesItemDto[];
+  }): Promise<MediaBatchUploadOutcomeDto> {
+    return getDesktopBridge().media.uploadBytes(params);
   },
   delete(
     attachmentId: string,

@@ -1,5 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { MediaAttachmentDto, MediaOwnerType } from '@bridge/types';
+import type {
+  MediaAttachmentDto,
+  MediaOwnerType,
+  MediaUploadBytesItemDto,
+} from '@bridge/types';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { mediaAdapter } from '@renderer/platform/mediaAdapter';
 
@@ -59,6 +63,53 @@ export function usePickAndUploadMedia(ownerType: MediaOwnerType, ownerId: string
       }),
     onSuccess: (res) => {
       if (res.ok && !res.cancelled && res.items.length > 0) {
+        void queryClient.invalidateQueries({
+          queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
+        });
+      }
+    },
+  });
+}
+
+export function useUploadClipboardMedia(ownerType: MediaOwnerType, ownerId: string) {
+  const queryClient = useQueryClient();
+  const status = useBackendStatusStore((s) => s.status);
+
+  return useMutation({
+    mutationFn: (startSortOrder: number) =>
+      mediaAdapter.uploadFromClipboard({
+        ownerType,
+        ownerId,
+        connectionGen: status.connectionGen,
+        expectedInstanceId: status.instanceId ?? undefined,
+        startSortOrder,
+      }),
+    onSuccess: (res) => {
+      if (res.ok && !res.empty && res.items.length > 0) {
+        void queryClient.invalidateQueries({
+          queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
+        });
+      }
+    },
+  });
+}
+
+export function useUploadMediaBytes(ownerType: MediaOwnerType, ownerId: string) {
+  const queryClient = useQueryClient();
+  const status = useBackendStatusStore((s) => s.status);
+
+  return useMutation({
+    mutationFn: (payload: { startSortOrder: number; items: MediaUploadBytesItemDto[] }) =>
+      mediaAdapter.uploadBytes({
+        ownerType,
+        ownerId,
+        connectionGen: status.connectionGen,
+        expectedInstanceId: status.instanceId ?? undefined,
+        startSortOrder: payload.startSortOrder,
+        items: payload.items,
+      }),
+    onSuccess: (res) => {
+      if (res.ok && !res.empty && res.items.length > 0) {
         void queryClient.invalidateQueries({
           queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
         });

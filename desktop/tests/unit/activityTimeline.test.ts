@@ -40,6 +40,28 @@ it('rejects empty, oversized and range-based deletion at the IPC boundary', () =
   }
 });
 
+it('accepts optional sync ranges on classification edits and rejects invalid bounds', () => {
+  const target = { category_id: 'cat-work', subcategory_id: null };
+  expect(
+    activityCommand.safeParse({
+      kind: 'labels',
+      data: { ids: ['a'], target, remember: true, sync: { start: null, end: 1000 } },
+    }).success,
+  ).toBe(true);
+  expect(
+    activityCommand.safeParse({
+      kind: 'editMappings',
+      data: { keys: [{ app: 'code', title: '' }], target, sync: { start: 1, end: null } },
+    }).success,
+  ).toBe(true);
+  expect(
+    activityCommand.safeParse({
+      kind: 'labels',
+      data: { ids: ['a'], target, remember: false, sync: { start: -1, end: null } },
+    }).success,
+  ).toBe(false);
+});
+
 it('uses the LifeWatch palette only for seed colors and keeps settings editable', () => {
   const category = { id: 'cat-work', name: '工作', parent_id: null, color: '#5B8FF9', enabled: true };
   const [work] = categoryTree([category]);

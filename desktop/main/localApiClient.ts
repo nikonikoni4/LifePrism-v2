@@ -311,7 +311,7 @@ export class LocalApiClient {
   }
 
   async settings(
-    cmd: Exclude<import('@bridge/settings').SettingsCommand, { kind: 'shell' | 'setShell' | 'sessionTrace' }>,
+    cmd: Exclude<import('@bridge/settings').SettingsCommand, { kind: 'shell' | 'setShell' | 'sessionTrace' | 'revealClassificationTrace' }>,
   ): Promise<unknown> {
     const conn = this.requireConnection();
     const routes = {
@@ -322,6 +322,9 @@ export class LocalApiClient {
       capture: ['GET', 'settings/capture'],
       setCapture: ['PUT', 'settings/capture'],
       classification: ['GET', 'settings/classification'],
+      classificationMonitor: ['POST', 'settings/classification/monitor'],
+      classificationDetail: ['POST', 'settings/classification/detail'],
+      setClassificationTrace: ['PUT', 'settings/classification/trace'],
       setClassification: ['PUT', 'settings/classification'],
       runClassification: ['POST', 'settings/classification/run'],
       retryClassification: ['POST', 'settings/classification/retry'],
@@ -719,20 +722,19 @@ export class LocalApiClient {
     return items;
   }
 
-  async streamUploadMediaFile(params: {
-    filePath: string;
+  private async sendMediaUploadRequest(params: {
+    conn: ActiveBackendConnection;
+    body: ReadableStream<Uint8Array> | Buffer;
+    contentLength: number;
     ownerType: string;
     ownerId: string;
     mediaKind: MediaKind;
     ext: string;
     mimeType: string;
     sortOrder: number;
-    connectionGen: number;
-    expectedInstanceId?: string;
     attachmentId?: string;
+    onTransportError?: () => void;
   }): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
-    const conn = this.requireConnection(params.connectionGen, params.expectedInstanceId);
-    const fileStat = await stat(params.filePath);
     const qs = new URLSearchParams({
       owner_type: params.ownerType,
       owner_id: params.ownerId,
@@ -745,27 +747,32 @@ export class LocalApiClient {
       qs.set('attachment_id', params.attachmentId);
     }
 
-    const nodeStream = createReadStream(params.filePath);
-    const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+    const requestInit: RequestInit & { duplex?: 'half' } = {
+      method: 'POST',
+      headers: {
+        'X-LifePrism-Token': params.conn.localApiToken,
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(params.contentLength),
+      },
+      body: params.body,
+      redirect: 'error',
+      signal: AbortSignal.timeout(120_000),
+    };
+    if (!(params.body instanceof Buffer)) {
+      // Required by Node/Undici fetch for streaming request bodies.
+      requestInit.duplex = 'half';
+    }
 
     let resp: Response;
     try {
-      resp = await fetch(`${conn.localUrl}/api/v1/media?${qs.toString()}`, {
-        method: 'POST',
-        headers: {
-          'X-LifePrism-Token': conn.localApiToken,
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(fileStat.size),
-        },
-        body: webStream,
-        redirect: 'error',
-        signal: AbortSignal.timeout(120_000),
-        // Required by Node/Undici fetch for streaming request bodies.
-        duplex: 'half',
-      } as RequestInit & { duplex: 'half' });
+      resp = await fetch(`${params.conn.localUrl}/api/v1/media?${qs.toString()}`, requestInit);
     } catch {
-      nodeStream.destroy();
-      throw new LocalApiError('MEDIA_UPLOAD_TRANSPORT_ERROR', '媒体上传中断或超时，请稍后核对附件列表', 503);
+      params.onTransportError?.();
+      throw new LocalApiError(
+        'MEDIA_UPLOAD_TRANSPORT_ERROR',
+        '媒体上传中断或超时，请稍后核对附件列表',
+        503,
+      );
     }
 
     if (resp.status !== 201) {
@@ -782,7 +789,68 @@ export class LocalApiClient {
     }
     const raw = await resp.json();
     const item = parseOrThrow(mediaAttachmentResponseSchema, raw, 'MediaAttachmentResponse');
-    return { item, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+    return { item, connectionGen: params.conn.connectionGen, instanceId: params.conn.instanceId };
+  }
+
+  async streamUploadMediaFile(params: {
+    filePath: string;
+    ownerType: string;
+    ownerId: string;
+    mediaKind: MediaKind;
+    ext: string;
+    mimeType: string;
+    sortOrder: number;
+    connectionGen: number;
+    expectedInstanceId?: string;
+    attachmentId?: string;
+  }): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(params.connectionGen, params.expectedInstanceId);
+    const fileStat = await stat(params.filePath);
+    const nodeStream = createReadStream(params.filePath);
+    const webStream = Readable.toWeb(nodeStream) as ReadableStream<Uint8Array>;
+    return this.sendMediaUploadRequest({
+      conn,
+      body: webStream,
+      contentLength: fileStat.size,
+      ownerType: params.ownerType,
+      ownerId: params.ownerId,
+      mediaKind: params.mediaKind,
+      ext: params.ext,
+      mimeType: params.mimeType,
+      sortOrder: params.sortOrder,
+      attachmentId: params.attachmentId,
+      onTransportError: () => {
+        nodeStream.destroy();
+      },
+    });
+  }
+
+  async uploadMediaBuffer(params: {
+    bytes: Uint8Array;
+    ownerType: string;
+    ownerId: string;
+    mediaKind: MediaKind;
+    ext: string;
+    mimeType: string;
+    sortOrder: number;
+    connectionGen: number;
+    expectedInstanceId?: string;
+    attachmentId?: string;
+  }): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection(params.connectionGen, params.expectedInstanceId);
+    const body = Buffer.from(params.bytes.buffer, params.bytes.byteOffset, params.bytes.byteLength);
+    return this.sendMediaUploadRequest({
+      conn,
+      body,
+      contentLength: body.byteLength,
+      ownerType: params.ownerType,
+      ownerId: params.ownerId,
+      mediaKind: params.mediaKind,
+      ext: params.ext,
+      mimeType: params.mimeType,
+      sortOrder: params.sortOrder,
+      attachmentId: params.attachmentId,
+    });
   }
 
   async deleteMedia(

@@ -25,6 +25,7 @@ from lifeprism.infra.preferences import (
     ProviderConfig,
 )
 from lifeprism.shared import ConflictError, ValidationError, new_uuid7
+from lifeprism.shared.model_metrics import model_metrics
 
 _LOG = logging.getLogger(__name__)
 
@@ -88,6 +89,40 @@ def provider_api_base(provider: ProviderConfig) -> str:
     return base
 
 
+def _usage(inputs: Any, outputs: Any, reason: Any, status: Any) -> None:
+    if stats := model_metrics.get():
+        stats.input_tokens = inputs if isinstance(inputs, int) and inputs >= 0 else None
+        stats.output_tokens = outputs if isinstance(outputs, int) and outputs >= 0 else None
+        stats.truncated = reason in ("length", "max_tokens")
+        if isinstance(status, int):
+            stats.status = status
+
+
+def _transport_error(status: int | None, err: Exception) -> str:
+    if status in (401, 403):
+        return "AUTH"
+    if status in (400, 404, 422):
+        return "PARAMETERS"
+    if status == 402:
+        return "PAYMENT"
+    if status == 429:
+        return "RATE_LIMIT"
+    if (
+        status == 408
+        or isinstance(err, (TimeoutError, httpx.TimeoutException))
+        or "timeout" in type(err).__name__.lower()
+    ):
+        return "TIMEOUT"
+    if (
+        isinstance(err, (httpx.TransportError, OSError))
+        or "connection" in type(err).__name__.lower()
+    ):
+        return "NETWORK"
+    if isinstance(err, (ValueError, KeyError, IndexError, TypeError, AttributeError)):
+        return "RESPONSE"
+    return "SERVICE"
+
+
 def _lite(p: ProviderConfig, params: dict[str, Any], key: str) -> str:
     # Avoid fetching provider metadata or reading .env on the first local request.
     os.environ["LITELLM_LOCAL_MODEL_COST_MAP"] = "True"
@@ -96,10 +131,22 @@ def _lite(p: ProviderConfig, params: dict[str, Any], key: str) -> str:
     import litellm
     from openai import OpenAI
 
+    # LiteLLM normalizes the response and can discard the HTTP status.
+    metrics = model_metrics.get()
+
+    def record_status(response: httpx2.Response) -> None:
+        if metrics:
+            metrics.status = response.status_code
+
     sdk = OpenAI(
         api_key=key or "local",
         base_url=p.base_url,
-        http_client=httpx2.Client(timeout=p.timeout, trust_env=False, follow_redirects=False),
+        http_client=httpx2.Client(
+            timeout=p.timeout,
+            trust_env=False,
+            follow_redirects=False,
+            event_hooks={"response": [record_status]},
+        ),
         max_retries=0,
         timeout=p.timeout,
     )
@@ -116,6 +163,13 @@ def _lite(p: ProviderConfig, params: dict[str, Any], key: str) -> str:
             num_retries=0,
             **params,
         )
+    usage = getattr(response, "usage", None)
+    _usage(
+        getattr(usage, "prompt_tokens", None),
+        getattr(usage, "completion_tokens", None),
+        getattr(response.choices[0], "finish_reason", None),
+        getattr(response, "status_code", None),
+    )
     return str(response.choices[0].message.content or "")
 
 
@@ -149,7 +203,16 @@ class Gateway:
                 json=params,
                 headers=provider_headers(provider, key),
             )
+            if stats := model_metrics.get():
+                stats.status = res.status_code
             data: Any = res.raise_for_status().json()
+            usage: dict[str, Any] = data["usage"] if isinstance(data.get("usage"), dict) else {}
+            _usage(
+                usage.get("input_tokens" if anthropic else "prompt_tokens"),
+                usage.get("output_tokens" if anthropic else "completion_tokens"),
+                data.get("stop_reason") if anthropic else data["choices"][0].get("finish_reason"),
+                res.status_code,
+            )
             text = (
                 "".join(
                     block["text"]
@@ -269,6 +332,10 @@ class ModelService:
         selected = next((m for m in provider.models if m.name == model_name), None)
         if model_name is not None and selected is None:
             raise ValidationError("请选择已配置的模型")
+        stats = model_metrics.get()
+        if stats and selected:
+            stats.temperature = selected.temperature
+            stats.max_tokens = selected.max_tokens
         for attempt in range(provider.retries + 1):
             if permitted is not None and not permitted():
                 raise ValidationError("分类已停止")
@@ -276,8 +343,14 @@ class ModelService:
                 if selected is None:
                     names = self.gateway.discover(provider, key)
                     return [name for name in names if not key or key not in name]
+                if stats:
+                    stats.attempts += 1
+                    stats.status = stats.error = None
+                    stats.truncated = False
                 text = self.gateway.complete(provider, selected, key, prompt)
                 if not text.strip():
+                    if stats:
+                        stats.error = "TRUNCATED" if stats.truncated else "EMPTY"
                     raise ValidationError("模型返回空内容。请检查输出上限")
                 return [text]
             except ValidationError:
@@ -286,6 +359,11 @@ class ModelService:
                 status = getattr(err, "status_code", None)
                 if isinstance(err, httpx.HTTPStatusError):
                     status = err.response.status_code
+                if stats:
+                    if isinstance(status, int):
+                        stats.status = status
+                    stats.error = _transport_error(stats.status, err)
+                    stats.errors.append(stats.error)
                 if status in (401, 403):
                     raise ValidationError("认证失败。请检查密钥和访问权限") from None
                 if status in (400, 404, 422):
@@ -338,8 +416,18 @@ class ModelService:
             ref = (
                 data.config.classification_model if classification else None
             ) or data.config.default_model
+            stats = model_metrics.get()
             if not ref:
+                if stats:
+                    stats.error = "NO_MODEL"
                 raise ValidationError("尚未指定模型")
             provider = next(p for p in data.config.providers if p.id == ref.provider_id)
-            key = self._credential(data, provider, None)
+            if stats:
+                stats.provider, stats.model = provider.name, ref.model
+            try:
+                key = self._credential(data, provider, None)
+            except ValidationError:
+                if stats:
+                    stats.error = "CREDENTIAL"
+                raise
         return self._invoke(provider, key, ref.model, prompt, permitted)[0]

@@ -14,7 +14,7 @@ from lifeprism.contexts.activity.application.review import (
 )
 from lifeprism.contexts.activity.domain.classification import Label, app_key
 from lifeprism.infra.preferences import LocalModel
-from lifeprism.shared import format_utc_us
+from lifeprism.shared import ValidationError, format_utc_us
 from lifeprism.shared.time import epoch_ns_to_utc
 
 router = APIRouter(prefix="/api/v1/activity", tags=["activity"])
@@ -29,6 +29,7 @@ class PageFilter(LocalModel):
 
 
 class ActivityFilter(PageFilter):
+    activity_id: Key | None = None
     start: Millis
     end: Millis
     category: str | None
@@ -62,9 +63,15 @@ class Destination(LocalModel):
         return Label(self.category_id, self.subcategory_id)
 
 
+class SyncRange(LocalModel):
+    start: Millis | None = None
+    end: Millis | None = None
+
+
 class EditActivities(ActivityIds):
     target: Destination
     remember: bool
+    sync: SyncRange | None = None
 
 
 class SaveCategory(LocalModel):
@@ -91,6 +98,19 @@ class MappingKeys(LocalModel):
 
 class EditMappings(MappingKeys):
     target: Destination
+    sync: SyncRange | None = None
+
+
+def sync_range(sync: SyncRange | None) -> tuple[str | None, str | None] | None:
+    if sync is None:
+        return None
+    if sync.start is not None and sync.end is not None and sync.end <= sync.start:
+        raise ValidationError("同步结束时间必须晚于开始时间")
+    start = (
+        format_utc_us(epoch_ns_to_utc(sync.start * 1_000_000)) if sync.start is not None else None
+    )
+    end = format_utc_us(epoch_ns_to_utc(sync.end * 1_000_000)) if sync.end is not None else None
+    return start, end
 
 
 @router.post("/logs")
@@ -104,6 +124,7 @@ def list_activities(body: ActivityFilter, container: ContainerDep) -> ActivityPa
         body.order,
         body.limit,
         body.offset,
+        body.activity_id,
     )
     return ActivityPage(items=items, total=total)
 
@@ -116,10 +137,15 @@ def delete_activities(body: ActivityIds, container: ContainerDep) -> None:
 @router.put("/labels")
 def edit_activities(body: EditActivities, container: ContainerDep) -> None:
     worker = container.classification
+    spread = sync_range(body.sync)
     multi = (
-        {app_key(name) for name in worker.state().config.multipurpose} if body.remember else None
+        {app_key(name) for name in worker.state().config.multipurpose}
+        if body.remember or spread is not None
+        else None
     )
-    worker.repo.correct_many(body.ids, body.target.label(), multi=multi)
+    worker.repo.correct_many(
+        body.ids, body.target.label(), multi=multi, remember=body.remember, spread=spread
+    )
 
 
 @router.get("/categories")
@@ -152,7 +178,7 @@ def list_activity_mappings(body: MappingFilter, container: ContainerDep) -> Mapp
 @router.put("/mappings")
 def update_activity_mappings(body: EditMappings, container: ContainerDep) -> None:
     container.classification.review.edit_mappings(
-        [(k.app, k.title) for k in body.keys], body.target.label()
+        [(k.app, k.title) for k in body.keys], body.target.label(), spread=sync_range(body.sync)
     )
 
 

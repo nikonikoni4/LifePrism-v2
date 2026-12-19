@@ -44,6 +44,10 @@ def _as_str_dict(value: object) -> dict[str, object] | None:
 
 
 _UTC_FIELD_OVERRIDES: dict[tuple[str, str], dict[str, str]] = {
+    ("ClassificationItem", "started_at"): {"format": "date-time", "x-timezone": "UTC"},
+    ("ClassificationItem", "retry_at"): {"format": "date-time", "x-timezone": "UTC"},
+    ("ClassificationRun", "started_at"): {"format": "date-time", "x-timezone": "UTC"},
+    ("ClassificationState", "last_checked"): {"format": "date-time", "x-timezone": "UTC"},
     ("ActivityEntry", "started_at"): {
         "format": "date-time",
         "x-timezone": "UTC",

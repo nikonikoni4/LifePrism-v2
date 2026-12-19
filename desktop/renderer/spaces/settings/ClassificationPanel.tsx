@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ChevronRight, RefreshCw } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
 import type { Classification } from '@bridge/settings';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Load, Panel, Row, Switch, message, useSettings } from './parts';
@@ -16,7 +16,6 @@ export function ClassificationPanel({ models }: { models: () => void }) {
   const [draft, edit] = useState<Classification | null>(null);
   const [apps, setApps] = useState<string | null>(null);
   const [error, fail] = useState('');
-  const [feedback, report] = useState('');
   const [busy, lock] = useState(false);
   const state = query.data;
   if (!state) return <Load error={query.error} />;
@@ -42,19 +41,13 @@ export function ClassificationPanel({ models }: { models: () => void }) {
         ];
   const invalidApps = list.length > 128 || list.some((s) => !s || s.length > 160);
 
-  async function apply(action: Classification | 'runClassification' | 'retryClassification') {
+  async function apply(action: Classification) {
     lock(true);
     fail('');
-    report('');
     try {
-      if (typeof action === 'string') {
-        await requestSettings({ kind: action });
-        report(action === 'runClassification' ? '已请求处理' : '已请求补分');
-      } else {
-        await requestSettings({ kind: 'setClassification', data: action });
-        edit(null);
-        setApps(null);
-      }
+      await requestSettings({ kind: 'setClassification', data: action });
+      edit(null);
+      setApps(null);
       await query.refetch();
     } catch (e) {
       fail(message(e));
@@ -75,22 +68,10 @@ export function ClassificationPanel({ models }: { models: () => void }) {
       footer={
         <div className="bar">
           <span className="small grow" role="status">
-            {state.running ? '处理中 · ' : feedback && feedback + ' · '}已分类 {state.classified} · 待处理 {state.pending}{' '}
-            · 失败 {state.failed}
+            {state.running ? '处理中 · ' : ''}已分类 {state.classified} · 待处理 {state.pending} · 失败{' '}
+            {state.failed}
           </span>
-          <button
-            disabled={busy || state.running || !!draft}
-            onClick={() => void apply('runClassification')}
-          >
-            <RefreshCw />
-            立即处理
-          </button>
-          <button
-            disabled={busy || state.running || !!draft || !state.config.enabled || !ref}
-            onClick={() => void apply('retryClassification')}
-          >
-            补分未分类记录
-          </button>
+          <span className="small">在电脑监控的概览或时间线中可立即分类</span>
         </div>
       }
     >
@@ -129,10 +110,7 @@ export function ClassificationPanel({ models }: { models: () => void }) {
           </div>
         </Row>
       ))}
-      <Row
-        label="多用途应用"
-        description="按应用和标题分别分类。进程名用逗号分隔，其余应用按名称分类。"
-      >
+      <Row label="多用途应用" description="按应用和标题分别分类。进程名用逗号分隔，其余应用按名称分类。">
         <input
           className="grow multipurpose-apps"
           aria-label="多用途应用"

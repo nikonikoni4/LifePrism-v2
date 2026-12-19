@@ -727,6 +727,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/classification/detail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Classification Detail */
+        post: operations["classification_detail_api_v1_settings_classification_detail_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/classification/labels/{activity_id}": {
         parameters: {
             query?: never;
@@ -738,6 +755,23 @@ export interface paths {
         /** Correct Activity */
         put: operations["correct_activity_api_v1_settings_classification_labels__activity_id__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/classification/monitor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Classification Monitor */
+        post: operations["classification_monitor_api_v1_settings_classification_monitor_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -772,6 +806,23 @@ export interface paths {
         put?: never;
         /** Run Classification */
         post: operations["run_classification_api_v1_settings_classification_run_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/settings/classification/trace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Classification Trace */
+        put: operations["classification_trace_api_v1_settings_classification_trace_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1116,6 +1167,8 @@ export interface components {
         };
         /** ActivityFilter */
         ActivityFilter: {
+            /** Activity Id */
+            activity_id?: string | null;
             /** Category */
             category: string | null;
             /**
@@ -1235,6 +1288,145 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** ClassificationDetail */
+        ClassificationDetail: {
+            /** Calls */
+            calls: components["schemas"]["ModelCall"][];
+            /** Items */
+            items: components["schemas"]["ClassificationItem"][];
+            /** Reasons */
+            reasons: {
+                [key: string]: string;
+            };
+            run: components["schemas"]["ClassificationRun"];
+            /** Stages */
+            stages: {
+                [key: string]: string;
+            };
+        };
+        /** ClassificationFilter */
+        ClassificationFilter: {
+            /**
+             * End
+             * @description Unix epoch timestamp in UTC milliseconds.
+             */
+            end: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+            /**
+             * Start
+             * @description Unix epoch timestamp in UTC milliseconds.
+             */
+            start: number;
+            /** Status */
+            status: ("success" | "failed" | "skipped" | "partial") | null;
+            /** Trigger */
+            trigger: ("auto" | "manual") | null;
+        };
+        /** ClassificationItem */
+        ClassificationItem: {
+            /** Activity Id */
+            activity_id: string;
+            /** App */
+            app?: string | null;
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
+            /** Category Id */
+            category_id?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Label */
+            label?: string | null;
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "model" | "cache" | "filtered" | "waiting" | "failed" | "skipped" | "abstained";
+            /** Representative */
+            representative?: string | null;
+            /**
+             * Retry At
+             * Format: date-time
+             */
+            retry_at?: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at?: string | null;
+            /** Subcategory Id */
+            subcategory_id?: string | null;
+            /** Title */
+            title?: string | null;
+        };
+        /** ClassificationPage */
+        ClassificationPage: {
+            /** Abstained */
+            abstained: number;
+            /** Cached */
+            cached: number;
+            /** Classified */
+            classified: number;
+            /** Count */
+            count: number;
+            /** Failed */
+            failed: number;
+            /** Requests */
+            requests: number;
+            /** Runs */
+            runs: components["schemas"]["ClassificationRun"][];
+            /** Total */
+            total: number;
+        };
+        /** ClassificationRun */
+        ClassificationRun: {
+            /** Abstained */
+            abstained: number;
+            /** Cached */
+            cached: number;
+            /** Classified */
+            classified: number;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Error */
+            error: string | null;
+            /** Failed */
+            failed: number;
+            /** Filtered */
+            filtered: number;
+            /** Groups */
+            groups: number;
+            /** Id */
+            id: string;
+            /** Requests */
+            requests: number;
+            /** Skipped */
+            skipped: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "success" | "partial" | "failed" | "skipped";
+            /** Total */
+            total: number;
+            /** Trace */
+            trace: boolean;
+            /**
+             * Trigger
+             * @enum {string}
+             */
+            trigger: "manual" | "auto";
+        };
         /** ClassificationSettings */
         ClassificationSettings: {
             /** Enabled */
@@ -1257,10 +1449,25 @@ export interface components {
             error: string | null;
             /** Failed */
             failed: number;
+            /**
+             * Last Checked
+             * Format: date-time
+             */
+            last_checked: string | null;
+            /** Last Result */
+            last_result: string | null;
+            /** Last Run */
+            last_run: string | null;
+            /** Monitor Error */
+            monitor_error: string | null;
             /** Pending */
             pending: number;
+            /** Retrying */
+            retrying: number;
             /** Running */
             running: boolean;
+            /** Trace Enabled */
+            trace_enabled: boolean;
         };
         /** CommitmentDTO */
         CommitmentDTO: {
@@ -1747,12 +1954,14 @@ export interface components {
             ids: string[];
             /** Remember */
             remember: boolean;
+            sync?: components["schemas"]["SyncRange"] | null;
             target: components["schemas"]["Destination"];
         };
         /** EditMappings */
         EditMappings: {
             /** Keys */
             keys: components["schemas"]["MappingKey"][];
+            sync?: components["schemas"]["SyncRange"] | null;
             target: components["schemas"]["Destination"];
         };
         /** HTTPValidationError */
@@ -1899,6 +2108,27 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** ModelCall */
+        ModelCall: {
+            /** Activity Ids */
+            activity_ids: string[];
+            /**
+             * Duration Ms
+             * @default 0
+             */
+            duration_ms: number;
+            /** Error */
+            error?: string | null;
+            /** Issues */
+            issues?: {
+                [key: string]: string;
+            };
+            /** Location */
+            location?: string | null;
+            metrics?: components["schemas"]["ModelMetrics"];
+            /** Stage */
+            stage: string;
+        };
         /** ModelConfig */
         ModelConfig: {
             /** Max Tokens */
@@ -1907,6 +2137,37 @@ export interface components {
             name: string;
             /** Temperature */
             temperature: number | null;
+        };
+        /** ModelMetrics */
+        ModelMetrics: {
+            /**
+             * Attempts
+             * @default 0
+             */
+            attempts: number;
+            /** Error */
+            error?: string | null;
+            /** Errors */
+            errors?: string[];
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /** Max Tokens */
+            max_tokens?: number | null;
+            /** Model */
+            model?: string | null;
+            /** Output Tokens */
+            output_tokens?: number | null;
+            /** Provider */
+            provider?: string | null;
+            /** Status */
+            status?: number | null;
+            /** Temperature */
+            temperature?: number | null;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
         };
         /** ModelRef */
         ModelRef: {
@@ -2328,6 +2589,11 @@ export interface components {
             id: string;
             target: components["schemas"]["Destination"] | null;
         };
+        /** RunKey */
+        RunKey: {
+            /** Id */
+            id: string;
+        };
         /** RunTotals */
         RunTotals: {
             /** Average Ms */
@@ -2444,6 +2710,13 @@ export interface components {
             /** Tls Fingerprint */
             tls_fingerprint: string | null;
         };
+        /** SyncRange */
+        SyncRange: {
+            /** End */
+            end?: number | null;
+            /** Start */
+            start?: number | null;
+        };
         /** ToolTotals */
         ToolTotals: {
             /** Average Ms */
@@ -2462,6 +2735,11 @@ export interface components {
             running: number;
             /** Success */
             success: number;
+        };
+        /** TraceSetting */
+        TraceSetting: {
+            /** Enabled */
+            enabled: boolean;
         };
         /** Turn */
         Turn: {
@@ -4553,6 +4831,39 @@ export interface operations {
             };
         };
     };
+    classification_detail_api_v1_settings_classification_detail_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunKey"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     correct_activity_api_v1_settings_classification_labels__activity_id__put: {
         parameters: {
             query?: never;
@@ -4575,6 +4886,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManualLabel"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    classification_monitor_api_v1_settings_classification_monitor_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClassificationFilter"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationPage"];
                 };
             };
             /** @description Validation Error */
@@ -4624,6 +4968,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClassificationState"];
+                };
+            };
+        };
+    };
+    classification_trace_api_v1_settings_classification_trace_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TraceSetting"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClassificationState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

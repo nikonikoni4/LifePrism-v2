@@ -12,6 +12,14 @@ def app_key(name: str) -> str:
     return name.strip().casefold().removesuffix(".exe").strip()
 
 
+def clean_title(title: str) -> str:
+    return _TAB_SUFFIX.sub("", title.strip()).strip()
+
+
+def entry_key(app: str, title: str, multi: bool) -> tuple[str, str]:
+    return (app_key(app), clean_title(title).casefold() if multi else "")
+
+
 @dataclass(frozen=True, slots=True)
 class Category:
     id: str
@@ -58,7 +66,7 @@ def clean(
     key: str, seq: int, app: str, title: str, seconds: int, minimum: int, multipurpose: set[str]
 ) -> Item | None:
     app = app_key(app)
-    title = _TAB_SUFFIX.sub("", title.strip()).strip()
+    title = clean_title(title)
     multi = app in multipurpose
     if not app or seconds < minimum or (multi and not title):
         return None

@@ -140,6 +140,12 @@ class ClassificationState(LocalModel):
     failed: int
     classified: int
     error: str | None
+    retrying: int
+    last_checked: str | None
+    last_run: str | None
+    last_result: str | None
+    trace_enabled: bool
+    monitor_error: str | None
 
 
 class CaptureSettings(LocalModel):

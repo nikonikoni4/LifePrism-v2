@@ -170,6 +170,7 @@ export function ChatPanel({
       aria-modal={modal || undefined}
       aria-label={`与${botName}聊天`}
       className="chat-panel"
+      data-media-paste-ignore="true"
       hidden={closed}
       data-view={view}
       data-phase={phase}

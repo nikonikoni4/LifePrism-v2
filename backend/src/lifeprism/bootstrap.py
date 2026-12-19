@@ -354,6 +354,7 @@ class AppContainer:
                 chat_settings=LocalChatSettingsStore(preferences, settings.paths.agent_dir),
                 classification=ClassificationWorker(
                     preferences,
+                    settings.paths.data_dir,
                     lambda prompt, permitted: models.complete(
                         prompt, classification=True, permitted=permitted
                     ),
