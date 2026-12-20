@@ -15,7 +15,7 @@ final class SessionIndexTests: XCTestCase {
         XCTAssertEqual(turn.question, "今天做了什么？")
         XCTAssertEqual(turn.answer, "你读了书。")
         XCTAssertThrowsError(try SessionIndex(bytes: Data(data.dropLast())))
-        let newer = String(decoding: data, as: UTF8)
+        let newer = String(decoding: data, as: UTF8.self)
             .replacingOccurrences(of: "\"format_version\":1", with: "\"format_version\":2")
         XCTAssertThrowsError(try SessionIndex(bytes: Data(newer.utf8)))
     }
