@@ -71,12 +71,12 @@ struct RootTabView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
 
                 if !isKeyboardVisible {
                     CustomTabBar(store: store, voice: voice)
                 }
             }
+            .background(palette.base.ignoresSafeArea())
 
             if let toast = store.toastMessage, !toast.isEmpty {
                 toastBanner(toast)

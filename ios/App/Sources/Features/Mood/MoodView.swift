@@ -10,6 +10,7 @@ struct MoodView: View {
     @StateObject private var vm: MoodViewModel
     @FocusState private var isNoteFocused: Bool
 
+    @State private var presentStep: Int = 1
     @State private var showingLexiconSheet = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showingCameraPicker = false
@@ -40,12 +41,14 @@ struct MoodView: View {
             }
 
             if vm.mode == .present {
+                presentStepBar
                 presentSensoryBody
             } else {
                 MoodRecordView(store: store, vm: vm)
             }
         }
         .background(palette.base.ignoresSafeArea())
+        .toolbarBackground(palette.base, for: .navigationBar)
         .navigationTitle("心情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -63,6 +66,10 @@ struct MoodView: View {
             await vm.load(store: store)
         }
         .onChange(of: vm.mode) { _ in
+            isNoteFocused = false
+            dismissKeyboard()
+        }
+        .onChange(of: presentStep) { _ in
             isNoteFocused = false
             dismissKeyboard()
         }
@@ -139,6 +146,7 @@ struct MoodView: View {
                 Button("取消编辑") {
                     isNoteFocused = false
                     dismissKeyboard()
+                    presentStep = 1
                     vm.cancelEditing(store: store)
                 }
                 .font(.caption.weight(.semibold))
@@ -150,47 +158,100 @@ struct MoodView: View {
         .background(palette.base)
     }
 
-    // MARK: - Present View (Adaptive Mood Atmosphere + Score Slider + Chips + Note)
+    private var presentStepBar: some View {
+        let steps: [(Int, String)] = [(1, "感受此刻"), (2, "情绪标签"), (3, "记录与图片")]
+        return HStack(spacing: 8) {
+            ForEach(steps, id: \.0) { num, title in
+                let isActive = presentStep == num
+                let isDone = presentStep > num
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        presentStep = num
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        ZStack {
+                            Circle()
+                                .fill(isActive ? palette.brand : (isDone ? palette.brand.opacity(0.22) : palette.soft))
+                                .frame(width: 20, height: 20)
+                            if isDone {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(palette.brand)
+                            } else {
+                                Text("\(num)")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(isActive ? palette.onBrand : palette.mute)
+                                    .monospacedDigit()
+                            }
+                        }
+                        Text(title)
+                            .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
+                            .foregroundColor(isActive ? palette.ink : palette.mute)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .fill(isActive ? palette.card : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+    }
 
+    // MARK: - 3-Step Present View (Mirrors Windows MoodPage Present Flow)
+
+    @ViewBuilder
     private var presentSensoryBody: some View {
+        switch presentStep {
+        case 1:
+            step1ScoreBody
+        case 2:
+            step2TagsBody
+        default:
+            step3NoteAndMediaBody
+        }
+    }
+
+    // MARK: Step 1 — Sensory Atmosphere Score Slider
+
+    private var step1ScoreBody: some View {
         let atm = MoodColorScale.atmosphere(for: vm.clampedScoreInt)
 
         return ScrollView(showsIndicators: false) {
-            VStack(spacing: 16) {
-                // 1. Sensory Atmosphere Score Card (mirrors Windows MoodPage Present View)
-                VStack(spacing: 16) {
+            VStack(spacing: 20) {
+                VStack(spacing: 26) {
                     if vm.editingEntry != nil {
                         Text("正在编辑历史心情记录")
                             .font(.caption.weight(.semibold))
                             .foregroundColor(atm.primaryInk)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 5)
                             .background(Capsule().fill(Color.white.opacity(0.2)))
                     }
 
-                    // Luminous floating score readout
-                    HStack(alignment: .center, spacing: 14) {
+                    VStack(spacing: 8) {
                         Text("\(vm.clampedScoreInt)")
-                            .font(.system(size: 56, weight: .regular, design: .serif))
+                            .font(.system(size: 72, weight: .regular, design: .serif))
                             .monospacedDigit()
                             .foregroundColor(atm.primaryInk)
 
-                        Rectangle()
-                            .fill(atm.primaryInk.opacity(0.32))
-                            .frame(width: 1, height: 34)
+                        Text(atm.label)
+                            .font(.system(size: 22, weight: .medium, design: .serif))
+                            .foregroundColor(atm.primaryInk)
 
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(atm.label)
-                                .font(.system(size: 20, weight: .medium, design: .serif))
-                                .foregroundColor(atm.primaryInk)
-                            Text("拖动下方滑块感受此刻情绪")
-                                .font(.system(size: 12))
-                                .foregroundColor(atm.secondaryInk)
-                        }
+                        Text("拖动下方滑块感受此刻情绪")
+                            .font(.system(size: 13))
+                            .foregroundColor(atm.secondaryInk)
                     }
-                    .padding(.top, 8)
+                    .padding(.top, 16)
 
-                    VStack(spacing: 6) {
+                    VStack(spacing: 10) {
                         Slider(value: $vm.score, in: 0...100, step: 1)
                             .tint(atm.isDarkBackground ? .white : atm.accent)
 
@@ -201,38 +262,13 @@ struct MoodView: View {
                             Spacer()
                             Text("非常愉快")
                         }
-                        .font(.system(size: 11))
+                        .font(.system(size: 11.5))
                         .foregroundColor(atm.secondaryInk)
                     }
-
-                    if vm.editingEntry == nil {
-                        Button {
-                            Task { await vm.saveEntry(quickOnly: true, store: store) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 12))
-                                Text("仅记分快速保存")
-                                    .font(.system(size: 13.5, weight: .semibold))
-                            }
-                            .foregroundColor(atm.primaryInk)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 9)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(Color.white.opacity(atm.isDarkBackground ? 0.16 : 0.45))
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .stroke(atm.primaryInk.opacity(0.25), lineWidth: 0.8)
-                                    )
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(vm.isSaving)
-                    }
+                    .padding(.top, 8)
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 22)
+                .padding(.horizontal, 22)
+                .padding(.vertical, 32)
                 .frame(maxWidth: .infinity)
                 .background(
                     ZStack {
@@ -243,15 +279,101 @@ struct MoodView: View {
                         )
                         Circle()
                             .fill(atm.glow.opacity(0.45))
-                            .frame(width: 220, height: 220)
-                            .blur(radius: 42)
-                            .offset(x: 70, y: -40)
+                            .frame(width: 240, height: 240)
+                            .blur(radius: 44)
+                            .offset(x: 75, y: -50)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .shadow(color: palette.cardShadow, radius: 12, x: 0, y: 4)
+                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                    .shadow(color: palette.cardShadow, radius: 14, x: 0, y: 5)
                 )
 
-                // 2. Mood Words Multi-Select Card
+                VStack(spacing: 10) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            presentStep = 2
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text("继续选择心情词")
+                                .font(.system(size: 16, weight: .semibold))
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .foregroundColor(palette.onBrand)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(palette.brand)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    if vm.editingEntry == nil {
+                        Button {
+                            Task {
+                                await vm.saveEntry(quickOnly: true, store: store)
+                                presentStep = 1
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "bolt.fill")
+                                    .font(.system(size: 12.5))
+                                Text("仅记分快速保存")
+                                    .font(.system(size: 14.5, weight: .medium))
+                            }
+                            .foregroundColor(palette.brand)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(palette.soft)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.isSaving)
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+            .padding(.bottom, 26)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    // MARK: Step 2 — Mood Words & Influence Factors
+
+    private var step2TagsBody: some View {
+        let style = MoodColorScale.style(for: vm.clampedScoreInt)
+
+        return ScrollView(showsIndicators: false) {
+            VStack(spacing: 16) {
+                // Compact current score summary pill
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { presentStep = 1 }
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle().fill(style.accent).frame(width: 9, height: 9)
+                        Text("\(vm.clampedScoreInt) 分 · \(style.label)")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(palette.ink)
+                            .monospacedDigit()
+                        Spacer()
+                        Text("调整分值")
+                            .font(.caption)
+                            .foregroundColor(palette.brand)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(palette.card)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // Mood Words Card
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("此刻心情词")
@@ -327,7 +449,7 @@ struct MoodView: View {
                         .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
                 )
 
-                // 3. Mood Factors Multi-Select Card
+                // Mood Factors Card
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("影响因素")
@@ -393,7 +515,85 @@ struct MoodView: View {
                         .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
                 )
 
-                // 4. Note, Photos (Apple Journal Collage) & Timestamp Card
+                // Step 2 Navigation Bar
+                HStack(spacing: 10) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { presentStep = 1 }
+                    } label: {
+                        Text("上一步")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(palette.ink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(palette.card)
+                            )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { presentStep = 3 }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("下一步")
+                                .font(.system(size: 15.5, weight: .semibold))
+                            Image(systemName: "arrow.right")
+                                .font(.system(size: 13.5, weight: .semibold))
+                        }
+                        .foregroundColor(palette.onBrand)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(palette.brand)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 26)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    // MARK: Step 3 — Note, Photos (Apple Journal Collage) & Timestamp
+
+    private var step3NoteAndMediaBody: some View {
+        let style = MoodColorScale.style(for: vm.clampedScoreInt)
+
+        return ScrollView(showsIndicators: false) {
+            VStack(spacing: 16) {
+                // Compact summary pill of Step 1 & Step 2
+                HStack(spacing: 8) {
+                    Circle().fill(style.accent).frame(width: 9, height: 9)
+                    Text("\(vm.clampedScoreInt) 分")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(palette.ink)
+                        .monospacedDigit()
+                    if !vm.selectedWords.isEmpty {
+                        Text("·")
+                            .foregroundColor(palette.mute)
+                        Text(vm.selectedWords.prefix(3).joined(separator: " · "))
+                            .font(.system(size: 13.5))
+                            .foregroundColor(palette.text)
+                            .lineLimit(1)
+                    } else {
+                        Text("· \(style.label)")
+                            .font(.system(size: 13.5))
+                            .foregroundColor(palette.mute)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.card)
+                )
+
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Text("记录与图片")
@@ -444,7 +644,7 @@ struct MoodView: View {
                             .font(.system(size: 14.5))
                             .foregroundColor(palette.text)
                             .scrollContentBackground(.hidden)
-                            .frame(minHeight: 88)
+                            .frame(minHeight: 100)
                     }
                     .padding(8)
                     .background(
@@ -452,7 +652,6 @@ struct MoodView: View {
                             .fill(palette.base)
                     )
 
-                    // Prominent dual media buttons (Gallery multi-select + Camera)
                     HStack(spacing: 10) {
                         let attachingPhoto = vm.isAttachingPhoto
                         let brandColor = palette.brand
@@ -518,11 +717,39 @@ struct MoodView: View {
                     )
                     .font(.system(size: 14))
                     .foregroundColor(palette.text)
+                }
+                .padding(16)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(palette.card)
+                        .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
+                )
+
+                // Step 3 Navigation & Save Bar
+                HStack(spacing: 10) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { presentStep = 2 }
+                    } label: {
+                        Text("上一步")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(palette.ink)
+                            .frame(width: 104, height: 48)
+                            .background(
+                                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                    .fill(palette.card)
+                            )
+                    }
+                    .buttonStyle(.plain)
 
                     Button {
                         isNoteFocused = false
                         dismissKeyboard()
-                        Task { await vm.saveEntry(quickOnly: false, store: store) }
+                        Task {
+                            await vm.saveEntry(quickOnly: false, store: store)
+                            if vm.errorBanner == nil {
+                                presentStep = 1
+                            }
+                        }
                     } label: {
                         HStack {
                             Spacer()
@@ -537,20 +764,13 @@ struct MoodView: View {
                         .foregroundColor(palette.onBrand)
                         .frame(height: 48)
                         .background(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
                                 .fill(palette.brand)
                         )
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isSaving)
-                    .padding(.top, 4)
                 }
-                .padding(16)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(palette.card)
-                        .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
-                )
             }
             .padding(.horizontal, 16)
             .padding(.top, 6)

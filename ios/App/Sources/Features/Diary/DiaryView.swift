@@ -49,6 +49,7 @@ struct DiaryView: View {
             }
         }
         .background(palette.diaryCanvas.ignoresSafeArea())
+        .toolbarBackground(palette.diaryCanvas, for: .navigationBar)
         .navigationTitle("日记")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -443,7 +444,9 @@ struct DiaryView: View {
         let hasAttachments = !vm.attachments.isEmpty
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 16) {
+                topMoodPillStrip
+
                 if hasAttachments {
                     JournalPhotoCollageView(
                         attachments: vm.attachments,
@@ -493,11 +496,9 @@ struct DiaryView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-
-                linkedMoodBar
             }
             .padding(.horizontal, 18)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
         }
         .scrollDismissesKeyboard(.interactively)
     }
@@ -789,51 +790,86 @@ struct DiaryView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Linked Mood Bar
+    // MARK: - Top Mood Pill Strip (Matches Windows Diary header mood strip)
 
-    private var linkedMoodBar: some View {
-        Button {
-            store.push(
-                .mood(mode: vm.dayMoods.isEmpty ? .present : .record, initialDay: vm.selectedDate)
-            )
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "face.smiling")
-                    .foregroundColor(palette.diaryAccent)
-                if let latest = vm.dayMoods.last {
-                    let words = latest.moodWords.isEmpty
-                        ? MoodColorScale.label(for: latest.score)
-                        : latest.moodWords.prefix(3).joined(separator: " · ")
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("这一天的心情（共 \(vm.dayMoods.count) 次）")
-                            .font(.caption)
-                            .foregroundColor(palette.diaryMute)
-                        Text("\(words) · \(latest.score) 分")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundColor(palette.diaryInk)
-                    }
-                } else {
-                    Text("记录这一天的心情")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(palette.diaryInk)
+    private var topMoodPillStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: "face.smiling")
+                        .font(.system(size: 12.5))
+                    Text("当日心情")
+                        .font(.system(size: 12.5, weight: .medium))
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption)
+                .foregroundColor(palette.diaryMute)
+
+                ForEach(vm.dayMoods.reversed()) { entry in
+                    let style = MoodColorScale.style(for: entry.score)
+                    let words = entry.moodWords.isEmpty
+                        ? style.label
+                        : entry.moodWords.prefix(2).joined(separator: " · ")
+                    let clock = DateFormatters.localClockString(fromUtcIso: entry.occurredAt)
+
+                    Button {
+                        store.push(.mood(mode: .record, initialDay: vm.selectedDate))
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(style.accent)
+                                .frame(width: 7, height: 7)
+                            Text("\(entry.score)")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(palette.diaryInk)
+                                .monospacedDigit()
+                            Text(words)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(palette.diaryInk)
+                                .lineLimit(1)
+                            if !clock.isEmpty {
+                                Text(clock)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(palette.diaryMute)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(palette.diarySurface)
+                                .overlay(
+                                    Capsule(style: .continuous)
+                                        .stroke(palette.diaryBorder, lineWidth: 0.7)
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    store.push(.mood(mode: .present, initialDay: vm.selectedDate))
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(vm.dayMoods.isEmpty ? "记一笔心情" : "再记一笔")
+                            .font(.system(size: 12.5, weight: .medium))
+                    }
                     .foregroundColor(palette.diaryMute)
-            }
-            .padding(13)
-            .background(
-                RoundedRectangle(cornerRadius: 15, style: .continuous)
-                    .fill(palette.diarySurface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .stroke(palette.diaryBorder, lineWidth: 0.8)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule(style: .continuous)
+                            .strokeBorder(
+                                palette.diaryBorder,
+                                style: StrokeStyle(lineWidth: 1, dash: [3.5, 2.5])
+                            )
                     )
-            )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.vertical, 2)
         }
-        .buttonStyle(.plain)
-        .padding(.top, 6)
     }
 
     private func endEditingFocus() {
