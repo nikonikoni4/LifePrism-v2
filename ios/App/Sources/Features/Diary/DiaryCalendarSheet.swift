@@ -175,6 +175,7 @@ struct DiaryCalendarSheet: View {
                                 )
                             }
                             .buttonStyle(.plain)
+                            .disabled(dateKey > today)
                         } else {
                             Color.clear.frame(height: 44)
                         }

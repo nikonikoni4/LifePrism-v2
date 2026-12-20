@@ -2,6 +2,23 @@
 
 Native iOS client (`SwiftUI` + local `SQLite`). Open this directory directly in Xcode on macOS.
 
+## iOS 界面开发流程（每个模块单独确认）
+
+新增或改版 iOS 界面、交互时，先交付可操作的 HTML 原型，等用户确认该模块的界面和交互后，再写对应的 SwiftUI。根目录要求的计划确认与原型确认分开进行。
+
+1. **先看两端实现。** 查找 `desktop/renderer/features/`、相关 `spaces/` 和 `ios/App/Sources/` 中的现有页面及组件。列出要继承的桌面交互、手机端需要调整的布局，以及用户要求保留的 iOS 能力和入口位置。
+2. **先做可交互 HTML。** 将临时原型放在仓库根目录 `.scratch/` 下，用虚构数据，给每个模块提供可直接打开的入口。让用户能在手机宽度下走完主要路径，包括返回、修改和保存。按场景覆盖空态、异常和关键手势，不用静态截图代替交互。
+3. **随原型说明实现差异。** 逐项写清「原型做了什么、哪些地方简化或模拟了、正式开发参考哪个 Desktop 文件及组件、iOS 复用什么或如何适配」。写到具体路径和符号，说明应对齐的行为。没有桌面对照的原生交互单独注明。
+4. **验证并交给用户试用。** 用窄屏和常用手机尺寸实际操作，检查遮挡、滚动和触控。提供原型链接、试用路径、简化项和未验证项。按反馈更新原型并重新确认。计划获批、其他模块通过或用户未回复，都不能代替本模块的原型确认。
+5. **按确认版本实现并回验。** 只修改已确认的模块，原型中用于演示跳转的浏览页、全局导航等不随之改版。保留现有数据保护逻辑。按相同路径核对原生实现，影响已确认交互的变更先回到原型。
+
+## iOS 交付与真机验收
+
+1. 除非用户另有指定，直接在本地 `main` 分支修改并运行相关检查。核对远端进度，只提交本次变更，推送到项目 GitHub 仓库的 `origin/main`，不强制推送。
+2. 在刚推送的分支触发 `.github/workflows/ios-build.yml`（默认 Release），确认运行的 `headSha` 与提交一致。等待 Swift 测试和 Xcode 构建完成。失败时排查并修复本次改动导致的问题，推送后重新打包。
+3. 从该次成功运行下载 `LifePrism-unsigned-ipa`，把未签名 IPA 放到仓库根目录 `.scratch/ipa/`。保留已有包，可用提交短哈希区分版本。检查 IPA 包结构、可执行文件与应用标识。不要把 IPA、临时文件或真实数据提交到 Git。
+4. 向用户提供 IPA 的本地链接、提交、构建链接、检查结果和本次真机试用要点。**用户自行签名安装并在 iOS 设备上确认。** Agent 不代装，不将构建成功写成真机验收通过。
+
 ## Architecture & Module Boundaries
 
 `ios/Packages/LifePrismCore/` mirrors the Windows Modular Monolith + Hexagonal Architecture (`backend/src/lifeprism/`) with **SwiftPM multi-target compile-time dependency boundaries** (13 library targets + 1 test target):

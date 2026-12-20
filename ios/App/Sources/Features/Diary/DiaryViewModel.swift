@@ -116,21 +116,10 @@ final class DiaryViewModel: ObservableObject {
     }
 
     func handleTextEdited(_ newValue: String) {
-        if !utf8Equal(newValue, lastLoadedContent) {
-            hasUnsavedEdits = true
-            draftRevision += 1
-        } else {
-            hasUnsavedEdits = false
-        }
-    }
-
-    func insertMarkdownSnippet(_ before: String, after: String = "", placeholder: String = "") {
-        if contentText.isEmpty || contentText.hasSuffix("\n") {
-            contentText += before + placeholder + after
-        } else {
-            contentText += (before.hasPrefix("\n") ? "" : "\n") + before + placeholder + after
-        }
-        handleTextEdited(contentText)
+        guard !utf8Equal(contentText, newValue) else { return }
+        contentText = newValue
+        hasUnsavedEdits = !utf8Equal(newValue, lastLoadedContent)
+        draftRevision += 1
     }
 
     func load(store: AppStore, forceResetDraft: Bool = false) async {

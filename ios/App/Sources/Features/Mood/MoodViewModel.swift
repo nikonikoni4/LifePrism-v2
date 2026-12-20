@@ -66,6 +66,28 @@ final class MoodViewModel: ObservableObject {
     init(initialMode: MoodScreenMode, initialDay: String?) {
         self.mode = initialMode
         self.filterDate = initialDay ?? ""
+        if initialMode == .present { prepareNewEntry(day: initialDay) }
+    }
+
+    func prepareNewEntry(day: String?) {
+        occurredAtDate = Date()
+        occurredAtTouched = false
+        errorBanner = nil
+        if let day, !day.isEmpty {
+            do {
+                occurredAtDate = try MoodEntry.dateForLocalDay(day)
+                occurredAtTouched = true
+            } catch {
+                errorBanner = error.localizedDescription
+                return
+            }
+        }
+        mode = .present
+    }
+
+    var hasDraft: Bool {
+        editingEntry != nil || !selectedWords.isEmpty || !selectedFactors.isEmpty
+            || !note.isEmpty || !draftAttachments.isEmpty
     }
 
     var clampedScoreInt: Int64 {
@@ -150,21 +172,19 @@ final class MoodViewModel: ObservableObject {
         }
     }
 
-    func saveEntry(quickOnly: Bool, store: AppStore) async {
-        guard !isSaving else { return }
+    func saveEntry(store: AppStore) async -> Bool {
+        guard !isSaving, !isAttachingPhoto else { return false }
         isSaving = true
         errorBanner = nil
         defer { isSaving = false }
 
         let finalScore = clampedScoreInt
-        let finalWords = quickOnly ? [] : selectedWords
-        let finalFactors = quickOnly ? [] : selectedFactors
-        let finalNote = quickOnly ? "" : note
+        let finalWords = selectedWords
+        let finalFactors = selectedFactors
+        let finalNote = note
 
         let occurredIso: String?
-        if quickOnly {
-            occurredIso = nil
-        } else if let editing = editingEntry {
+        if let editing = editingEntry {
             occurredIso = occurredAtTouched
                 ? DateFormatters.dateToUtcMicrosIso(occurredAtDate)
                 : editing.occurredAt
@@ -215,14 +235,19 @@ final class MoodViewModel: ObservableObject {
                 await load(store: store)
                 store.showToast("已保存心情 · \(finalScore) \(MoodColorScale.label(for: finalScore))")
             }
+            return true
         } catch {
             errorBanner = error.localizedDescription
             store.logs.append("Save mood entry error: \(error.localizedDescription)")
+            return false
         }
     }
 
     func beginEditing(_ entry: MoodEntry, store: AppStore) async {
         await cleanupAbandonedDraftMediaIfNeeded(store: store)
+        draftAttachments = []
+        draftThumbnails = [:]
+        draftLocalPresentShas = []
         editingEntry = entry
         score = Double(entry.score)
         selectedWords = entry.moodWords
@@ -270,7 +295,8 @@ final class MoodViewModel: ObservableObject {
             let colorHex = MoodColorScale.style(for: clampedScoreInt).accentHex
             await createWord(name: trimmed, colorHex: colorHex, suggestedScore: clampedScoreInt, store: store)
         }
-        if !selectedWords.contains(where: { utf8Equal($0, trimmed) }) {
+        if words.contains(where: { utf8Equal($0.name, trimmed) }),
+           !selectedWords.contains(where: { utf8Equal($0, trimmed) }) {
             selectedWords.append(trimmed)
         }
     }
@@ -281,7 +307,8 @@ final class MoodViewModel: ObservableObject {
         if !factors.contains(where: { utf8Equal($0.name, trimmed) }) {
             await createFactor(name: trimmed, store: store)
         }
-        if !selectedFactors.contains(where: { utf8Equal($0, trimmed) }) {
+        if factors.contains(where: { utf8Equal($0.name, trimmed) }),
+           !selectedFactors.contains(where: { utf8Equal($0, trimmed) }) {
             selectedFactors.append(trimmed)
         }
     }

@@ -1,114 +1,78 @@
 import LifePrismShared
-import MediaContext
 import MoodContext
-import PhotosUI
 import SwiftUI
-import UIKit
 
 struct MoodView: View {
     @ObservedObject var store: AppStore
     @StateObject private var vm: MoodViewModel
-    @FocusState private var isNoteFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
-    @State private var presentStep: Int = 1
+    private let initialMode: MoodScreenMode
+    private let initialDay: String?
+    @State private var sourceTab: AppTab?
+    @State private var fromTimeline = false
     @State private var showingLexiconSheet = false
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var showingCameraPicker = false
-    @State private var newWordText = ""
-    @State private var newFactorText = ""
-    @State private var showingAddWordField = false
-    @State private var showingAddFactorField = false
-
-    private var palette: LifePrismPalette { store.palette }
+    @State private var showingComposer = false
+    @State private var confirmLeave = false
+    @State private var leavingForRecords = false
+    @State private var scene = MoodScene.curtain
+    @State private var dragging = false
+    @State private var interacted = false
+    @State private var sealedAt = Date.distantPast
+    @StateObject private var sound = MoodSound()
+    @AppStorage("lifeprism.mood.soundEnabled") private var soundEnabled = true
 
     init(store: AppStore, initialMode: MoodScreenMode, initialDay: String?) {
         self.store = store
+        self.initialMode = initialMode
+        self.initialDay = initialDay
         self._vm = StateObject(wrappedValue: MoodViewModel(initialMode: initialMode, initialDay: initialDay))
     }
 
+    private var wash: MoodWash { MoodWash(scene, score: vm.score) }
+    private var busy: Bool { vm.isSaving || vm.isAttachingPhoto }
+    private var paused: Bool {
+        scenePhase != .active || sourceTab != store.selectedTab || showingComposer || showingLexiconSheet || confirmLeave
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            modeHeaderBar
-
-            if let err = vm.errorBanner {
-                Text(err)
-                    .font(.caption)
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Color(lpHex: "#b44843"))
-            }
-
-            if vm.mode == .present {
-                presentStepBar
-                presentSensoryBody
+        Group {
+            if vm.mode == .record {
+                MoodRecordView(store: store, vm: vm, back: leaveTimeline, add: newFromTimeline,
+                               edit: editEntry, manage: { showingLexiconSheet = true })
             } else {
-                MoodRecordView(store: store, vm: vm)
+                present
             }
         }
-        .background(palette.base.ignoresSafeArea())
-        .toolbarBackground(palette.base, for: .navigationBar)
-        .navigationTitle("心情")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                Button {
-                    showingLexiconSheet = true
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .foregroundColor(palette.brand)
-                }
-                .accessibilityLabel("管理心情词与影响因素词库")
-            }
-        }
+        .toolbar(.hidden, for: .navigationBar)
+        .environment(\.colorScheme, .light)
+        .onAppear { if sourceTab == nil { sourceTab = store.selectedTab } }
+        .onDisappear { sound.stop() }
+        .onChange(of: store.selectedTab) { _ in sound.stop() }
+        .onChange(of: scenePhase) { if $0 != .active { sound.stop() } }
         .task(id: "\(store.dataVersion)-\(store.blobRefreshToken)") {
             await vm.load(store: store)
         }
-        .onChange(of: vm.mode) { _ in
-            isNoteFocused = false
-            dismissKeyboard()
+        .sheet(isPresented: $showingComposer) {
+            MoodComposer(store: store, vm: vm, close: { showingComposer = false }, save: { save() })
+                .environment(\.colorScheme, .light)
         }
-        .onChange(of: presentStep) { _ in
-            isNoteFocused = false
-            dismissKeyboard()
-        }
-        .onDisappear {
-            isNoteFocused = false
-            dismissKeyboard()
-        }
-        .onChange(of: selectedPhotoItems) { newItems in
-            guard !newItems.isEmpty else { return }
-            let picked = newItems
-            selectedPhotoItems = []
-            Task { @MainActor in
-                var payloads: [Data] = []
-                for item in picked {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        payloads.append(data)
-                    }
-                }
-                if !payloads.isEmpty {
-                    await vm.attachDraftPhotos(rawDataList: payloads, store: store)
-                }
+        .alert("保存当前心情？", isPresented: $confirmLeave) {
+            Button("保存") { save(thenLeave: true) }
+            Button("放弃修改", role: .destructive) {
+                vm.cancelEditing(store: store)
+                leavePresent()
             }
-        }
-        .sheet(isPresented: $showingCameraPicker) {
-            CameraImagePickerSheet(
-                onCapture: { data in
-                    showingCameraPicker = false
-                    Task { await vm.attachDraftPhoto(rawData: data, store: store) }
-                },
-                onCancel: {
-                    showingCameraPicker = false
-                }
-            )
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(vm.editingEntry == nil ? "放弃后会清理这次新记录的草稿图片。" : "已有记录的图片增删已单独保存。")
         }
         .sheet(isPresented: $showingLexiconSheet) {
             MoodLexiconSheet(
                 words: vm.words,
                 factors: vm.factors,
-                palette: palette,
+                palette: .forPhase(.day),
                 onCreateWord: { name, color, score in
                     Task { await vm.createWord(name: name, colorHex: color, suggestedScore: score, store: store) }
                 },
@@ -131,652 +95,203 @@ struct MoodView: View {
                     showingLexiconSheet = false
                 }
             )
+            .environment(\.colorScheme, .light)
         }
     }
 
-    private var modeHeaderBar: some View {
-        HStack(spacing: 10) {
-            Picker("模式", selection: $vm.mode) {
-                Text("心境").tag(MoodScreenMode.present)
-                Text("记录 (\(vm.entries.count))").tag(MoodScreenMode.record)
-            }
-            .pickerStyle(.segmented)
+    private var present: some View {
+        ZStack {
+            MoodSensoryCanvas(
+                scene: scene, wash: wash, score: vm.score, showCue: !interacted,
+                paused: paused, sealedAt: sealedAt,
+                onScore: adjustScore, onDragging: { dragging = $0 }
+            )
+            .disabled(busy)
 
-            if vm.editingEntry != nil && vm.mode == .present {
-                Button("取消编辑") {
-                    isNoteFocused = false
-                    dismissKeyboard()
-                    presentStep = 1
-                    vm.cancelEditing(store: store)
+            VStack(spacing: 0) {
+                header
+                if let error = vm.errorBanner {
+                    Text(error).font(.footnote).foregroundColor(.red).padding(.horizontal)
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundColor(palette.danger)
+                if vm.occurredAtTouched {
+                    let day = DateFormatters.localDateString(from: vm.occurredAtDate)
+                    if day != todayLocalDateString() {
+                        Text("\(DateFormatters.chineseShortDate(day)) · 补记")
+                            .font(.footnote).foregroundColor(.secondary).padding(.top, 14)
+                    }
+                }
+                Spacer()
+                readout
+                actions
             }
+            .foregroundColor(Color(lpHex: "292925"))
+            .buttonStyle(.plain)
+            .disabled(busy)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(palette.base)
+        .background(wash.top.ignoresSafeArea())
+        .accessibilityIdentifier("mood.present")
     }
 
-    private var presentStepBar: some View {
-        let steps: [(Int, String)] = [(1, "感受此刻"), (2, "情绪标签"), (3, "记录与图片")]
-        return HStack(spacing: 8) {
-            ForEach(steps, id: \.0) { num, title in
-                let isActive = presentStep == num
-                let isDone = presentStep > num
+    private var header: some View {
+        HStack(spacing: 0) {
+            Button { requestLeave(records: fromTimeline) } label: {
+                Image(systemName: "chevron.left").font(.system(size: 20, weight: .medium))
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("返回")
+            ForEach(MoodScene.allCases, id: \.self) { option in
+                let selected = scene == option
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        presentStep = num
-                    }
+                    scene = option
+                    interacted = false
                 } label: {
-                    HStack(spacing: 5) {
-                        ZStack {
-                            Circle()
-                                .fill(isActive ? palette.brand : (isDone ? palette.brand.opacity(0.22) : palette.soft))
-                                .frame(width: 20, height: 20)
-                            if isDone {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundColor(palette.brand)
-                            } else {
-                                Text("\(num)")
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(isActive ? palette.onBrand : palette.mute)
-                                    .monospacedDigit()
-                            }
+                    Text(option.rawValue)
+                        .font(.system(size: 15, weight: selected ? .semibold : .regular))
+                        .tracking(2)
+                        .opacity(selected ? 1 : 0.68)
+                        .frame(width: 55, height: 44)
+                        .overlay(alignment: .bottom) {
+                            if selected { Rectangle().frame(width: 19, height: 1) }
                         }
-                        Text(title)
-                            .font(.system(size: 12.5, weight: isActive ? .semibold : .regular))
-                            .foregroundColor(isActive ? palette.ink : palette.mute)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 11, style: .continuous)
-                            .fill(isActive ? palette.card : Color.clear)
-                    )
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
+            Spacer(minLength: 0)
+            Button { requestLeave(records: true) } label: {
+                Label("记录", systemImage: "clock.arrow.circlepath")
+                    .font(.system(size: 14)).frame(minHeight: 44)
+            }
+            .accessibilityLabel("心情记录")
+            Button { showingLexiconSheet = true } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("管理词库")
         }
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
+        .padding(.horizontal, 6)
+        .frame(height: 56)
+        .opacity(dragging ? 0.35 : 1)
     }
 
-    // MARK: - 3-Step Present View (Mirrors Windows MoodPage Present Flow)
+    private var readout: some View {
+        let descriptor = MoodScene.descriptor(vm.clampedScoreInt)
+        return VStack(spacing: 12) {
+            HStack(spacing: 18) {
+                Text("\(vm.clampedScoreInt)")
+                    .font(.system(size: 61, weight: .regular, design: .serif))
+                    .monospacedDigit()
+                Rectangle().fill(.black.opacity(0.19)).frame(width: 1, height: 28)
+                Text(descriptor.label).tracking(4).font(.system(size: 25, weight: .medium, design: .serif))
+            }
+            Text(interacted ? descriptor.whisper : scene.hint)
+                .font(.system(size: 13)).tracking(0.6)
+                .multilineTextAlignment(.center)
+                .foregroundColor(Color(lpHex: "544e46"))
+                .padding(.horizontal)
+        }
+        .padding(.bottom, 24)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
 
-    @ViewBuilder
-    private var presentSensoryBody: some View {
-        switch presentStep {
-        case 1:
-            step1ScoreBody
-        case 2:
-            step2TagsBody
-        default:
-            step3NoteAndMediaBody
+    private var actions: some View {
+        HStack(spacing: 0) {
+            Button {
+                soundEnabled.toggle()
+                if soundEnabled { sound.glide(score: vm.score) } else { sound.stop() }
+            } label: {
+                Image(systemName: soundEnabled ? "speaker.wave.2" : "speaker.slash")
+                    .font(.system(size: 18))
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(soundEnabled ? "关闭环境声" : "开启环境声")
+
+            Button {
+                if !vm.occurredAtTouched && vm.editingEntry == nil { vm.occurredAtDate = Date() }
+                showingComposer = true
+            } label: {
+                Text(vm.hasDraft ? "继续记录" : "记录此刻")
+                    .font(.system(size: 15, weight: .medium)).tracking(2)
+                    .foregroundColor(.white)
+                    .frame(width: 132, height: 46)
+                    .background(Color(lpHex: "2a2926"), in: RoundedRectangle(cornerRadius: 10))
+            }
+            Button { save() } label: {
+                Group {
+                    if vm.isSaving { ProgressView() }
+                    else { Text(vm.editingEntry == nil ? "直接保存" : "更新记录").font(.system(size: 13.5)) }
+                }
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .contentShape(Rectangle())
+            }
+        }
+        .padding(.bottom, 32)
+        .opacity(dragging ? 0.25 : 1)
+        .animation(.easeOut(duration: 0.16), value: dragging)
+    }
+
+    private func adjustScore(_ next: Double) {
+        guard !busy else { return }
+        if soundEnabled && (vm.score != next || !interacted) { sound.glide(score: next) }
+        interacted = true
+        vm.score = next
+    }
+
+    private func newFromTimeline() {
+        fromTimeline = true
+        interacted = false
+        vm.prepareNewEntry(day: vm.filterDate)
+    }
+
+    private func editEntry(_ entry: MoodEntry) {
+        fromTimeline = true
+        interacted = true
+        Task {
+            await vm.beginEditing(entry, store: store)
+            showingComposer = true
         }
     }
 
-    // MARK: Step 1 — Sensory Atmosphere Score Slider
-
-    private var step1ScoreBody: some View {
-        let atm = MoodColorScale.atmosphere(for: vm.clampedScoreInt)
-
-        return ScrollView(showsIndicators: false) {
-            VStack(spacing: 20) {
-                VStack(spacing: 26) {
-                    if vm.editingEntry != nil {
-                        Text("正在编辑历史心情记录")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(atm.primaryInk)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 5)
-                            .background(Capsule().fill(Color.white.opacity(0.2)))
-                    }
-
-                    VStack(spacing: 8) {
-                        Text("\(vm.clampedScoreInt)")
-                            .font(.system(size: 72, weight: .regular, design: .serif))
-                            .monospacedDigit()
-                            .foregroundColor(atm.primaryInk)
-
-                        Text(atm.label)
-                            .font(.system(size: 22, weight: .medium, design: .serif))
-                            .foregroundColor(atm.primaryInk)
-
-                        Text("拖动下方滑块感受此刻情绪")
-                            .font(.system(size: 13))
-                            .foregroundColor(atm.secondaryInk)
-                    }
-                    .padding(.top, 16)
-
-                    VStack(spacing: 10) {
-                        Slider(value: $vm.score, in: 0...100, step: 1)
-                            .tint(atm.isDarkBackground ? .white : atm.accent)
-
-                        HStack {
-                            Text("非常不愉快")
-                            Spacer()
-                            Text("不悲不喜")
-                            Spacer()
-                            Text("非常愉快")
-                        }
-                        .font(.system(size: 11.5))
-                        .foregroundColor(atm.secondaryInk)
-                    }
-                    .padding(.top, 8)
-                }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 32)
-                .frame(maxWidth: .infinity)
-                .background(
-                    ZStack {
-                        LinearGradient(
-                            colors: [atm.bgTop, atm.bgBottom],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                        Circle()
-                            .fill(atm.glow.opacity(0.45))
-                            .frame(width: 240, height: 240)
-                            .blur(radius: 44)
-                            .offset(x: 75, y: -50)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-                    .shadow(color: palette.cardShadow, radius: 14, x: 0, y: 5)
-                )
-
-                VStack(spacing: 10) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            presentStep = 2
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Text("继续选择心情词")
-                                .font(.system(size: 16, weight: .semibold))
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 14, weight: .semibold))
-                        }
-                        .foregroundColor(palette.onBrand)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .fill(palette.brand)
-                        )
-                    }
-                    .buttonStyle(.plain)
-
-                    if vm.editingEntry == nil {
-                        Button {
-                            Task {
-                                await vm.saveEntry(quickOnly: true, store: store)
-                                presentStep = 1
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 12.5))
-                                Text("仅记分快速保存")
-                                    .font(.system(size: 14.5, weight: .medium))
-                            }
-                            .foregroundColor(palette.brand)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(palette.soft)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(vm.isSaving)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 26)
+    private func leaveTimeline() {
+        if initialDay != nil || initialMode == .record {
+            dismiss()
+        } else {
+            fromTimeline = false
+            vm.prepareNewEntry(day: nil)
         }
-        .scrollDismissesKeyboard(.interactively)
     }
 
-    // MARK: Step 2 — Mood Words & Influence Factors
-
-    private var step2TagsBody: some View {
-        let style = MoodColorScale.style(for: vm.clampedScoreInt)
-
-        return ScrollView(showsIndicators: false) {
-            VStack(spacing: 16) {
-                // Compact current score summary pill
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { presentStep = 1 }
-                } label: {
-                    HStack(spacing: 8) {
-                        Circle().fill(style.accent).frame(width: 9, height: 9)
-                        Text("\(vm.clampedScoreInt) 分 · \(style.label)")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(palette.ink)
-                            .monospacedDigit()
-                        Spacer()
-                        Text("调整分值")
-                            .font(.caption)
-                            .foregroundColor(palette.brand)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.card)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                // Mood Words Card
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("此刻心情词")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(palette.ink)
-                        if !vm.selectedWords.isEmpty {
-                            Text("已选 \(vm.selectedWords.count)")
-                                .font(.caption)
-                                .foregroundColor(palette.brand)
-                        }
-                        Spacer()
-                        Button {
-                            showingAddWordField.toggle()
-                        } label: {
-                            Label("自定义", systemImage: "plus")
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(palette.brand)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if showingAddWordField {
-                        HStack(spacing: 8) {
-                            TextField("输入新心情词…", text: $newWordText)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.subheadline)
-                            Button("添加") {
-                                let name = newWordText
-                                newWordText = ""
-                                showingAddWordField = false
-                                Task { await vm.quickAddWord(name: name, store: store) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(palette.brand)
-                            .controlSize(.small)
-                        }
-                    }
-
-                    ChipFlowLayout(spacing: 8) {
-                        ForEach(vm.words) { word in
-                            let selected = vm.selectedWords.contains { utf8Equal($0, word.name) }
-                            let chipColor = Color(lpHex: word.color)
-                            Button {
-                                vm.toggleWord(word.name)
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: MoodColorScale.sfSymbol(for: word.icon))
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(selected ? .white : chipColor)
-                                    Text(word.name)
-                                        .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                                        .foregroundColor(selected ? .white : palette.ink)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(selected ? palette.brand : palette.soft.opacity(0.85))
-                                        .overlay(
-                                            Capsule(style: .continuous)
-                                                .stroke(selected ? palette.brand : chipColor.opacity(0.45), lineWidth: 1)
-                                        )
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(16)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(palette.card)
-                        .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
-                )
-
-                // Mood Factors Card
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("影响因素")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(palette.ink)
-                        if !vm.selectedFactors.isEmpty {
-                            Text("已选 \(vm.selectedFactors.count)")
-                                .font(.caption)
-                                .foregroundColor(palette.brand)
-                        }
-                        Spacer()
-                        Button {
-                            showingAddFactorField.toggle()
-                        } label: {
-                            Label("自定义", systemImage: "plus")
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(palette.brand)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if showingAddFactorField {
-                        HStack(spacing: 8) {
-                            TextField("输入新影响因素…", text: $newFactorText)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.subheadline)
-                            Button("添加") {
-                                let name = newFactorText
-                                newFactorText = ""
-                                showingAddFactorField = false
-                                Task { await vm.quickAddFactor(name: name, store: store) }
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(palette.brand)
-                            .controlSize(.small)
-                        }
-                    }
-
-                    ChipFlowLayout(spacing: 8) {
-                        ForEach(vm.factors) { factor in
-                            let selected = vm.selectedFactors.contains { utf8Equal($0, factor.name) }
-                            Button {
-                                vm.toggleFactor(factor.name)
-                            } label: {
-                                Text(factor.name)
-                                    .font(.system(size: 13.5, weight: selected ? .semibold : .regular))
-                                    .foregroundColor(selected ? palette.onBrand : palette.text)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        Capsule(style: .continuous)
-                                            .fill(selected ? palette.brand : palette.soft)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(16)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(palette.card)
-                        .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
-                )
-
-                // Step 2 Navigation Bar
-                HStack(spacing: 10) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { presentStep = 1 }
-                    } label: {
-                        Text("上一步")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(palette.ink)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 48)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(palette.card)
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { presentStep = 3 }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text("下一步")
-                                .font(.system(size: 15.5, weight: .semibold))
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 13.5, weight: .semibold))
-                        }
-                        .foregroundColor(palette.onBrand)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(palette.brand)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 26)
-        }
-        .scrollDismissesKeyboard(.interactively)
+    private func requestLeave(records: Bool) {
+        leavingForRecords = records
+        if vm.hasDraft { confirmLeave = true }
+        else { leavePresent() }
     }
 
-    // MARK: Step 3 — Note, Photos (Apple Journal Collage) & Timestamp
+    private func leavePresent() {
+        if leavingForRecords { vm.mode = .record }
+        else { dismiss() }
+    }
 
-    private var step3NoteAndMediaBody: some View {
-        let style = MoodColorScale.style(for: vm.clampedScoreInt)
-
-        return ScrollView(showsIndicators: false) {
-            VStack(spacing: 16) {
-                // Compact summary pill of Step 1 & Step 2
-                HStack(spacing: 8) {
-                    Circle().fill(style.accent).frame(width: 9, height: 9)
-                    Text("\(vm.clampedScoreInt) 分")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(palette.ink)
-                        .monospacedDigit()
-                    if !vm.selectedWords.isEmpty {
-                        Text("·")
-                            .foregroundColor(palette.mute)
-                        Text(vm.selectedWords.prefix(3).joined(separator: " · "))
-                            .font(.system(size: 13.5))
-                            .foregroundColor(palette.text)
-                            .lineLimit(1)
-                    } else {
-                        Text("· \(style.label)")
-                            .font(.system(size: 13.5))
-                            .foregroundColor(palette.mute)
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(palette.card)
-                )
-
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("记录与图片")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(palette.ink)
-                        if !vm.draftAttachments.isEmpty {
-                            Text("已选 \(vm.draftAttachments.count) 张")
-                                .font(.caption)
-                                .foregroundColor(palette.brand)
-                        }
-                        Spacer()
-                        if isNoteFocused {
-                            Button("收起键盘") {
-                                isNoteFocused = false
-                                dismissKeyboard()
-                            }
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(palette.brand)
-                        }
-                    }
-
-                    if !vm.draftAttachments.isEmpty {
-                        JournalPhotoCollageView(
-                            attachments: vm.draftAttachments,
-                            thumbnails: vm.draftThumbnails,
-                            localPresentShas: vm.draftLocalPresentShas,
-                            surfaceColor: palette.soft,
-                            muteColor: palette.mute,
-                            allowDelete: true,
-                            compact: true,
-                            onDelete: { att in
-                                Task { await vm.deleteDraftMedia(id: att.id, store: store) }
-                            }
-                        )
-                    }
-
-                    ZStack(alignment: .topLeading) {
-                        if vm.note.isEmpty {
-                            Text("写下触发这种情绪的小事或感受（可选）…")
-                                .font(.system(size: 14.5))
-                                .foregroundColor(palette.mute.opacity(0.75))
-                                .padding(.top, 8)
-                                .padding(.leading, 5)
-                                .allowsHitTesting(false)
-                        }
-                        TextEditor(text: $vm.note)
-                            .focused($isNoteFocused)
-                            .font(.system(size: 14.5))
-                            .foregroundColor(palette.text)
-                            .scrollContentBackground(.hidden)
-                            .frame(minHeight: 100)
-                    }
-                    .padding(8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(palette.base)
-                    )
-
-                    HStack(spacing: 10) {
-                        let attachingPhoto = vm.isAttachingPhoto
-                        let brandColor = palette.brand
-                        let softColor = palette.soft
-                        PhotosPicker(
-                            selection: $selectedPhotoItems,
-                            maxSelectionCount: 9,
-                            matching: .images
-                        ) {
-                            HStack(spacing: 6) {
-                                if attachingPhoto {
-                                    ProgressView().scaleEffect(0.75)
-                                } else {
-                                    Image(systemName: "photo.on.rectangle.angled")
-                                        .font(.system(size: 15, weight: .medium))
-                                }
-                                Text("从相册添加")
-                                    .font(.system(size: 13.5, weight: .medium))
-                            }
-                            .foregroundColor(brandColor)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(softColor)
-                            )
-                        }
-                        .disabled(attachingPhoto)
-
-                        Button {
-                            isNoteFocused = false
-                            dismissKeyboard()
-                            showingCameraPicker = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "camera")
-                                    .font(.system(size: 15, weight: .medium))
-                                Text("拍照记录")
-                                    .font(.system(size: 13.5, weight: .medium))
-                            }
-                            .foregroundColor(palette.brand)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.soft)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(vm.isAttachingPhoto)
-                    }
-
-                    DatePicker(
-                        "记录时间",
-                        selection: Binding(
-                            get: { vm.occurredAtDate },
-                            set: { newDate in
-                                vm.occurredAtDate = newDate
-                                vm.occurredAtTouched = true
-                            }
-                        ),
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                    .font(.system(size: 14))
-                    .foregroundColor(palette.text)
-                }
-                .padding(16)
-                .background(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(palette.card)
-                        .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
-                )
-
-                // Step 3 Navigation & Save Bar
-                HStack(spacing: 10) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) { presentStep = 2 }
-                    } label: {
-                        Text("上一步")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(palette.ink)
-                            .frame(width: 104, height: 48)
-                            .background(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .fill(palette.card)
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        isNoteFocused = false
-                        dismissKeyboard()
-                        Task {
-                            await vm.saveEntry(quickOnly: false, store: store)
-                            if vm.errorBanner == nil {
-                                presentStep = 1
-                            }
-                        }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if vm.isSaving {
-                                ProgressView().tint(palette.onBrand)
-                            } else {
-                                Text(vm.editingEntry == nil ? "保存此刻心情" : "更新心情记录")
-                                    .font(.system(size: 16, weight: .semibold))
-                            }
-                            Spacer()
-                        }
-                        .foregroundColor(palette.onBrand)
-                        .frame(height: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(palette.brand)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(vm.isSaving)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 26)
+    private func save(thenLeave: Bool = false) {
+        guard !busy else { return }
+        let score = vm.score
+        let day = DateFormatters.localDateString(from: vm.occurredAtDate)
+        if vm.occurredAtTouched && day > todayLocalDateString() {
+            vm.errorBanner = "请选择今天或更早的日期。"
+            return
         }
-        .scrollDismissesKeyboard(.interactively)
+        let returnToRecords = fromTimeline || initialDay != nil
+        Task {
+            guard await vm.saveEntry(store: store) else { return }
+            showingComposer = false
+            sealedAt = Date()
+            if soundEnabled && sourceTab == store.selectedTab { sound.seal(score: score) }
+            if !vm.filterDate.isEmpty || initialDay != nil { vm.filterDate = day }
+            if thenLeave { leavePresent() }
+            else if returnToRecords { vm.mode = .record }
+        }
     }
 }
 
@@ -784,6 +299,12 @@ struct MoodView: View {
 
 struct ChipFlowLayout: Layout {
     var spacing: CGFloat = 8
+
+    private func chipSize(_ subview: LayoutSubview, limit: CGFloat) -> CGSize {
+        let size = subview.sizeThatFits(.unspecified)
+        guard size.width > limit, limit > 0 else { return size }
+        return subview.sizeThatFits(ProposedViewSize(width: limit, height: nil))
+    }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
@@ -793,7 +314,7 @@ struct ChipFlowLayout: Layout {
         var maxRowWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = chipSize(subview, limit: maxWidth)
             if currentX + size.width > maxWidth && currentX > 0 {
                 currentY += rowHeight + spacing
                 currentX = 0
@@ -812,7 +333,7 @@ struct ChipFlowLayout: Layout {
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = chipSize(subview, limit: bounds.width)
             if currentX + size.width > bounds.maxX && currentX > bounds.minX {
                 currentY += rowHeight + spacing
                 currentX = bounds.minX

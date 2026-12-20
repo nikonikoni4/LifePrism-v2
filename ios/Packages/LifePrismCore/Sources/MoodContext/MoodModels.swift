@@ -129,6 +129,24 @@ public struct MoodEntry: Sendable, Equatable, Identifiable {
     public var moodWordsJSON: String { serializeMoodTagsJSON(moodWords) }
     public var factorsJSON: String { serializeMoodTagsJSON(factors) }
 
+    /// Combine the selected diary day with the local clock, including on DST transitions.
+    public static func dateForLocalDay(
+        _ day: String, matching clock: Date = Date(), timeZone: TimeZone = .autoupdatingCurrent
+    ) throws -> Date {
+        let bounds = try localDayUtcBounds(dateString: day, timeZone: timeZone)
+        let start = Date(timeIntervalSince1970: Double(try parseUtcMicros(bounds.startUtc)) / 1_000_000)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let time = calendar.dateComponents([.hour, .minute, .second], from: clock)
+        guard let date = calendar.date(
+            bySettingHour: time.hour ?? 0, minute: time.minute ?? 0, second: time.second ?? 0,
+            of: start, matchingPolicy: .nextTimePreservingSmallerComponents
+        ), todayLocalDateString(date: date, timeZone: timeZone) == day else {
+            throw SyncCoreError.validation(code: "INVALID_LOCAL_DATE", detail: "无法在选中日期记录心情")
+        }
+        return date
+    }
+
     public init(
         id: String,
         score: Int64,
