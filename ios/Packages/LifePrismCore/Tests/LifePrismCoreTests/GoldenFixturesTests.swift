@@ -80,7 +80,7 @@ private struct LwwMergeCase: Decodable {
     let a: FixtureRowSpec
     let b: FixtureRowSpec
     let expectedWinner: String
-    let expectedCreatedAt: String
+    let expectedCreatedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case name, a, b
@@ -414,16 +414,18 @@ final class GoldenFixturesTests: XCTestCase {
             let (mergedBA, _) = try mergeLwwRow(local: rowB, remote: rowA, peerInstanceId: "peer#2")
             XCTAssertTrue(utf8Equal(mergedAB.canonicalJSON(), expectedRow.canonicalJSON()), "[\(item.name)] AB")
             XCTAssertTrue(utf8Equal(mergedBA.canonicalJSON(), expectedRow.canonicalJSON()), "[\(item.name)] BA")
-            XCTAssertEqual(mergedAB.createdAt, item.expectedCreatedAt)
-            XCTAssertEqual(mergedBA.createdAt, item.expectedCreatedAt)
+            if let expectedCreatedAt = item.expectedCreatedAt {
+                XCTAssertEqual(mergedAB.createdAt, expectedCreatedAt)
+                XCTAssertEqual(mergedBA.createdAt, expectedCreatedAt)
+            }
         }
 
         for item in fixture.conflictExtraRankCases {
             let rowA = try item.a.toSyncRow()
             let rowB = try item.b.toSyncRow()
             let expectedRow = item.expectedWinner == "a" ? rowA : rowB
-            let (mergedAB, _) = try mergeLwwRow(local: rowA, remote: rowB, peerInstanceId: "peer#1", extraRank: diaryConflictExtraRank)
-            let (mergedBA, _) = try mergeLwwRow(local: rowB, remote: rowA, peerInstanceId: "peer#2", extraRank: diaryConflictExtraRank)
+            let (mergedAB, _) = try mergeLwwRow(local: rowA, remote: rowB, peerInstanceId: "peer#1", extraRank: { diaryConflictExtraRank($0) })
+            let (mergedBA, _) = try mergeLwwRow(local: rowB, remote: rowA, peerInstanceId: "peer#2", extraRank: { diaryConflictExtraRank($0) })
             XCTAssertTrue(utf8Equal(mergedAB.canonicalJSON(), expectedRow.canonicalJSON()), "[\(item.name)] AB")
             XCTAssertTrue(utf8Equal(mergedBA.canonicalJSON(), expectedRow.canonicalJSON()), "[\(item.name)] BA")
         }

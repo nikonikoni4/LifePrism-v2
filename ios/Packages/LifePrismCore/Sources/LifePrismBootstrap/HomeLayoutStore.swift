@@ -73,10 +73,11 @@ public final class HomeLayoutStore: @unchecked Sendable {
 
     public func loadLayout() throws -> HomeLayoutConfig {
         try db.inRead {
-            guard let raw: String = try db.queryOne(
+            let raw: String? = try db.queryOne(
                 "SELECT value FROM app_preferences WHERE key = ?",
                 params: [.text(Self.layoutKey)]
-            ) { $0.text(0) },
+            ) { $0.text(0) }
+            guard let raw = raw,
                   let data = raw.data(using: .utf8),
                   let decoded = try? JSONDecoder().decode(HomeLayoutConfig.self, from: data)
             else {

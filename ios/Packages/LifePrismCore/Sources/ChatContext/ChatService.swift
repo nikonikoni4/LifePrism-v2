@@ -76,10 +76,11 @@ public final class ChatService: @unchecked Sendable {
             _ = try validateCanonicalLowercaseUUID(sessionId)
         }
         return try db.inTransaction {
-            if let existing: (String, String?) = try db.queryOne(
+            let existing: (String, String?)? = try db.queryOne(
                 "SELECT id, trace_id FROM chat_sessions WHERE id = ?",
                 params: [.text(sessionId)]
-            ) { ($0.text(0), $0.optionalText(1)) } {
+            ) { ($0.text(0), $0.optionalText(1)) }
+            if let existing = existing {
                 if let tid = existing.1 {
                     return (existing.0, tid)
                 }

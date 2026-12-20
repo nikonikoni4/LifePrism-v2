@@ -115,7 +115,7 @@ public final class DiaryConflictSyncAdapter: SqliteSyncTableAdapterProtocol {
             local: localRow,
             remote: remoteRow,
             peerInstanceId: peerInstanceId,
-            extraRank: diaryConflictExtraRank
+            extraRank: { diaryConflictExtraRank($0) }
         )
         guard changed else { return TableApplyOutcome() }
         let seq = try nextSyncSeq()

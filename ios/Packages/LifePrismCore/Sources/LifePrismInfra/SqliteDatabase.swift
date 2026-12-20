@@ -273,11 +273,12 @@ public final class SqliteDatabase: @unchecked Sendable {
 
     private func ensureInstanceMeta(devicePrefix: String) throws -> String {
         try inTransaction {
-            if let existing: String = try queryOne(
+            let existing: String? = try queryOne(
                 "SELECT value FROM local_meta WHERE key = 'instance_id'"
             ) { stmt in
                 stmt.text(0)
-            } {
+            }
+            if let existing = existing {
                 return existing
             }
             let suffix = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(12)
