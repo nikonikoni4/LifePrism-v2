@@ -1,9 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct RootTabView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var voice: VoiceOverlayController
     @Environment(\.scenePhase) private var scenePhase
+    @State private var isKeyboardVisible = false
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -22,6 +24,12 @@ struct RootTabView: View {
             } else {
                 voice.abort(store: store)
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            isKeyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            isKeyboardVisible = false
         }
     }
 
@@ -42,36 +50,37 @@ struct RootTabView: View {
 
     private var mainShell: some View {
         ZStack(alignment: .bottom) {
-            // Keep all 5 tab stacks alive in ZStack to preserve per-tab scroll & navigation state.
-            ZStack {
-                tabStack(tab: .home, path: $store.homePath) {
-                    HomeView(store: store)
+            // Stack content strictly ABOVE CustomTabBar so Form/List/ScrollView never get occluded.
+            // Hide CustomTabBar while the keyboard is open so typing views maximize space cleanly.
+            VStack(spacing: 0) {
+                ZStack {
+                    tabStack(tab: .home, path: $store.homePath) {
+                        HomeView(store: store)
+                    }
+                    tabStack(tab: .browse, path: $store.browsePath) {
+                        BrowseView(store: store)
+                    }
+                    tabStack(tab: .chat, path: $store.chatPath) {
+                        ChatPlaceholderView(store: store, voice: voice)
+                    }
+                    tabStack(tab: .review, path: $store.reviewPath) {
+                        ReviewPlaceholderView(store: store)
+                    }
+                    tabStack(tab: .settings, path: $store.settingsPath) {
+                        SettingsView(store: store)
+                    }
                 }
-                tabStack(tab: .browse, path: $store.browsePath) {
-                    BrowseView(store: store)
-                }
-                tabStack(tab: .chat, path: $store.chatPath) {
-                    ChatPlaceholderView(store: store, voice: voice)
-                }
-                tabStack(tab: .review, path: $store.reviewPath) {
-                    ReviewPlaceholderView(store: store)
-                }
-                tabStack(tab: .settings, path: $store.settingsPath) {
-                    SettingsView(store: store)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Color.clear.frame(height: 68)
-            }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
 
-            CustomTabBar(store: store, voice: voice)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
-                .zIndex(5)
+                if !isKeyboardVisible {
+                    CustomTabBar(store: store, voice: voice)
+                }
+            }
 
             if let toast = store.toastMessage, !toast.isEmpty {
                 toastBanner(toast)
-                    .padding(.bottom, 86)
+                    .padding(.bottom, isKeyboardVisible ? 16 : 64)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                     .zIndex(9)
             }

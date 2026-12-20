@@ -97,6 +97,20 @@ final class DiaryViewModel: ObservableObject {
         return streak
     }
 
+    var imageLightboxItems: [PhotoLightboxItem] {
+        attachments.compactMap { att in
+            guard att.mediaKind == .image, let img = thumbnails[att.sha256] else { return nil }
+            return PhotoLightboxItem(id: att.id, image: img)
+        }
+    }
+
+    func lightboxIndex(forImageAttachmentIndex idx: Int) -> Int {
+        let images = attachments.filter { $0.mediaKind == .image }
+        guard idx >= 0, idx < images.count else { return 0 }
+        let targetId = images[idx].id
+        return imageLightboxItems.firstIndex(where: { $0.id == targetId }) ?? 0
+    }
+
     var diariesByDate: [String: DiaryEntry] {
         Dictionary(uniqueKeysWithValues: allDiaries.map { ($0.date, $0) })
     }
@@ -221,7 +235,7 @@ final class DiaryViewModel: ObservableObject {
                     present.insert(att.sha256)
                     if att.mediaKind == .image, thumbs[att.sha256] == nil {
                         if let url = try? blobs.blobURL(for: att.sha256),
-                           let img = ImageThumbnailLoader.loadThumbnail(at: url, maxPixelSize: 800)
+                           let img = ImageThumbnailLoader.loadThumbnail(at: url, maxPixelSize: 1200)
                         {
                             thumbs[att.sha256] = img
                         }
@@ -245,8 +259,9 @@ final class DiaryViewModel: ObservableObject {
         await load(store: store, forceResetDraft: true)
     }
 
-    func save(store: AppStore, overrideExpected: ExpectedVersion? = nil) async {
-        guard !isSaving else { return }
+    @discardableResult
+    func save(store: AppStore, overrideExpected: ExpectedVersion? = nil) async -> Bool {
+        guard !isSaving else { return false }
         let expected: ExpectedVersion
         if let explicit = overrideExpected {
             expected = explicit
@@ -258,7 +273,7 @@ final class DiaryViewModel: ObservableObject {
             expected = built
         } else {
             errorBanner = "本地版本基线无效，请刷新重试"
-            return
+            return false
         }
 
         let targetDate = selectedDate
@@ -286,13 +301,27 @@ final class DiaryViewModel: ObservableObject {
             saveNotice = "已保存 \(Self.clockNow())"
             await store.notifyLocalMutation()
             await load(store: store, forceResetDraft: false)
+            return true
         } catch let SyncCoreError.staleVersion(ctx) {
             store.logs.append("Blocked \(ctx.code.rawValue) save on \(targetDate): \(ctx.detail)")
             staleConflict = ctx
             showingStaleAlert = true
+            return false
         } catch {
             errorBanner = error.localizedDescription
             store.logs.append("Save diary error: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    func finishEditing(store: AppStore) async {
+        if hasUnsavedEdits {
+            let saved = await save(store: store)
+            if saved {
+                mode = .read
+            }
+        } else {
+            mode = .read
         }
     }
 
@@ -378,29 +407,40 @@ final class DiaryViewModel: ObservableObject {
     }
 
     func attachPhoto(rawData: Data, store: AppStore) async {
+        await attachPhotos(rawDataList: [rawData], store: store)
+    }
+
+    func attachPhotos(rawDataList: [Data], store: AppStore) async {
+        guard !rawDataList.isEmpty else { return }
         let targetDate = selectedDate
         isAttachingPhoto = true
         defer { isAttachingPhoto = false }
-        do {
-            let compressed = try await Task.detached(priority: .userInitiated) {
-                try ImageCompressor.compressToJPEG(data: rawData)
-            }.value
-            let att: MediaAttachment = try await store.runOnStorage { c in
-                try c.media.attachBytes(
-                    ownerType: "diary",
-                    ownerId: targetDate,
-                    data: compressed,
-                    mediaKind: .image,
-                    ext: "jpg",
-                    mimeType: "image/jpeg"
-                )
+        var addedCount = 0
+        for rawData in rawDataList {
+            do {
+                let compressed = try await Task.detached(priority: .userInitiated) {
+                    try ImageCompressor.compressToJPEG(data: rawData)
+                }.value
+                let att: MediaAttachment = try await store.runOnStorage { c in
+                    try c.media.attachBytes(
+                        ownerType: "diary",
+                        ownerId: targetDate,
+                        data: compressed,
+                        mediaKind: .image,
+                        ext: "jpg",
+                        mimeType: "image/jpeg"
+                    )
+                }
+                addedCount += 1
+                store.logs.append("Attached image \(att.sha256.prefix(10))... (\(att.sizeBytes) B) to \(targetDate)")
+            } catch {
+                errorBanner = error.localizedDescription
+                store.logs.append("Attach photo error: \(error.localizedDescription)")
             }
-            store.logs.append("Attached image \(att.sha256.prefix(10))... (\(att.sizeBytes) B) to \(targetDate)")
+        }
+        if addedCount > 0 {
             await store.notifyLocalMutation(blobsChanged: true)
             await load(store: store, forceResetDraft: false)
-        } catch {
-            errorBanner = error.localizedDescription
-            store.logs.append("Attach photo error: \(error.localizedDescription)")
         }
     }
 

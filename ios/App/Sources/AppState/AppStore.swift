@@ -79,6 +79,15 @@ enum AppDestination: Hashable, Sendable {
     case settingsDiagnostics
 }
 
+struct SyncConnectionTestResult: Equatable, Sendable {
+    let ok: Bool
+    let latencyMs: Int
+    let testedAt: Date
+    let resolvedUrl: String
+    let summary: String
+    let detail: String?
+}
+
 // MARK: - Shared AppStore (Composition Bridge & Sync/Navigation Coordinator)
 
 @MainActor
@@ -116,6 +125,8 @@ final class AppStore: ObservableObject {
     @Published private(set) var pairedCredential: PairedHostCredential?
     @Published private(set) var isSyncing: Bool = false
     @Published private(set) var isPairing: Bool = false
+    @Published private(set) var isTestingConnection: Bool = false
+    @Published private(set) var lastConnectionTest: SyncConnectionTestResult?
     @Published private(set) var lastSyncSummary: SyncSummary?
     @Published var lastErrorBanner: String?
     @Published private(set) var keychainWarning: String?
@@ -427,14 +438,15 @@ final class AppStore: ObservableObject {
         activeSyncClient = nil
     }
 
+    @discardableResult
     func pairWithHost(
         baseURLString: String,
         certFingerprint: String,
         pairCode: String,
         deviceDisplayName: String,
         expectedHostInstanceId: String? = nil
-    ) async {
-        guard let appContainer = container else { return }
+    ) async -> Bool {
+        guard let appContainer = container else { return false }
         cancelActiveSync()
         activeBonjourVerifyTask?.cancel()
         credentialGeneration += 1
@@ -442,6 +454,7 @@ final class AppStore: ObservableObject {
 
         isPairing = true
         lastErrorBanner = nil
+        lastConnectionTest = nil
         defer { isPairing = false }
 
         let trimmedURL = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -463,7 +476,7 @@ final class AppStore: ObservableObject {
             )
             guard self.credentialGeneration == gen else {
                 logs.append("Discarded stale pairing result because credentials changed mid-flight")
-                return
+                return false
             }
             let cred = PairedHostCredential(
                 hostInstanceId: resp.hostInstanceId,
@@ -478,16 +491,193 @@ final class AppStore: ObservableObject {
             try await runOnStorageVoid { c in
                 try c.credentialStore.save(cred)
             }
-            guard self.credentialGeneration == gen else { return }
+            guard self.credentialGeneration == gen else { return false }
             self.pairedCredential = cred
             self.keychainCorrupt = false
             self.keychainWarning = nil
             logs.append("Pairing succeeded! host=\(resp.hostInstanceId), peer_id=\(resp.peerId)")
             showToast("配对成功，可立即双向同步")
+            return true
         } catch {
             lastErrorBanner = error.localizedDescription
             logs.append("Pairing FAILED: \(error.localizedDescription)")
+            return false
         }
+    }
+
+    /// Parse a Windows pairing QR JSON payload and immediately pair in one step.
+    @discardableResult
+    func pairFromQRPayload(_ raw: String, deviceDisplayName: String? = nil) async -> Bool {
+        lastErrorBanner = nil
+        do {
+            let parsed = try PairingQRPayload.parse(from: raw)
+            guard let fp = parsed.certFingerprint, !fp.isEmpty else {
+                lastErrorBanner = "二维码缺少可信 TLS 证书指纹，请在 Windows 端重新生成二维码。"
+                return false
+            }
+            let resolvedUrl: String? = {
+                if let url = parsed.url?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty {
+                    return url
+                }
+                if let hid = parsed.hostInstanceId,
+                   let match = discoveredHosts.first(where: {
+                       utf8Equal($0.hostInstanceId, hid) && constantTimeUTF8Equal($0.certFingerprint, fp)
+                   })
+                {
+                    return match.baseURLString
+                }
+                return nil
+            }()
+            guard let targetUrl = resolvedUrl else {
+                lastErrorBanner = "二维码缺少局域网地址且未发现同指纹电脑，请确认手机与电脑在同一局域网。"
+                return false
+            }
+            return await pairWithHost(
+                baseURLString: targetUrl,
+                certFingerprint: fp,
+                pairCode: parsed.pairCode,
+                deviceDisplayName: deviceDisplayName ?? UIDevice.current.name,
+                expectedHostInstanceId: parsed.hostInstanceId
+            )
+        } catch {
+            lastErrorBanner = "无法识别配对二维码：\(error.localizedDescription)"
+            logs.append("QR payload parse FAILED: \(error.localizedDescription)")
+            return false
+        }
+    }
+
+    func testHostConnection(overrideBaseURL: String? = nil) async {
+        guard let cred = pairedCredential else {
+            lastErrorBanner = "尚未配对 Windows 电脑"
+            return
+        }
+        guard !isTestingConnection else { return }
+        if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, instanceId) {
+            lastConnectionTest = SyncConnectionTestResult(
+                ok: false,
+                latencyMs: 0,
+                testedAt: Date(),
+                resolvedUrl: cred.baseUrl,
+                summary: "本地凭据已失效",
+                detail: "本机实例 ID 已变更，请解除配对后重新扫码。"
+            )
+            return
+        }
+
+        let gen = credentialGeneration
+        let rawOverride = overrideBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let primaryURL: String = {
+            if let ov = rawOverride, !ov.isEmpty {
+                return ov.hasSuffix("/") ? String(ov.dropLast()) : ov
+            }
+            return cred.baseUrl
+        }()
+
+        isTestingConnection = true
+        lastErrorBanner = nil
+        defer { isTestingConnection = false }
+
+        // Build candidate URLs: primary first, plus verified Bonjour address fallback if LAN IP changed.
+        var candidates = [primaryURL]
+        if rawOverride == nil || rawOverride?.isEmpty == true {
+            if let match = discoveredHosts.first(where: {
+                utf8Equal($0.hostInstanceId, cred.hostInstanceId)
+                    && constantTimeUTF8Equal($0.certFingerprint, cred.pinnedCertFingerprint)
+                    && !utf8Equal($0.baseURLString, primaryURL)
+            }) {
+                candidates.append(match.baseURLString)
+            }
+        }
+
+        var lastError: Error?
+        for candidateURL in candidates {
+            let started = Date()
+            do {
+                let client = try HttpSyncClient(
+                    baseURLString: candidateURL,
+                    pinnedCertFingerprint: cred.pinnedCertFingerprint,
+                    bearerToken: cred.bearerToken,
+                    timeoutSeconds: 6.0
+                )
+                defer { client.close() }
+                let hello = try await client.hello()
+                let elapsedMs = max(1, Int((Date().timeIntervalSince(started) * 1000.0).rounded()))
+
+                guard utf8Equal(hello.instanceId, cred.hostInstanceId) else {
+                    throw SyncCoreError.conflict(
+                        code: "PEER_INSTANCE_MISMATCH",
+                        detail: "目标宿主 ID（\(hello.instanceId)）与已配对电脑不匹配"
+                    )
+                }
+                guard hello.protocolVersion == SyncProtocolConstants.protocolVersion else {
+                    throw SyncCoreError.validation(
+                        code: "UNSUPPORTED_SYNC_PROTOCOL",
+                        detail: "同步协议版本不兼容（宿主 v\(hello.protocolVersion)，本机 v\(SyncProtocolConstants.protocolVersion)）"
+                    )
+                }
+
+                guard self.credentialGeneration == gen else { return }
+
+                // Persist new LAN address if discovered via Bonjour or overridden cleanly.
+                if !utf8Equal(candidateURL, cred.baseUrl) {
+                    let updated = cred.updatingBaseUrl(candidateURL)
+                    try? await runOnStorageVoid { c in
+                        try c.credentialStore.save(updated)
+                    }
+                    if self.credentialGeneration == gen {
+                        self.pairedCredential = updated
+                    }
+                }
+
+                let result = SyncConnectionTestResult(
+                    ok: true,
+                    latencyMs: elapsedMs,
+                    testedAt: Date(),
+                    resolvedUrl: candidateURL,
+                    summary: "连接正常 · \(elapsedMs) ms",
+                    detail: "已验证 TLS 指纹 · 宿主序列 #\(hello.currentSyncSeq) · \(hello.registeredTables.count) 张表就绪"
+                )
+                self.lastConnectionTest = result
+                self.logs.append("Connection test OK: \(candidateURL) (\(elapsedMs)ms, host_seq=\(hello.currentSyncSeq))")
+                self.showToast("连接正常（\(elapsedMs) ms）")
+                return
+            } catch {
+                lastError = error
+                self.logs.append("Connection test probe failed on \(candidateURL): \(error.localizedDescription)")
+            }
+        }
+
+        guard self.credentialGeneration == gen else { return }
+        let friendlyDetail = Self.friendlyConnectionFailure(lastError)
+        self.lastConnectionTest = SyncConnectionTestResult(
+            ok: false,
+            latencyMs: 0,
+            testedAt: Date(),
+            resolvedUrl: primaryURL,
+            summary: "连接失败",
+            detail: friendlyDetail
+        )
+        self.bonjourBrowser?.invalidateHost(hostInstanceId: cred.hostInstanceId)
+    }
+
+    private static func friendlyConnectionFailure(_ error: Error?) -> String {
+        guard let err = error else { return "无法连接到 Windows 电脑" }
+        if let syncErr = err as? SyncCoreError {
+            switch syncErr {
+            case .dataIntegrity(let code, _) where code == "TLS_PIN_MISMATCH":
+                return "TLS 证书指纹不匹配，请在电脑端重新生成二维码并扫码配对。"
+            case .validation(let code, let detail):
+                if code == "HTTP_401" || code == "HTTP_403" || code == "UNAUTHORIZED" || code == "REVOKED" {
+                    return "配对凭据已失效或已被电脑端撤销，请重新扫码配对。"
+                }
+                return detail
+            case .network:
+                return "无法访问电脑同步端口，请确认手机与电脑在同一 Wi-Fi 且 Windows 端已开启同步服务。"
+            default:
+                return syncErr.localizedDescription
+            }
+        }
+        return err.localizedDescription
     }
 
     func unpairAsync() async {
@@ -500,6 +690,7 @@ final class AppStore: ObservableObject {
             }
             self.pairedCredential = nil
             self.lastSyncSummary = nil
+            self.lastConnectionTest = nil
             self.keychainCorrupt = false
             self.keychainWarning = nil
             logs.append("Cleared paired host credentials from Keychain (note: revoke peer on Windows if re-pairing)")

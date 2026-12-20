@@ -5,8 +5,9 @@ import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEve
 import { z } from 'zod';
 import { activityCommand } from '@bridge/activity';
 import { chatCommand } from '@bridge/chat';
-import { settingsCommand } from '@bridge/settings';
+import { settingsCommand, type Results } from '@bridge/settings';
 import type { ShellPreferences } from './shellPreferences';
+import { probeLanSyncHost } from './syncProbe';
 import { sessionTrace, revealClassificationTrace } from './sessionTrace';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
 import {
@@ -186,6 +187,13 @@ export function registerIpcHandlers(deps: {
       return sessionTrace(backend.getDataDir(), cmd, (file) => shell.showItemInFolder(file));
     }
     if (cmd.kind === 'setShell') return deps.preferences.update(cmd.key, cmd.enabled, backend);
+    if (cmd.kind === 'probeSync') {
+      const [host, peers] = await Promise.all([
+        apiClient.settings({ kind: 'network' }) as Promise<Results['network']>,
+        apiClient.settings({ kind: 'peers' }) as Promise<Results['peers']>,
+      ]);
+      return probeLanSyncHost(host, peers, cmd.address);
+    }
     return apiClient.settings(cmd);
   });
 

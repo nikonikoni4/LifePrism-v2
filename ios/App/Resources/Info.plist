@@ -37,7 +37,7 @@
         <string>_lifeprism-sync._tcp</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>LifePrism uses the camera to scan the one-time pairing QR code displayed on your Windows computer.</string>
+    <string>LifePrism uses the camera to scan pairing QR codes and take photos for your diaries and moods.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>LifePrism uses the microphone to capture voice recordings and render real-time audio waveforms.</string>
     <key>NSPhotoLibraryUsageDescription</key>

@@ -22,8 +22,8 @@ struct CustomTabBar: View {
             tabButton(.settings)
         }
         .padding(.horizontal, 6)
-        .padding(.top, 7)
-        .padding(.bottom, 6)
+        .padding(.top, 4)
+        .padding(.bottom, 2)
         .background(
             palette.nav
                 .ignoresSafeArea(edges: .bottom)
@@ -36,16 +36,16 @@ struct CustomTabBar: View {
         return Button {
             store.selectTab(tab)
         } label: {
-            VStack(spacing: 4) {
+            VStack(spacing: 2) {
                 Image(systemName: isSelected ? tab.selectedSystemImage : tab.systemImage)
-                    .font(.system(size: 21, weight: isSelected ? .semibold : .regular))
-                    .frame(height: 24)
+                    .font(.system(size: 19, weight: isSelected ? .semibold : .regular))
+                    .frame(height: 22)
                 Text(tab.title)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
             }
             .foregroundColor(isSelected ? palette.brand : palette.mute)
             .frame(maxWidth: .infinity)
-            .frame(height: 54)
+            .frame(height: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -56,28 +56,28 @@ struct CustomTabBar: View {
     private var centerChatPod: some View {
         let isSelected = store.selectedTab == .chat
         return ZStack {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 ZStack {
                     Capsule(style: .continuous)
                         .fill(palette.brand)
-                        .frame(width: 49, height: 40)
+                        .frame(width: 44, height: 31)
                         .overlay(
                             Capsule(style: .continuous)
-                                .stroke(isSelected ? palette.soft : Color.clear, lineWidth: 4)
+                                .stroke(isSelected ? palette.soft : Color.clear, lineWidth: 2.5)
                         )
-                        .shadow(color: palette.brand.opacity(0.22), radius: 7, x: 0, y: 3)
+                        .shadow(color: palette.brand.opacity(0.20), radius: 5, x: 0, y: 2)
 
                     Image(systemName: "bubble.left")
-                        .font(.system(size: 21, weight: .medium))
+                        .font(.system(size: 17, weight: .medium))
                         .foregroundColor(palette.onBrand)
                 }
 
                 Text(AppTab.chat.title)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
                     .foregroundColor(isSelected ? palette.brand : palette.mute)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 58)
+            .frame(height: 46)
 
             ContinuousLongPressSurface(
                 longPressEnabled: centerLongPressEnabled,
@@ -97,7 +97,7 @@ struct CustomTabBar: View {
                 }
             )
             .frame(maxWidth: .infinity)
-            .frame(height: 58)
+            .frame(height: 46)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(centerLongPressEnabled ? "聊天，轻点进入，长按录音" : "聊天")

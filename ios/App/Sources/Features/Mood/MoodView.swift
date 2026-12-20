@@ -8,9 +8,11 @@ import UIKit
 struct MoodView: View {
     @ObservedObject var store: AppStore
     @StateObject private var vm: MoodViewModel
+    @FocusState private var isNoteFocused: Bool
 
     @State private var showingLexiconSheet = false
-    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showingCameraPicker = false
     @State private var newWordText = ""
     @State private var newFactorText = ""
     @State private var showingAddWordField = false
@@ -57,17 +59,43 @@ struct MoodView: View {
                 .accessibilityLabel("管理心情词与影响因素词库")
             }
         }
-        .task(id: store.dataVersion) {
+        .task(id: "\(store.dataVersion)-\(store.blobRefreshToken)") {
             await vm.load(store: store)
         }
-        .onChange(of: selectedPhotoItem) { newItem in
-            guard let newItem = newItem else { return }
+        .onChange(of: vm.mode) { _ in
+            isNoteFocused = false
+            dismissKeyboard()
+        }
+        .onDisappear {
+            isNoteFocused = false
+            dismissKeyboard()
+        }
+        .onChange(of: selectedPhotoItems) { newItems in
+            guard !newItems.isEmpty else { return }
+            let picked = newItems
+            selectedPhotoItems = []
             Task { @MainActor in
-                defer { selectedPhotoItem = nil }
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    await vm.attachDraftPhoto(rawData: data, store: store)
+                var payloads: [Data] = []
+                for item in picked {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        payloads.append(data)
+                    }
+                }
+                if !payloads.isEmpty {
+                    await vm.attachDraftPhotos(rawDataList: payloads, store: store)
                 }
             }
+        }
+        .sheet(isPresented: $showingCameraPicker) {
+            CameraImagePickerSheet(
+                onCapture: { data in
+                    showingCameraPicker = false
+                    Task { await vm.attachDraftPhoto(rawData: data, store: store) }
+                },
+                onCancel: {
+                    showingCameraPicker = false
+                }
+            )
         }
         .sheet(isPresented: $showingLexiconSheet) {
             MoodLexiconSheet(
@@ -109,6 +137,8 @@ struct MoodView: View {
 
             if vm.editingEntry != nil && vm.mode == .present {
                 Button("取消编辑") {
+                    isNoteFocused = false
+                    dismissKeyboard()
                     vm.cancelEditing(store: store)
                 }
                 .font(.caption.weight(.semibold))
@@ -363,11 +393,42 @@ struct MoodView: View {
                         .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
                 )
 
-                // 4. Note, Timestamp & Photo Card
+                // 4. Note, Photos (Apple Journal Collage) & Timestamp Card
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("备注与时刻")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(palette.ink)
+                    HStack {
+                        Text("记录与图片")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(palette.ink)
+                        if !vm.draftAttachments.isEmpty {
+                            Text("已选 \(vm.draftAttachments.count) 张")
+                                .font(.caption)
+                                .foregroundColor(palette.brand)
+                        }
+                        Spacer()
+                        if isNoteFocused {
+                            Button("收起键盘") {
+                                isNoteFocused = false
+                                dismissKeyboard()
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(palette.brand)
+                        }
+                    }
+
+                    if !vm.draftAttachments.isEmpty {
+                        JournalPhotoCollageView(
+                            attachments: vm.draftAttachments,
+                            thumbnails: vm.draftThumbnails,
+                            localPresentShas: vm.draftLocalPresentShas,
+                            surfaceColor: palette.soft,
+                            muteColor: palette.mute,
+                            allowDelete: true,
+                            compact: true,
+                            onDelete: { att in
+                                Task { await vm.deleteDraftMedia(id: att.id, store: store) }
+                            }
+                        )
+                    }
 
                     ZStack(alignment: .topLeading) {
                         if vm.note.isEmpty {
@@ -379,6 +440,7 @@ struct MoodView: View {
                                 .allowsHitTesting(false)
                         }
                         TextEditor(text: $vm.note)
+                            .focused($isNoteFocused)
                             .font(.system(size: 14.5))
                             .foregroundColor(palette.text)
                             .scrollContentBackground(.hidden)
@@ -389,6 +451,59 @@ struct MoodView: View {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(palette.base)
                     )
+
+                    // Prominent dual media buttons (Gallery multi-select + Camera)
+                    HStack(spacing: 10) {
+                        let attachingPhoto = vm.isAttachingPhoto
+                        let brandColor = palette.brand
+                        let softColor = palette.soft
+                        PhotosPicker(
+                            selection: $selectedPhotoItems,
+                            maxSelectionCount: 9,
+                            matching: .images
+                        ) {
+                            HStack(spacing: 6) {
+                                if attachingPhoto {
+                                    ProgressView().scaleEffect(0.75)
+                                } else {
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                        .font(.system(size: 15, weight: .medium))
+                                }
+                                Text("从相册添加")
+                                    .font(.system(size: 13.5, weight: .medium))
+                            }
+                            .foregroundColor(brandColor)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(softColor)
+                            )
+                        }
+                        .disabled(attachingPhoto)
+
+                        Button {
+                            isNoteFocused = false
+                            dismissKeyboard()
+                            showingCameraPicker = true
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "camera")
+                                    .font(.system(size: 15, weight: .medium))
+                                Text("拍照记录")
+                                    .font(.system(size: 13.5, weight: .medium))
+                            }
+                            .foregroundColor(palette.brand)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .background(
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(palette.soft)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.isAttachingPhoto)
+                    }
 
                     DatePicker(
                         "记录时间",
@@ -404,62 +519,9 @@ struct MoodView: View {
                     .font(.system(size: 14))
                     .foregroundColor(palette.text)
 
-                    HStack {
-                        let attachingPhoto = vm.isAttachingPhoto
-                        let draftPhotoCount = vm.draftAttachments.count
-                        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                            HStack(spacing: 6) {
-                                if attachingPhoto {
-                                    ProgressView().scaleEffect(0.75)
-                                } else {
-                                    Image(systemName: "photo.on.rectangle.angled")
-                                }
-                                Text("添加配图 (\(draftPhotoCount))")
-                            }
-                            .font(.system(size: 13.5, weight: .medium))
-                            .foregroundColor(palette.brand)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Capsule().fill(palette.soft))
-                        }
-                        .disabled(attachingPhoto)
-                        Spacer()
-                    }
-
-                    if !vm.draftAttachments.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 10) {
-                                ForEach(vm.draftAttachments) { att in
-                                    ZStack(alignment: .topTrailing) {
-                                        if let img = vm.draftThumbnails[att.sha256] {
-                                            Image(uiImage: img)
-                                                .resizable()
-                                                .scaledToFill()
-                                                .frame(width: 76, height: 76)
-                                                .clipped()
-                                                .cornerRadius(10)
-                                        } else {
-                                            RoundedRectangle(cornerRadius: 10)
-                                                .fill(palette.soft)
-                                                .frame(width: 76, height: 76)
-                                                .overlay(Image(systemName: "photo").foregroundColor(palette.mute))
-                                        }
-                                        Button {
-                                            Task { await vm.deleteDraftMedia(id: att.id, store: store) }
-                                        } label: {
-                                            Image(systemName: "xmark.circle.fill")
-                                                .foregroundColor(.white)
-                                                .background(Circle().fill(Color.black.opacity(0.55)))
-                                        }
-                                        .offset(x: 4, y: -4)
-                                    }
-                                }
-                            }
-                            .padding(.top, 4)
-                        }
-                    }
-
                     Button {
+                        isNoteFocused = false
+                        dismissKeyboard()
                         Task { await vm.saveEntry(quickOnly: false, store: store) }
                     } label: {
                         HStack {
@@ -494,6 +556,7 @@ struct MoodView: View {
             .padding(.top, 6)
             .padding(.bottom, 26)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 

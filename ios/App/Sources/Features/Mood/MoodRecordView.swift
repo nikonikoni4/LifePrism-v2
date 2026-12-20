@@ -1,10 +1,18 @@
+import MediaContext
 import MoodContext
 import SwiftUI
+
+private struct MoodLightboxSelection: Identifiable {
+    let id = UUID()
+    let items: [PhotoLightboxItem]
+    let startIndex: Int
+}
 
 struct MoodRecordView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var vm: MoodViewModel
     @State private var confirmDeleteEntry: MoodEntry?
+    @State private var lightboxSelection: MoodLightboxSelection?
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -52,6 +60,14 @@ struct MoodRecordView: View {
             .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 26)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .fullScreenCover(item: $lightboxSelection) { sel in
+            PhotoLightboxSheet(
+                items: sel.items,
+                initialIndex: sel.startIndex,
+                onClose: { lightboxSelection = nil }
+            )
         }
         .alert("确认删除这条心情记录？", isPresented: Binding(
             get: { confirmDeleteEntry != nil },
@@ -236,78 +252,101 @@ struct MoodRecordView: View {
 
     private func moodEntryCard(_ entry: MoodEntry) -> some View {
         let style = MoodColorScale.style(for: entry.score)
+        let entryMedia = vm.entryAttachments[entry.id] ?? []
 
-        return HStack(alignment: .top, spacing: 12) {
-            VStack(spacing: 3) {
-                ZStack {
-                    Circle()
-                        .fill(style.accent.opacity(0.16))
-                        .frame(width: 46, height: 46)
-                    Text("\(entry.score)")
-                        .font(.system(size: 16, weight: .bold, design: .serif))
-                        .foregroundColor(style.accent)
-                        .monospacedDigit()
-                }
-                Text(style.label)
-                    .font(.system(size: 10))
-                    .foregroundColor(palette.mute)
-                    .lineLimit(1)
-            }
-            .frame(width: 54)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text(DateFormatters.localDateTimeString(fromUtcIso: entry.occurredAt))
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(palette.mute)
-                        .monospacedDigit()
-                    Spacer()
-                    Button {
-                        Task { await vm.beginEditing(entry, store: store) }
-                    } label: {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 13))
-                            .foregroundColor(palette.brand)
-                            .frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        confirmDeleteEntry = entry
-                    } label: {
-                        Image(systemName: "trash")
-                            .font(.system(size: 13))
-                            .foregroundColor(palette.danger.opacity(0.85))
-                            .frame(width: 28, height: 28)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if !entry.moodWords.isEmpty {
-                    ChipFlowLayout(spacing: 6) {
-                        ForEach(entry.moodWords, id: \.self) { w in
-                            Text(w)
-                                .font(.caption.weight(.medium))
-                                .foregroundColor(palette.ink)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(Capsule().fill(palette.soft))
+        return VStack(alignment: .leading, spacing: 10) {
+            if !entryMedia.isEmpty {
+                JournalPhotoCollageView(
+                    attachments: entryMedia,
+                    thumbnails: vm.entryThumbnails,
+                    localPresentShas: vm.entryLocalPresentShas,
+                    surfaceColor: palette.soft,
+                    muteColor: palette.mute,
+                    allowDelete: false,
+                    compact: true,
+                    maxVisibleCount: 4,
+                    onTapPhoto: { imgIdx in
+                        let items = vm.lightboxItems(for: entry.id)
+                        if !items.isEmpty {
+                            let start = vm.lightboxIndex(for: entry.id, imageAttachmentIndex: imgIdx)
+                            lightboxSelection = MoodLightboxSelection(items: items, startIndex: start)
                         }
                     }
-                }
+                )
+            }
 
-                if !entry.factors.isEmpty {
-                    Text(entry.factors.map { "#\($0)" }.joined(separator: "  "))
-                        .font(.caption)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 3) {
+                    ZStack {
+                        Circle()
+                            .fill(style.accent.opacity(0.16))
+                            .frame(width: 46, height: 46)
+                        Text("\(entry.score)")
+                            .font(.system(size: 16, weight: .bold, design: .serif))
+                            .foregroundColor(style.accent)
+                            .monospacedDigit()
+                    }
+                    Text(style.label)
+                        .font(.system(size: 10))
                         .foregroundColor(palette.mute)
+                        .lineLimit(1)
                 }
+                .frame(width: 54)
 
-                if !entry.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(entry.content)
-                        .font(.system(size: 14))
-                        .foregroundColor(palette.text)
-                        .lineSpacing(4)
-                        .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(DateFormatters.localDateTimeString(fromUtcIso: entry.occurredAt))
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(palette.mute)
+                            .monospacedDigit()
+                        Spacer()
+                        Button {
+                            Task { await vm.beginEditing(entry, store: store) }
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 13))
+                                .foregroundColor(palette.brand)
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            confirmDeleteEntry = entry
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 13))
+                                .foregroundColor(palette.danger.opacity(0.85))
+                                .frame(width: 28, height: 28)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !entry.moodWords.isEmpty {
+                        ChipFlowLayout(spacing: 6) {
+                            ForEach(entry.moodWords, id: \.self) { w in
+                                Text(w)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundColor(palette.ink)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(Capsule().fill(palette.soft))
+                            }
+                        }
+                    }
+
+                    if !entry.factors.isEmpty {
+                        Text(entry.factors.map { "#\($0)" }.joined(separator: "  "))
+                            .font(.caption)
+                            .foregroundColor(palette.mute)
+                    }
+
+                    if !entry.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(entry.content)
+                            .font(.system(size: 14))
+                            .foregroundColor(palette.text)
+                            .lineSpacing(4)
+                            .padding(.top, 2)
+                    }
                 }
             }
         }

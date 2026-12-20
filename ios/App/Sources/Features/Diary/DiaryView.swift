@@ -9,13 +9,17 @@ import UIKit
 struct DiaryView: View {
     @ObservedObject var store: AppStore
     @StateObject private var vm: DiaryViewModel
+    @FocusState private var isEditorFocused: Bool
 
     @State private var showingCalendarSheet = false
     @State private var showingConflictsSheet = false
-    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var showingCameraPicker = false
+    @State private var showingFormatStrip = false
     @State private var showingDeleteConfirm = false
     @State private var pendingDateSwitch: String?
     @State private var showingUnsavedSwitchAlert = false
+    @State private var lightboxStartIndex: Int?
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -49,34 +53,71 @@ struct DiaryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    showingCalendarSheet = true
+                Menu {
+                    Button {
+                        endEditingFocus()
+                        showingCalendarSheet = true
+                    } label: {
+                        Label("日历与历史归档", systemImage: "calendar")
+                    }
+
+                    if vm.baseState == .active {
+                        Button(role: .destructive) {
+                            endEditingFocus()
+                            showingDeleteConfirm = true
+                        } label: {
+                            Label("删除当日日记", systemImage: "trash")
+                        }
+                    }
                 } label: {
-                    Image(systemName: "calendar")
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 18))
                         .foregroundColor(palette.diaryAccent)
                 }
-                .accessibilityLabel("打开日历与历史日记")
+                .accessibilityLabel("更多操作")
 
+                // Single unified toggle button between View and Edit modes (Apple Journal style).
                 if vm.mode == .edit {
                     Button {
-                        Task { await vm.save(store: store) }
+                        endEditingFocus()
+                        showingFormatStrip = false
+                        Task { await vm.finishEditing(store: store) }
                     } label: {
                         if vm.isSaving {
                             ProgressView()
+                                .frame(width: 30, height: 30)
                         } else {
-                            Text("保存")
-                                .fontWeight(.semibold)
-                                .foregroundColor(palette.diaryAccent)
+                            ZStack {
+                                Circle()
+                                    .fill(palette.diaryAccent)
+                                    .frame(width: 30, height: 30)
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 13.5, weight: .bold))
+                                    .foregroundColor(palette.diaryCanvas)
+                            }
                         }
                     }
                     .disabled(vm.isSaving)
+                    .accessibilityLabel("完成并保存编辑")
                 } else {
                     Button {
                         vm.mode = .edit
                     } label: {
-                        Image(systemName: "square.and.pencil")
-                            .foregroundColor(palette.diaryAccent)
+                        Text("编辑")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(palette.diaryInk)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule(style: .continuous)
+                                    .fill(palette.diarySurfaceMuted)
+                                    .overlay(
+                                        Capsule(style: .continuous)
+                                            .stroke(palette.diaryBorder, lineWidth: 0.7)
+                                    )
+                            )
                     }
+                    .buttonStyle(.plain)
                     .accessibilityLabel("编辑日记")
                 }
             }
@@ -84,14 +125,51 @@ struct DiaryView: View {
         .task(id: "\(store.dataVersion)-\(store.blobRefreshToken)") {
             await vm.load(store: store, forceResetDraft: false)
         }
-        .onChange(of: selectedPhotoItem) { newItem in
-            guard let newItem = newItem else { return }
+        .onChange(of: vm.mode) { newMode in
+            if newMode == .read {
+                endEditingFocus()
+                showingFormatStrip = false
+            }
+        }
+        .onDisappear {
+            endEditingFocus()
+        }
+        .onChange(of: selectedPhotoItems) { newItems in
+            guard !newItems.isEmpty else { return }
+            let picked = newItems
+            selectedPhotoItems = []
             Task { @MainActor in
-                defer { selectedPhotoItem = nil }
-                if let data = try? await newItem.loadTransferable(type: Data.self) {
-                    await vm.attachPhoto(rawData: data, store: store)
+                var payloads: [Data] = []
+                for item in picked {
+                    if let data = try? await item.loadTransferable(type: Data.self) {
+                        payloads.append(data)
+                    }
+                }
+                if !payloads.isEmpty {
+                    await vm.attachPhotos(rawDataList: payloads, store: store)
                 }
             }
+        }
+        .sheet(isPresented: $showingCameraPicker) {
+            CameraImagePickerSheet(
+                onCapture: { data in
+                    showingCameraPicker = false
+                    Task { await vm.attachPhoto(rawData: data, store: store) }
+                },
+                onCancel: {
+                    showingCameraPicker = false
+                }
+            )
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { lightboxStartIndex != nil },
+            set: { if !$0 { lightboxStartIndex = nil } }
+        )) {
+            PhotoLightboxSheet(
+                items: vm.imageLightboxItems,
+                initialIndex: lightboxStartIndex ?? 0,
+                onClose: { lightboxStartIndex = nil }
+            )
         }
         .sheet(isPresented: $showingCalendarSheet) {
             DiaryCalendarSheet(
@@ -128,9 +206,10 @@ struct DiaryView: View {
             Button("保存并切换") {
                 guard let target = pendingDateSwitch else { return }
                 pendingDateSwitch = nil
+                endEditingFocus()
                 Task {
-                    await vm.save(store: store)
-                    if !vm.hasUnsavedEdits && !vm.showingStaleAlert {
+                    let ok = await vm.save(store: store)
+                    if ok && !vm.hasUnsavedEdits && !vm.showingStaleAlert {
                         await vm.switchDate(to: target, store: store)
                     }
                 }
@@ -138,6 +217,7 @@ struct DiaryView: View {
             Button("放弃修改并切换", role: .destructive) {
                 guard let target = pendingDateSwitch else { return }
                 pendingDateSwitch = nil
+                endEditingFocus()
                 Task { await vm.switchDate(to: target, store: store) }
             }
             Button("取消", role: .cancel) {
@@ -148,6 +228,7 @@ struct DiaryView: View {
         }
         .alert("确认删除当日日记？", isPresented: $showingDeleteConfirm) {
             Button("删除", role: .destructive) {
+                endEditingFocus()
                 Task { await vm.deleteCurrentDiary(store: store) }
             }
             Button("取消", role: .cancel) {}
@@ -159,7 +240,12 @@ struct DiaryView: View {
                 guard let ctx = vm.staleConflict,
                       let confirmed = try? ctx.actualExpectedVersion()
                 else { return }
-                Task { await vm.save(store: store, overrideExpected: confirmed) }
+                Task {
+                    let ok = await vm.save(store: store, overrideExpected: confirmed)
+                    if ok {
+                        vm.mode = .read
+                    }
+                }
             }
             if let ctx = vm.staleConflict, ctx.latestDiary != nil {
                 Button("加载最新同步内容") {
@@ -201,13 +287,13 @@ struct DiaryView: View {
         }
     }
 
-    // MARK: - Top Header Bar
+    // MARK: - Compact Date Header (No redundant Read/Edit segmented picker)
 
     private var topUtilityHeader: some View {
         let info = DateFormatters.chineseHeroDate(vm.selectedDate)
         let isToday = vm.selectedDate == todayLocalDateString()
 
-        return VStack(spacing: 8) {
+        return VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Button {
                     requestDateSwitch(to: DateFormatters.shiftDateString(vm.selectedDate, byDays: -1))
@@ -215,17 +301,18 @@ struct DiaryView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(palette.diaryAccent)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                         .background(Circle().fill(palette.diarySurfaceMuted))
                 }
                 .buttonStyle(.plain)
 
                 Button {
+                    endEditingFocus()
                     showingCalendarSheet = true
                 } label: {
                     HStack(spacing: 5) {
                         Text("\(info.month)月\(info.day)日")
-                            .font(.system(size: 16, weight: .semibold, design: .serif))
+                            .font(.system(size: 15.5, weight: .semibold, design: .serif))
                             .foregroundColor(palette.diaryInk)
                         Text(info.weekday)
                             .font(.system(size: 12))
@@ -253,7 +340,7 @@ struct DiaryView: View {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(palette.diaryAccent)
-                        .frame(width: 30, height: 30)
+                        .frame(width: 28, height: 28)
                         .background(Circle().fill(palette.diarySurfaceMuted))
                 }
                 .buttonStyle(.plain)
@@ -262,7 +349,7 @@ struct DiaryView: View {
                     Button("今天") {
                         requestDateSwitch(to: todayLocalDateString())
                     }
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundColor(palette.diaryAccent)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -274,21 +361,24 @@ struct DiaryView: View {
 
                 Spacer(minLength: 4)
 
-                Picker("模式", selection: $vm.mode) {
-                    ForEach(DiaryScreenMode.allCases) { m in
-                        Text(m.label).tag(m)
-                    }
+                if vm.streakDays > 0 {
+                    Label("连续 \(vm.streakDays) 天", systemImage: "flame.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundColor(palette.diaryAccent)
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 112)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text("\(vm.wordCount) 字")
                     .monospacedDigit()
+                if !vm.attachments.isEmpty {
+                    Text("·")
+                    Text("\(vm.attachments.count) 张图片")
+                        .monospacedDigit()
+                }
                 Text("·")
                 if vm.hasUnsavedEdits {
-                    Text("有未保存更改")
+                    Text("编辑中（点击右上角 ✓ 保存）")
                         .foregroundColor(palette.diaryAccent)
                         .fontWeight(.medium)
                 } else if let note = vm.saveNotice {
@@ -300,16 +390,12 @@ struct DiaryView: View {
                     Text("空白纸页")
                 }
                 Spacer()
-                if vm.streakDays > 0 {
-                    Label("连续 \(vm.streakDays) 天", systemImage: "flame.fill")
-                        .foregroundColor(palette.diaryAccent)
-                }
             }
             .font(.system(size: 11.5))
             .foregroundColor(palette.diaryMute)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(palette.diaryCanvas)
         .overlay(
             Divider().background(palette.diaryBorder),
@@ -329,6 +415,7 @@ struct DiaryView: View {
 
     private var conflictBanner: some View {
         Button {
+            endEditingFocus()
             showingConflictsSheet = true
         } label: {
             HStack(spacing: 8) {
@@ -349,29 +436,51 @@ struct DiaryView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Read Mode (Editorial Paper Canvas)
+    // MARK: - View Mode (Apple Journal style: Photos on top, editorial text below)
 
     private var readModeBody: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if vm.contentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let hasText = !vm.contentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasAttachments = !vm.attachments.isEmpty
+
+        return ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                if hasAttachments {
+                    JournalPhotoCollageView(
+                        attachments: vm.attachments,
+                        thumbnails: vm.thumbnails,
+                        localPresentShas: vm.localPresentShas,
+                        surfaceColor: palette.diarySurfaceMuted,
+                        muteColor: palette.diaryMute,
+                        allowDelete: false,
+                        onTapPhoto: { imageIdx in
+                            let items = vm.imageLightboxItems
+                            if !items.isEmpty {
+                                lightboxStartIndex = vm.lightboxIndex(forImageAttachmentIndex: imageIdx)
+                            }
+                        }
+                    )
+                }
+
+                if hasText {
+                    editorialMarkdownContent(vm.contentText)
+                } else if !hasAttachments {
                     VStack(spacing: 14) {
-                        Spacer(minLength: 36)
+                        Spacer(minLength: 42)
                         Image(systemName: "text.book.closed")
                             .font(.system(size: 34, weight: .light))
                             .foregroundColor(palette.diaryAccent.opacity(0.75))
                         Text(DateFormatters.chineseFullDate(vm.selectedDate))
                             .font(.system(size: 18, weight: .medium, design: .serif))
                             .foregroundColor(palette.diaryInk)
-                        Text("这一天还没有留下文字。")
+                        Text("这一天还没有留下记录。")
                             .font(.system(size: 14))
                             .foregroundColor(palette.diaryMute)
                         Button {
                             vm.mode = .edit
                         } label: {
-                            Label("开始写作", systemImage: "pencil.line")
+                            Label("开始记录", systemImage: "pencil.line")
                                 .font(.system(size: 14.5, weight: .semibold))
-                                .foregroundColor(palette.diarySurface)
+                                .foregroundColor(palette.diaryCanvas)
                                 .padding(.horizontal, 22)
                                 .padding(.vertical, 11)
                                 .background(
@@ -383,19 +492,14 @@ struct DiaryView: View {
                         Spacer(minLength: 20)
                     }
                     .frame(maxWidth: .infinity)
-                } else {
-                    editorialMarkdownContent(vm.contentText)
-                }
-
-                if !vm.attachments.isEmpty {
-                    attachmentsSection(allowDelete: false)
                 }
 
                 linkedMoodBar
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 18)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 
     private func editorialMarkdownContent(_ markdown: String) -> some View {
@@ -473,83 +577,40 @@ struct DiaryView: View {
         return Text(raw)
     }
 
-    // MARK: - Edit Mode
+    // MARK: - Edit Mode (Apple Journal style: Photos on top, seamless canvas, floating bottom pill)
 
     private var editModeBody: some View {
         VStack(spacing: 0) {
-            // Compact Markdown formatting bar matching Windows DiaryWorkspace
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    formatButton(title: "H2") { vm.insertMarkdownSnippet("## ", placeholder: "标题") }
-                    formatButton(title: "粗体") { vm.insertMarkdownSnippet("**", after: "**", placeholder: "重点") }
-                    formatButton(title: "斜体") { vm.insertMarkdownSnippet("*", after: "*", placeholder: "强调") }
-                    formatButton(title: "列表") { vm.insertMarkdownSnippet("- ", placeholder: "条目") }
-                    formatButton(title: "引用") { vm.insertMarkdownSnippet("> ", placeholder: "摘录") }
-                    formatButton(title: "分隔线") { vm.insertMarkdownSnippet("\n---\n") }
-
-                    let attachingPhoto = vm.isAttachingPhoto
-                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                        HStack(spacing: 4) {
-                            if attachingPhoto {
-                                ProgressView().scaleEffect(0.75)
-                            } else {
-                                Image(systemName: "photo.on.rectangle.angled")
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !vm.attachments.isEmpty {
+                        JournalPhotoCollageView(
+                            attachments: vm.attachments,
+                            thumbnails: vm.thumbnails,
+                            localPresentShas: vm.localPresentShas,
+                            surfaceColor: palette.diarySurfaceMuted,
+                            muteColor: palette.diaryMute,
+                            allowDelete: true,
+                            onDelete: { att in
+                                Task { await vm.deleteMedia(id: att.id, store: store) }
                             }
-                            Text("图片")
-                        }
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(palette.diaryAccent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(
-                            Capsule(style: .continuous)
-                                .fill(palette.diarySurface)
-                                .overlay(
-                                    Capsule(style: .continuous)
-                                        .stroke(palette.diaryBorder, lineWidth: 0.7)
-                                )
                         )
                     }
-                    .disabled(attachingPhoto)
 
-                    if vm.baseState == .active {
-                        Button {
-                            showingDeleteConfirm = true
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 13))
-                                .foregroundColor(palette.danger)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(
-                                    Capsule(style: .continuous)
-                                        .fill(palette.danger.opacity(0.1))
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-            .background(palette.diarySurfaceMuted.opacity(0.55))
-            .overlay(Divider().background(palette.diaryBorder), alignment: .bottom)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
                     ZStack(alignment: .topLeading) {
                         if vm.contentText.isEmpty {
-                            Text("写下今天的记录、想法或对话片段（支持 Markdown）…")
-                                .font(.system(size: 16, design: .serif))
-                                .foregroundColor(palette.diaryMute.opacity(0.7))
+                            Text("开始记录今天的想法、片段或心情…")
+                                .font(.system(size: 17, design: .serif))
+                                .foregroundColor(palette.diaryMute.opacity(0.65))
                                 .padding(.top, 8)
                                 .padding(.leading, 5)
                                 .allowsHitTesting(false)
                         }
                         TextEditor(text: $vm.contentText)
-                            .font(.system(size: 16, design: .serif))
+                            .focused($isEditorFocused)
+                            .font(.system(size: 17, design: .serif))
                             .foregroundColor(palette.diaryInk)
-                            .lineSpacing(6)
+                            .lineSpacing(6.5)
                             .scrollContentBackground(.hidden)
                             .frame(minHeight: 280)
                             .disabled(vm.isSaving)
@@ -557,23 +618,156 @@ struct DiaryView: View {
                                 vm.handleTextEdited(newValue)
                             }
                     }
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(palette.diarySurface)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(palette.diaryBorder, lineWidth: 0.8)
-                            )
-                    )
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 24)
+            }
+            .scrollDismissesKeyboard(.interactively)
 
-                    if !vm.attachments.isEmpty {
-                        attachmentsSection(allowDelete: true)
+            // Expandable Markdown formatting bar (only shown when Format button toggled)
+            if showingFormatStrip {
+                markdownFormatStrip
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // Apple Journal-style floating bottom action pill (Gallery + Camera + Format + Dismiss Keyboard)
+            floatingEditActionBar
+        }
+        .animation(.easeOut(duration: 0.18), value: showingFormatStrip)
+    }
+
+    private var markdownFormatStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                formatButton(title: "标题") { vm.insertMarkdownSnippet("## ", placeholder: "小节标题") }
+                formatButton(title: "粗体") { vm.insertMarkdownSnippet("**", after: "**", placeholder: "重点") }
+                formatButton(title: "斜体") { vm.insertMarkdownSnippet("*", after: "*", placeholder: "强调") }
+                formatButton(title: "列表") { vm.insertMarkdownSnippet("- ", placeholder: "条目") }
+                formatButton(title: "引用") { vm.insertMarkdownSnippet("> ", placeholder: "摘录") }
+                formatButton(title: "分隔线") { vm.insertMarkdownSnippet("\n---\n") }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .background(palette.diarySurfaceMuted.opacity(0.85))
+        .overlay(Divider().background(palette.diaryBorder), alignment: .top)
+    }
+
+    private var floatingEditActionBar: some View {
+        let attachingPhoto = vm.isAttachingPhoto
+        let accent = palette.diaryAccent
+        let ink = palette.diaryInk
+
+        return HStack(spacing: 12) {
+            // Main floating media & format pill (mirrors Apple Journal bottom capsule)
+            HStack(spacing: 4) {
+                PhotosPicker(
+                    selection: $selectedPhotoItems,
+                    maxSelectionCount: 9,
+                    matching: .images
+                ) {
+                    HStack(spacing: 5) {
+                        if attachingPhoto {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "photo.on.rectangle.angled")
+                                .font(.system(size: 17, weight: .medium))
+                        }
+                        Text("相册")
+                            .font(.system(size: 13.5, weight: .medium))
+                    }
+                    .foregroundColor(ink)
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                }
+                .disabled(attachingPhoto)
+                .accessibilityLabel("从相册添加图片")
+
+                Rectangle()
+                    .fill(palette.diaryBorder)
+                    .frame(width: 0.8, height: 18)
+
+                Button {
+                    endEditingFocus()
+                    showingCameraPicker = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "camera")
+                            .font(.system(size: 16.5, weight: .medium))
+                        Text("拍照")
+                            .font(.system(size: 13.5, weight: .medium))
+                    }
+                    .foregroundColor(ink)
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(attachingPhoto)
+                .accessibilityLabel("拍照添加图片")
+
+                Rectangle()
+                    .fill(palette.diaryBorder)
+                    .frame(width: 0.8, height: 18)
+
+                Button {
+                    showingFormatStrip.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "textformat")
+                            .font(.system(size: 15.5, weight: .medium))
+                        Text("格式")
+                            .font(.system(size: 13.5, weight: .medium))
+                    }
+                    .foregroundColor(showingFormatStrip ? accent : ink)
+                    .padding(.horizontal, 14)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换文字格式栏")
+            }
+            .background(
+                Capsule(style: .continuous)
+                    .fill(palette.diarySurface)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(palette.diaryBorder, lineWidth: 0.9)
+                    )
+                    .shadow(color: palette.cardShadow, radius: 10, x: 0, y: 3)
+            )
+
+            if isEditorFocused {
+                Button {
+                    endEditingFocus()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(palette.diarySurface)
+                            .frame(width: 40, height: 40)
+                            .overlay(
+                                Circle()
+                                    .stroke(palette.diaryBorder, lineWidth: 0.9)
+                            )
+                            .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(ink)
                     }
                 }
-                .padding(16)
+                .buttonStyle(.plain)
+                .accessibilityLabel("收起键盘")
+                .transition(.scale.combined(with: .opacity))
             }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(palette.diaryCanvas)
+        .animation(.easeOut(duration: 0.16), value: isEditorFocused)
     }
 
     private func formatButton(title: String, action: @escaping () -> Void) -> some View {
@@ -581,7 +775,7 @@ struct DiaryView: View {
             Text(title)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundColor(palette.diaryInk)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .background(
                     Capsule(style: .continuous)
@@ -595,71 +789,7 @@ struct DiaryView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Media Attachments & Linked Mood Bar
-
-    private func attachmentsSection(allowDelete: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("关联图片与附件 (\(vm.attachments.count))")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(palette.diaryMute)
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(vm.attachments) { att in
-                    VStack(alignment: .leading, spacing: 6) {
-                        if att.mediaKind == .image, let img = vm.thumbnails[att.sha256] {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFill()
-                                .frame(height: 124)
-                                .frame(maxWidth: .infinity)
-                                .clipped()
-                                .cornerRadius(10)
-                        } else {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .fill(palette.diarySurfaceMuted)
-                                    .frame(height: 92)
-                                VStack(spacing: 4) {
-                                    Image(systemName: att.mediaKind == .image ? "photo" : "doc")
-                                        .foregroundColor(palette.diaryMute)
-                                    Text(vm.localPresentShas.contains(att.sha256) ? "已同步到本机" : "待同步二进制")
-                                        .font(.caption2)
-                                        .foregroundColor(palette.diaryMute)
-                                }
-                            }
-                        }
-
-                        HStack {
-                            Text("\(att.ext.uppercased()) · \(att.sizeBytes / 1024) KB")
-                                .font(.caption2.monospaced())
-                                .foregroundColor(palette.diaryMute)
-                                .lineLimit(1)
-                            Spacer()
-                            if allowDelete {
-                                Button(role: .destructive) {
-                                    Task { await vm.deleteMedia(id: att.id, store: store) }
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.caption)
-                                        .foregroundColor(palette.danger)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                    .padding(8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.diarySurface)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                    .stroke(palette.diaryBorder, lineWidth: 0.7)
-                            )
-                    )
-                }
-            }
-        }
-    }
+    // MARK: - Linked Mood Bar
 
     private var linkedMoodBar: some View {
         Button {
@@ -706,8 +836,14 @@ struct DiaryView: View {
         .padding(.top, 6)
     }
 
+    private func endEditingFocus() {
+        isEditorFocused = false
+        dismissKeyboard()
+    }
+
     private func requestDateSwitch(to targetDate: String) {
         guard !utf8Equal(targetDate, vm.selectedDate) else { return }
+        endEditingFocus()
         if vm.hasUnsavedEdits {
             pendingDateSwitch = targetDate
             showingUnsavedSwitchAlert = true

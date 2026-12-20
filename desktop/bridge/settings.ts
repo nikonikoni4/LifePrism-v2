@@ -18,6 +18,15 @@ export type ShellOptions = {
   autostart: boolean;
   canAutostart: boolean;
 };
+export type SyncProbeResult = {
+  ok: boolean;
+  latencyMs: number;
+  url: string | null;
+  fingerprintMatched: boolean;
+  mdnsActive: boolean;
+  peerCount: number;
+  message: string;
+};
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const name = z.string().trim().min(1).max(160);
@@ -133,6 +142,7 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('history') }),
   z.strictObject({ kind: z.literal('revoke'), peer: z.string().regex(/^[a-zA-Z0-9_#-]{1,128}$/) }),
   z.strictObject({ kind: z.literal('pair'), address: z.string().min(1).max(128) }),
+  z.strictObject({ kind: z.literal('probeSync'), address: z.string().min(1).max(128).optional() }),
 ]);
 export type SettingsCommand = z.infer<typeof settingsCommand>;
 export type Results = {
@@ -153,6 +163,7 @@ export type Results = {
   peers: Api['PairedPeerResponse'][];
   revoke: Api['PairedPeerResponse'];
   pair: Api['PairingImage'];
+  probeSync: SyncProbeResult;
   history: Api['SyncHistory'];
   capture: Api['CaptureState'];
   setCapture: Api['CaptureState'];
