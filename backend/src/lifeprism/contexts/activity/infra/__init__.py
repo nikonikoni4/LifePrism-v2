@@ -13,7 +13,6 @@ from lifeprism.shared import (
     ValidationError,
     format_utc_us,
     hlc_next,
-    merge_lww_row,
     parse_utc_us,
     require_identifier,
     require_sqlite_non_neg_int,
@@ -75,8 +74,10 @@ def _write(conn: sqlite3.Connection, row: SyncRow, next_sync_seq: Callable[[], i
     if previous:
         stamp = hlc_next(parse_utc_us(row.updated_at), previous["updated_at"])
         conn.execute(
-            """UPDATE activity_labels SET updated_at=?,deleted_at=?,sync_seq=? WHERE id=?""",
-            (stamp, stamp, next_sync_seq(), row.pk),
+            """UPDATE activity_labels
+               SET updated_at=?, deleted_at=?, updated_by=?, received_from_peer=NULL, sync_seq=?
+               WHERE id=?""",
+            (stamp, stamp, row.updated_by, next_sync_seq(), row.pk),
         )
 
 
@@ -206,11 +207,4 @@ class ActivitySyncAdapter:
         peer_instance_id: InstanceId,
         next_sync_seq: Callable[[], int],
     ) -> TableApplyOutcome:
-        self.validate_row(row)
-        merged, changed = merge_lww_row(_get(conn, row.pk), row, peer_instance_id)
-        if not changed:
-            return TableApplyOutcome(0, 0)
-        _write(conn, replace(merged, sync_seq=next_sync_seq()), next_sync_seq)
-        return TableApplyOutcome(
-            1, int(merged.received_from_peer is None), {_TABLE: frozenset({row.pk})}
-        )
+        raise ValidationError("窗口活动仅允许在 Windows 修改", code="WINDOWS_ONLY_TABLE")

@@ -25,6 +25,8 @@ from lifeprism.shared import (
     format_utc_us,
     hlc_next,
     parse_utc_us,
+    require_identifier,
+    require_sqlite_non_neg_int,
 )
 
 _DEFAULTS = (
@@ -414,13 +416,26 @@ class ClassificationSyncAdapter:
         upper_seq: int,
         target_peer_id: InstanceId,
     ) -> Iterator[SyncRow]:
+        checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
+        checked_upper = require_sqlite_non_neg_int(upper_seq, "upper_seq")
+        checked_peer = require_identifier(target_peer_id, "target_peer_id")
         if self.table_name == "activity_categories":
-            sql = "SELECT * FROM activity_categories WHERE sync_seq>? AND sync_seq<=? ORDER BY sync_seq"
+            sql = (
+                "SELECT * FROM activity_categories "
+                "WHERE sync_seq>? AND sync_seq<=? "
+                "AND (received_from_peer IS NULL OR received_from_peer!=?) "
+                "ORDER BY sync_seq"
+            )
             fields = ("parent_id", "name", "color")
         else:
-            sql = "SELECT * FROM activity_labels WHERE sync_seq>? AND sync_seq<=? ORDER BY sync_seq"
+            sql = (
+                "SELECT * FROM activity_labels "
+                "WHERE sync_seq>? AND sync_seq<=? "
+                "AND (received_from_peer IS NULL OR received_from_peer!=?) "
+                "ORDER BY sync_seq"
+            )
             fields = ("category_id", "subcategory_id", "source")
-        cursor = conn.execute(sql, (since_seq, upper_seq))
+        cursor = conn.execute(sql, (checked_since, checked_upper, checked_peer))
         try:
             for r in cursor:
                 yield SyncRow(
@@ -431,13 +446,42 @@ class ClassificationSyncAdapter:
                     updated_at=r["updated_at"],
                     updated_by=r["updated_by"],
                     deleted_at=r["deleted_at"],
+                    received_from_peer=r["received_from_peer"],
                     sync_seq=r["sync_seq"],
                 )
         finally:
             cursor.close()
 
     def validate_row(self, row: SyncRow) -> None:
-        raise ValidationError("活动分类仅允许在 Windows 修改")
+        p = row.payload
+        if self.table_name == "activity_categories":
+            if row.table != "activity_categories" or set(p) != {"parent_id", "name", "color"}:
+                raise ValidationError("Invalid activity_categories schema", code="INVALID_SYNC_ROW")
+            parent_id, name, color = p["parent_id"], p["name"], p["color"]
+            if (
+                (parent_id is not None and (not isinstance(parent_id, str) or not parent_id))
+                or not isinstance(name, str)
+                or not name.strip()
+                or not isinstance(color, str)
+                or not color
+            ):
+                raise ValidationError(
+                    "Invalid activity_categories payload", code="INVALID_SYNC_ROW"
+                )
+            return
+        if row.table != "activity_labels" or set(p) != {"category_id", "subcategory_id", "source"}:
+            raise ValidationError("Invalid activity_labels schema", code="INVALID_SYNC_ROW")
+        category_id, subcategory_id, source = p["category_id"], p["subcategory_id"], p["source"]
+        if (
+            not isinstance(category_id, str)
+            or not category_id
+            or (
+                subcategory_id is not None
+                and (not isinstance(subcategory_id, str) or not subcategory_id)
+            )
+            or source not in ("model", "cache", "manual")
+        ):
+            raise ValidationError("Invalid activity_labels payload", code="INVALID_SYNC_ROW")
 
     def apply_row(
         self,
@@ -447,4 +491,4 @@ class ClassificationSyncAdapter:
         peer_instance_id: InstanceId,
         next_sync_seq: Callable[[], int],
     ) -> TableApplyOutcome:
-        raise ValidationError("活动分类仅允许在 Windows 修改")
+        raise ValidationError("活动分类仅允许在 Windows 修改", code="WINDOWS_ONLY_TABLE")

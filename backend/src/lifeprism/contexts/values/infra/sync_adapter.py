@@ -107,27 +107,30 @@ def _value_to_sync_row(item: CoreValue) -> SyncRow:
 def _sync_row_to_value(row: SyncRow) -> CoreValue:
     if row.table != "core_values" or frozenset(row.payload.keys()) != _VALUE_KEYS:
         raise ValidationError("Invalid core_values SyncRow", code="INVALID_SYNC_ROW")
-    return CoreValue(
-        id=row.pk,
-        roman=_req_str(row, "core_values", "roman"),
-        keyword=_req_str(row, "core_values", "keyword"),
-        english=_req_str(row, "core_values", "english"),
-        essence=_req_str(row, "core_values", "essence"),
-        accent=_req_str(row, "core_values", "accent"),
-        halo_rgb=_req_str(row, "core_values", "halo_rgb"),
-        world_x=_req_float(row, "core_values", "world_x"),
-        world_y=_req_float(row, "core_values", "world_y"),
-        world_z=_req_float(row, "core_values", "world_z"),
-        mobile_x=_req_float(row, "core_values", "mobile_x"),
-        mobile_y=_req_float(row, "core_values", "mobile_y"),
-        sort_order=_req_int(row, "core_values", "sort_order"),
-        created_at=row.created_at,
-        updated_at=row.updated_at,
-        updated_by=row.updated_by,
-        deleted_at=row.deleted_at,
-        received_from_peer=row.received_from_peer,
-        sync_seq=row.sync_seq,
-    )
+    try:
+        return CoreValue(
+            id=row.pk,
+            roman=_req_str(row, "core_values", "roman"),
+            keyword=_req_str(row, "core_values", "keyword"),
+            english=_req_str(row, "core_values", "english"),
+            essence=_req_str(row, "core_values", "essence"),
+            accent=_req_str(row, "core_values", "accent"),
+            halo_rgb=_req_str(row, "core_values", "halo_rgb"),
+            world_x=_req_float(row, "core_values", "world_x"),
+            world_y=_req_float(row, "core_values", "world_y"),
+            world_z=_req_float(row, "core_values", "world_z"),
+            mobile_x=_req_float(row, "core_values", "mobile_x"),
+            mobile_y=_req_float(row, "core_values", "mobile_y"),
+            sort_order=_req_int(row, "core_values", "sort_order"),
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            updated_by=row.updated_by,
+            deleted_at=row.deleted_at,
+            received_from_peer=row.received_from_peer,
+            sync_seq=row.sync_seq,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_ROW") from exc
 
 
 def _sql_to_value(row: sqlite3.Row) -> CoreValue:
@@ -327,22 +330,25 @@ def _scenario_to_sync_row(item: ValueScenario) -> SyncRow:
 def _sync_row_to_scenario(row: SyncRow) -> ValueScenario:
     if row.table != "value_scenarios" or frozenset(row.payload.keys()) != _SCENARIO_KEYS:
         raise ValidationError("Invalid value_scenarios SyncRow", code="INVALID_SYNC_ROW")
-    return ValueScenario(
-        id=row.pk,
-        value_id=_req_str(row, "value_scenarios", "value_id"),
-        kind=cast(ScenarioKind, _req_str(row, "value_scenarios", "kind")),
-        context=_req_str(row, "value_scenarios", "context"),
-        commitment=_req_str(row, "value_scenarios", "commitment"),
-        practice=_req_str(row, "value_scenarios", "practice"),
-        quadrant=_req_int(row, "value_scenarios", "quadrant"),
-        sort_order=_req_int(row, "value_scenarios", "sort_order"),
-        created_at=row.created_at,
-        updated_at=row.updated_at,
-        updated_by=row.updated_by,
-        deleted_at=row.deleted_at,
-        received_from_peer=row.received_from_peer,
-        sync_seq=row.sync_seq,
-    )
+    try:
+        return ValueScenario(
+            id=row.pk,
+            value_id=_req_str(row, "value_scenarios", "value_id"),
+            kind=cast(ScenarioKind, _req_str(row, "value_scenarios", "kind")),
+            context=_req_str(row, "value_scenarios", "context"),
+            commitment=_req_str(row, "value_scenarios", "commitment"),
+            practice=_req_str(row, "value_scenarios", "practice"),
+            quadrant=_req_int(row, "value_scenarios", "quadrant"),
+            sort_order=_req_int(row, "value_scenarios", "sort_order"),
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            updated_by=row.updated_by,
+            deleted_at=row.deleted_at,
+            received_from_peer=row.received_from_peer,
+            sync_seq=row.sync_seq,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_ROW") from exc
 
 
 def _sql_to_scenario(row: sqlite3.Row) -> ValueScenario:
@@ -524,18 +530,21 @@ def _filament_to_sync_row(item: ValueFilament) -> SyncRow:
 def _sync_row_to_filament(row: SyncRow) -> ValueFilament:
     if row.table != "value_filaments" or frozenset(row.payload.keys()) != _FILAMENT_KEYS:
         raise ValidationError("Invalid value_filaments SyncRow", code="INVALID_SYNC_ROW")
-    return ValueFilament(
-        id=row.pk,
-        from_value_id=_req_str(row, "value_filaments", "from_value_id"),
-        to_value_id=_req_str(row, "value_filaments", "to_value_id"),
-        tension=_req_float(row, "value_filaments", "tension"),
-        created_at=row.created_at,
-        updated_at=row.updated_at,
-        updated_by=row.updated_by,
-        deleted_at=row.deleted_at,
-        received_from_peer=row.received_from_peer,
-        sync_seq=row.sync_seq,
-    )
+    try:
+        return ValueFilament(
+            id=row.pk,
+            from_value_id=_req_str(row, "value_filaments", "from_value_id"),
+            to_value_id=_req_str(row, "value_filaments", "to_value_id"),
+            tension=_req_float(row, "value_filaments", "tension"),
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            updated_by=row.updated_by,
+            deleted_at=row.deleted_at,
+            received_from_peer=row.received_from_peer,
+            sync_seq=row.sync_seq,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_ROW") from exc
 
 
 def _sql_to_filament(row: sqlite3.Row) -> ValueFilament:

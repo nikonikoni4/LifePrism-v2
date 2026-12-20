@@ -211,3 +211,139 @@ def test_custom_records_normalizes_offset_and_millisecond_occurred_at(tmp_path: 
         body_naive["data"]["occurred_at"] = "2026-04-01T10:00:00"
         res_naive = c.put(ROOT + "/entries/naive-entry", json=body_naive)
         assert res_naive.status_code in (400, 422)
+
+
+def test_offline_entry_for_soft_deleted_type_syncs_without_deadlock_and_stays_readonly(
+    tmp_path: Path,
+) -> None:
+    from lifeprism.shared import ExpectedVersion, NotFoundError, SyncRow
+
+    peer = InstanceId("ios#0123456789ab")
+    with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+        starter = app.records_service.types()[0]
+        # Windows soft-deletes the type while having 0 local entries.
+        app.records_service.delete(
+            "custom_record_types",
+            starter.pk,
+            ExpectedVersion(
+                instance_id=app.instance_id,
+                state="active",
+                sync_seq=starter.sync_seq,
+            ),
+        )
+        entries = RecordsSyncAdapter("custom_records")
+        offline_active = SyncRow(
+            table="custom_records",
+            pk="ios-offline-entry",
+            payload={
+                "type_id": starter.pk,
+                "source_kind": "manual",
+                "occurred_at": "2026-12-16T08:00:00.000000Z",
+                "content_md": "iOS 离线随手记",
+                "value_snapshot": "",
+                "fields_json": "{}",
+            },
+            created_at=UtcTimestamp("2026-12-16T08:00:00.000000Z"),
+            updated_at=UtcTimestamp("2026-12-16T08:00:00.000000Z"),
+            updated_by=peer,
+        )
+        offline_tombstone = SyncRow(
+            table="custom_records",
+            pk="ios-offline-deleted",
+            payload={
+                "type_id": starter.pk,
+                "source_kind": "manual",
+                "occurred_at": "2026-12-16T08:05:00.000000Z",
+                "content_md": "",
+                "value_snapshot": "",
+                "fields_json": "{}",
+            },
+            created_at=UtcTimestamp("2026-12-16T08:05:00.000000Z"),
+            updated_at=UtcTimestamp("2026-12-16T08:06:00.000000Z"),
+            updated_by=peer,
+            deleted_at=UtcTimestamp("2026-12-16T08:06:00.000000Z"),
+        )
+        with app.db.transaction() as conn:
+            out_active = entries.apply_row(
+                conn, offline_active, peer_instance_id=peer, next_sync_seq=app.db.next_sync_seq
+            )
+            out_tomb = entries.apply_row(
+                conn, offline_tombstone, peer_instance_id=peer, next_sync_seq=app.db.next_sync_seq
+            )
+        assert out_active.mutated == 1
+        assert out_tomb.mutated == 1
+
+        # Type remains deleted; entry is visible for read-only fallback display.
+        assert app.records_service.types(seed_defaults=False) == []
+        listed = app.records_service.entries(10, 0)
+        assert [r.pk for r in listed] == ["ios-offline-entry"]
+
+        # Editing under deleted type stays blocked (read-only), while deleting succeeds.
+        from lifeprism.contexts.custom_records.domain.model import Entry
+
+        with pytest.raises(NotFoundError):
+            app.records_service.save_entry(
+                "ios-offline-entry",
+                Entry(
+                    starter.pk,
+                    "manual",
+                    "2026-12-16T08:00:00.000000Z",
+                    "attempted edit",
+                    "",
+                    (),
+                ),
+                ExpectedVersion(
+                    instance_id=app.instance_id,
+                    state="active",
+                    sync_seq=listed[0].sync_seq,
+                ),
+                [],
+                {},
+                None,
+            )
+        app.records_service.delete(
+            "custom_records",
+            "ios-offline-entry",
+            ExpectedVersion(
+                instance_id=app.instance_id,
+                state="active",
+                sync_seq=listed[0].sync_seq,
+            ),
+        )
+        assert app.records_service.entries(10, 0) == []
+
+
+def test_custom_records_fields_json_uses_rfc8785_canonical_floats() -> None:
+    from lifeprism.contexts.custom_records.domain.model import Entry
+
+    item = Entry(
+        "quick-note",
+        "manual",
+        "2026-12-16T08:00:00.000000Z",
+        "text",
+        "",
+        (("rating", 1.0), ("neg", -0.0), ("path", "a/b"), ("tiny", 1e-7)),
+    )
+    assert item.payload()["fields_json"] == '{"neg":0,"path":"a/b","rating":1,"tiny":1e-7}'
+
+
+def test_custom_records_occ_conflict_returns_latest_snapshot(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
+        c: Any = client
+        instance = app.db.instance_id
+        starter = c.get(ROOT + "/types").json()[0]
+        stale_body = dict(
+            **baseline(instance, starter["sync_seq"] + 99),
+            data={k: v for k, v in starter.items() if k not in ("id", "sync_seq", "source_kind")},
+        )
+        res = c.put(ROOT + "/types/quick-note", json=stale_body)
+        assert res.status_code == 409
+        conflict = res.json()["conflict"]
+        assert conflict["latest"] is not None
+        assert conflict["latest"]["id"] == "quick-note"
+        assert conflict["latest"]["sync_seq"] == starter["sync_seq"]

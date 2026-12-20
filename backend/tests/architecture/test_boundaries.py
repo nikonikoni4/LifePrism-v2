@@ -184,8 +184,6 @@ _LEGACY_TABLES_WITHOUT_STRICT_UTC_GLOB = frozenset(
         "custom_records",
         "window_activity",
         "screen_captures",
-        "activity_categories",
-        "activity_labels",
         "activity_mappings",
         "activity_descriptions",
         "activity_queue",
@@ -1131,6 +1129,15 @@ def _check_syncable_schema_contract(conn: sqlite3.Connection) -> list[str]:
             if must_not_null and not col_notnull:
                 errors.append(f"Syncable table {name!r} column {req_col!r} must declare NOT NULL")
 
+        # Sync v2 paginates strictly by global sync_seq across all tables; cross-table or
+        # self-referential FOREIGN KEY constraints deadlock pull when parents update after children.
+        fk_rows = conn.execute(f'PRAGMA foreign_key_list("{quoted}")').fetchall()
+        if fk_rows:
+            errors.append(
+                f"Syncable table {name!r} must not declare FOREIGN KEY constraints "
+                f"(Sync v2 paginates by global sync_seq; use soft references instead)"
+            )
+
         # Every syncable table must expose an index led by sync_seq for incremental pull scans.
         idx_rows = conn.execute(f'PRAGMA index_list("{quoted}")').fetchall()
         has_sync_seq_index = False
@@ -1204,6 +1211,21 @@ def test_schema_contract_checker_catches_non_compliant_tables() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE bad_sync_fk (
+                id TEXT PRIMARY KEY NOT NULL,
+                parent_id TEXT REFERENCES bad_sync_fk(id),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                updated_by TEXT NOT NULL,
+                deleted_at TEXT,
+                received_from_peer TEXT,
+                sync_seq INTEGER NOT NULL
+            )
+            """
+        )
+        conn.execute("CREATE INDEX idx_bad_sync_fk_seq ON bad_sync_fk(sync_seq)")
         errors = _check_syncable_schema_contract(conn)
         assert any("bad_auto" in e and "AUTOINCREMENT" in e for e in errors)
         assert any(
@@ -1214,6 +1236,7 @@ def test_schema_contract_checker_catches_non_compliant_tables() -> None:
         assert any(
             "bad_missing_sync_seq_index" in e and "index led by 'sync_seq'" in e for e in errors
         )
+        assert any("bad_sync_fk" in e and "FOREIGN KEY" in e for e in errors)
     finally:
         conn.close()
 

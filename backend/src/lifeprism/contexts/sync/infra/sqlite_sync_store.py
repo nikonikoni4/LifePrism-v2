@@ -152,6 +152,11 @@ class SqliteSyncStore:
     def registered_tables(self) -> frozenset[str]:
         return frozenset(self._adapters_by_table.keys())
 
+    @property
+    def registered_adapters(self) -> tuple[SqliteSyncTableAdapter, ...]:
+        """Return registered table adapters ordered deterministically by (apply_order, table_name)."""
+        return self._ordered_adapters
+
     def current_sync_seq(self) -> int:
         return self._db.current_sync_seq()
 

@@ -22,7 +22,7 @@ class ActivityReview:
             return [
                 ActivityCategory(r[0], r[1], r[2], r[3], bool(r[4]))
                 for r in conn.execute(
-                    "SELECT id,parent_id,name,color,enabled FROM activity_categories WHERE deleted_at IS NULL ORDER BY rowid"
+                    "SELECT id,parent_id,name,color,enabled FROM activity_categories WHERE deleted_at IS NULL ORDER BY created_at ASC, id ASC"
                 )
             ]
 

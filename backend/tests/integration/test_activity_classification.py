@@ -652,3 +652,107 @@ def test_mapping_corrected_while_model_in_flight_wins(tmp_path: Path) -> None:
             app.classification.review.mappings("code", "single", 10, 0)[0][0].category_id
             == "cat-study"
         )
+
+
+def test_migration_0018_removes_sync_fks_and_allows_out_of_order_sync_rows(
+    tmp_path: Path,
+) -> None:
+    v17 = tmp_path / "v17"
+    v17.mkdir()
+    for path in default_migrations_dir().glob("*.sql"):
+        if int(path.name[:4]) <= 17:
+            shutil.copyfile(path, v17 / path.name)
+    opts = Settings.for_testing(tmp_path / "data")
+    with Database(opts.paths.db_path, migrations_dir=v17) as db, db.transaction() as conn:
+        stamp = "2026-01-01T00:00:00.000000Z"
+        end_stamp = "2026-01-01T00:00:30.000000Z"
+        conn.execute(
+            """INSERT INTO window_activity
+            (id,app,title,started_at,ended_at,created_at,updated_at,updated_by,sync_seq)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            ("act-1", "code.exe", "main", stamp, end_stamp, stamp, stamp, db.instance_id, 1),
+        )
+        conn.execute(
+            """INSERT INTO activity_categories
+            (id,parent_id,name,color,enabled,created_at,updated_at,updated_by,sync_seq)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            ("cat-work", None, "工作", "#5B8FF9", 1, stamp, stamp, db.instance_id, 2),
+        )
+        conn.execute(
+            """INSERT INTO activity_categories
+            (id,parent_id,name,color,enabled,created_at,updated_at,updated_by,sync_seq)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            ("subcat-work-1", "cat-work", "开发", "#5B8FF9", 0, stamp, stamp, db.instance_id, 3),
+        )
+        conn.execute(
+            """INSERT INTO activity_labels
+            (id,category_id,subcategory_id,source,created_at,updated_at,updated_by,sync_seq)
+            VALUES (?,?,?,?,?,?,?,?)""",
+            ("act-1", "cat-work", "subcat-work-1", "manual", stamp, stamp, db.instance_id, 4),
+        )
+        conn.execute(
+            """INSERT INTO activity_mappings(app,title,category_id,subcategory_id)
+            VALUES (?,?,?,?)""",
+            ("code", "", "cat-work", "subcat-work-1"),
+        )
+
+    # Upgrade to latest migrations with PRAGMA foreign_keys = ON and verify data + FK removal.
+    with Database(opts.paths.db_path) as db:
+        with db.read() as conn:
+            assert conn.execute("PRAGMA foreign_key_list('activity_categories')").fetchall() == []
+            assert conn.execute("PRAGMA foreign_key_list('activity_labels')").fetchall() == []
+            cats = {
+                r["id"]: (r["parent_id"], r["name"], r["enabled"])
+                for r in conn.execute("SELECT id,parent_id,name,enabled FROM activity_categories")
+            }
+            assert cats == {
+                "cat-work": (None, "工作", 1),
+                "subcat-work-1": ("cat-work", "开发", 0),
+            }
+            lbl = conn.execute(
+                "SELECT id,category_id,subcategory_id,source FROM activity_labels"
+            ).fetchone()
+            assert tuple(lbl) == ("act-1", "cat-work", "subcat-work-1", "manual")
+            mapping = conn.execute(
+                "SELECT app,title,category_id,subcategory_id FROM activity_mappings"
+            ).fetchone()
+            assert tuple(mapping) == ("code", "", "cat-work", "subcat-work-1")
+
+        # Out-of-order child/label inserts (simulating Sync v2 pagination) must succeed with FK ON.
+        with db.transaction() as conn:
+            stamp = "2026-01-02T00:00:00.000000Z"
+            conn.execute(
+                """INSERT INTO activity_categories
+                (id,parent_id,name,color,enabled,created_at,updated_at,updated_by,sync_seq)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                ("subcat-late", "cat-late", "子项", "#123456", 1, stamp, stamp, "win#1", 10),
+            )
+            conn.execute(
+                """INSERT INTO activity_labels
+                (id,category_id,subcategory_id,source,created_at,updated_at,updated_by,sync_seq)
+                VALUES (?,?,?,?,?,?,?,?)""",
+                ("act-late", "cat-late", "subcat-late", "model", stamp, stamp, "win#1", 11),
+            )
+
+
+def test_window_activity_cascade_label_tombstone_updates_actor_and_clears_peer(
+    tmp_path: Path,
+) -> None:
+    with AppContainer.build(Settings.for_testing(tmp_path), clock=Clock()) as app:
+        key = insert(app)
+        app.classification.repo.correct(key, Label("cat-work", None))
+        with app.db.transaction() as conn:
+            conn.execute(
+                "UPDATE activity_labels SET updated_by=?, received_from_peer=? WHERE id=?",
+                ("other#0001", "other#0001", key),
+            )
+        app.activity_repository.delete([key])
+        with app.db.read() as conn:
+            row = conn.execute(
+                "SELECT updated_by, received_from_peer, deleted_at FROM activity_labels WHERE id=?",
+                (key,),
+            ).fetchone()
+        assert row is not None
+        assert row["deleted_at"] is not None
+        assert row["updated_by"] == str(app.instance_id)
+        assert row["received_from_peer"] is None

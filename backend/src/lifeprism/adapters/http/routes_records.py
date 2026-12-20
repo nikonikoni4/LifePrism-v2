@@ -86,7 +86,7 @@ class CustomRecordDTO(CustomRecordData):
     source_kind: Source
 
 
-def _type(row: SyncRow) -> CustomTypeDTO:
+def serialize_custom_type_row(row: SyncRow) -> CustomTypeDTO:
     item = decode(row)
     if not isinstance(item, RecordType):
         raise TypeError("Expected type")
@@ -104,7 +104,7 @@ def _type(row: SyncRow) -> CustomTypeDTO:
     )
 
 
-def _entry(row: SyncRow) -> CustomRecordDTO:
+def serialize_custom_record_row(row: SyncRow) -> CustomRecordDTO:
     item = decode(row)
     if not isinstance(item, Entry):
         raise TypeError("Expected entry")
@@ -118,6 +118,10 @@ def _entry(row: SyncRow) -> CustomRecordDTO:
         value_snapshot=item.value_snapshot,
         fields=dict(item.fields),
     )
+
+
+_type = serialize_custom_type_row
+_entry = serialize_custom_record_row
 
 
 @router.get("/types")

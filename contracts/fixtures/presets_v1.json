@@ -1,0 +1,1260 @@
+{
+  "notes": [
+    "Both Windows and iOS seed these 5 tables offline with identical SEED_TIMESTAMP and SEED_ACTOR.",
+    "Because LWW timestamps and canonical hashes match byte-for-byte, independent cold starts converge with zero spurious conflicts.",
+    "Windows-only starter tables listed under windows_only_starters MUST NOT be seeded on iOS."
+  ],
+  "schema_version": 1,
+  "seed_actor": "seed#000000000000",
+  "seed_timestamp": "2000-01-01T00:00:00.000000Z",
+  "shared_deterministic_presets": {
+    "core_values": [
+      {
+        "expected_canonical_hash": "0635fb988f0e7b121ca856e62976bebefb336fac9f4d81a29ce6af7c8a1a461e",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"accent\":\"#6B3B52\",\"english\":\"Kinship\",\"essence\":\"认真看见具体的人，在孤独的世界里递出真实的温度。\",\"halo_rgb\":\"107, 59, 82\",\"keyword\":\"联结\",\"mobile_x\":0.45,\"mobile_y\":0.68,\"roman\":\"VI\",\"sort_order\":5,\"world_x\":0.68,\"world_y\":0.42,\"world_z\":0.92},\"pk\":\"val-connection\",\"table\":\"core_values\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "accent": "#6B3B52",
+            "english": "Kinship",
+            "essence": "认真看见具体的人，在孤独的世界里递出真实的温度。",
+            "halo_rgb": "107, 59, 82",
+            "keyword": "联结",
+            "mobile_x": 0.45,
+            "mobile_y": 0.68,
+            "roman": "VI",
+            "sort_order": 5,
+            "world_x": 0.68,
+            "world_y": 0.42,
+            "world_z": 0.92
+          },
+          "pk": "val-connection",
+          "table": "core_values",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "a9c7668dfbdebb8cc66de1e35b32e670d8a6696d69faa72af2673c396f2cb601",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"accent\":\"#85581F\",\"english\":\"Craft\",\"essence\":\"不止步于消费与评判，亲手把微小的念头雕琢成形。\",\"halo_rgb\":\"133, 88, 31\",\"keyword\":\"创造\",\"mobile_x\":0.48,\"mobile_y\":0.12,\"roman\":\"IV\",\"sort_order\":3,\"world_x\":-0.7,\"world_y\":0.44,\"world_z\":0.96},\"pk\":\"val-creation\",\"table\":\"core_values\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "accent": "#85581F",
+            "english": "Craft",
+            "essence": "不止步于消费与评判，亲手把微小的念头雕琢成形。",
+            "halo_rgb": "133, 88, 31",
+            "keyword": "创造",
+            "mobile_x": 0.48,
+            "mobile_y": 0.12,
+            "roman": "IV",
+            "sort_order": 3,
+            "world_x": -0.7,
+            "world_y": 0.44,
+            "world_z": 0.96
+          },
+          "pk": "val-creation",
+          "table": "core_values",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "5b37739c5d5b06928fd7ae49ce2793c62007e7f5cabc6ffaa8c7a33627292d62",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"accent\":\"#2B4C6F\",\"english\":\"Autonomy\",\"essence\":\"不为讨好而出让主权，在清醒的边界里自主选择。\",\"halo_rgb\":\"43, 76, 111\",\"keyword\":\"自由\",\"mobile_x\":-0.46,\"mobile_y\":-0.58,\"roman\":\"I\",\"sort_order\":0,\"world_x\":-0.66,\"world_y\":-0.56,\"world_z\":1.05},\"pk\":\"val-freedom\",\"table\":\"core_values\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "accent": "#2B4C6F",
+            "english": "Autonomy",
+            "essence": "不为讨好而出让主权，在清醒的边界里自主选择。",
+            "halo_rgb": "43, 76, 111",
+            "keyword": "自由",
+            "mobile_x": -0.46,
+            "mobile_y": -0.58,
+            "roman": "I",
+            "sort_order": 0,
+            "world_x": -0.66,
+            "world_y": -0.56,
+            "world_z": 1.05
+          },
+          "pk": "val-freedom",
+          "table": "core_values",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "85344a05cb45cd3e69fbaa75f1fd902af6eb08b7fbd19bc70acc7e4465f92b4e",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"accent\":\"#2D5A47\",\"english\":\"Vitality\",\"essence\":\"把身体当作此生唯一的居所，而非透支换取成绩的耗材。\",\"halo_rgb\":\"45, 90, 71\",\"keyword\":\"健康\",\"mobile_x\":0.46,\"mobile_y\":-0.44,\"roman\":\"II\",\"sort_order\":1,\"world_x\":0.04,\"world_y\":-0.74,\"world_z\":0.94},\"pk\":\"val-health\",\"table\":\"core_values\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "accent": "#2D5A47",
+            "english": "Vitality",
+            "essence": "把身体当作此生唯一的居所，而非透支换取成绩的耗材。",
+            "halo_rgb": "45, 90, 71",
+            "keyword": "健康",
+            "mobile_x": 0.46,
+            "mobile_y": -0.44,
+            "roman": "II",
+            "sort_order": 1,
+            "world_x": 0.04,
+            "world_y": -0.74,
+            "world_z": 0.94
+          },
+          "pk": "val-health",
+          "table": "core_values",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c7b8b3f425324d1da1e47f91be34f4c73fd54bdb292ccde3c29a74046c480e0f",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"accent\":\"#8F3D26\",\"english\":\"Candor\",\"essence\":\"对世界保持准确，对自己不编织体面的借口。\",\"halo_rgb\":\"143, 61, 38\",\"keyword\":\"诚实\",\"mobile_x\":-0.48,\"mobile_y\":-0.02,\"roman\":\"III\",\"sort_order\":2,\"world_x\":0.72,\"world_y\":-0.34,\"world_z\":1.08},\"pk\":\"val-honesty\",\"table\":\"core_values\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "accent": "#8F3D26",
+            "english": "Candor",
+            "essence": "对世界保持准确，对自己不编织体面的借口。",
+            "halo_rgb": "143, 61, 38",
+            "keyword": "诚实",
+            "mobile_x": -0.48,
+            "mobile_y": -0.02,
+            "roman": "III",
+            "sort_order": 2,
+            "world_x": 0.72,
+            "world_y": -0.34,
+            "world_z": 1.08
+          },
+          "pk": "val-honesty",
+          "table": "core_values",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "27129ca59b926340e467d9b5840b4cdb3ee94b6ca7503f1b86c98cdcf5d98558",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"accent\":\"#3D4249\",\"english\":\"Stillness\",\"essence\":\"知道什么不必拥有、不必争辩、不必立刻反应。\",\"halo_rgb\":\"61, 66, 73\",\"keyword\":\"克制\",\"mobile_x\":-0.45,\"mobile_y\":0.56,\"roman\":\"V\",\"sort_order\":4,\"world_x\":0.02,\"world_y\":0.66,\"world_z\":1.02},\"pk\":\"val-restraint\",\"table\":\"core_values\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "accent": "#3D4249",
+            "english": "Stillness",
+            "essence": "知道什么不必拥有、不必争辩、不必立刻反应。",
+            "halo_rgb": "61, 66, 73",
+            "keyword": "克制",
+            "mobile_x": -0.45,
+            "mobile_y": 0.56,
+            "roman": "V",
+            "sort_order": 4,
+            "world_x": 0.02,
+            "world_y": 0.66,
+            "world_z": 1.02
+          },
+          "pk": "val-restraint",
+          "table": "core_values",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      }
+    ],
+    "mood_factors": [
+      {
+        "expected_canonical_hash": "03b2dd5ceecca7f57bf24c41d23932017a325ec510d021a325618c5a5f237ec3",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"家务\",\"sort_order\":11},\"pk\":\"preset-factor-chores\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "家务",
+            "sort_order": 11
+          },
+          "pk": "preset-factor-chores",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c2c988183017b96552a018f84204e883dfc7203f7284b02622a7ea665558b5d0",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"社群\",\"sort_order\":6},\"pk\":\"preset-factor-community\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "社群",
+            "sort_order": 6
+          },
+          "pk": "preset-factor-community",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "73f3e1ed09ae9651f643c80947cc40933949c5e21116189963da4fc98f1b2410",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"约会\",\"sort_order\":10},\"pk\":\"preset-factor-dating\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "约会",
+            "sort_order": 10
+          },
+          "pk": "preset-factor-dating",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "04d9481d5ba3d8c6b35d409c8cea92114e55a799eacbdefd327e0289ea915cd2",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"教育\",\"sort_order\":13},\"pk\":\"preset-factor-education\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "教育",
+            "sort_order": 13
+          },
+          "pk": "preset-factor-education",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "95195fa542a6d245c57c476ab108fa6f722280815d6cfce4a5159cda1d82648f",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"家人\",\"sort_order\":7},\"pk\":\"preset-factor-family\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "家人",
+            "sort_order": 7
+          },
+          "pk": "preset-factor-family",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "73f2a5681ab6deef7323e7e068f062c5afc7c2e3513ef8bca3aaf7a97f891b75",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"健身\",\"sort_order\":1},\"pk\":\"preset-factor-fitness\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "健身",
+            "sort_order": 1
+          },
+          "pk": "preset-factor-fitness",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "b99577aea4e635f0656d6c0dc95fb60956a8ccfba7cb3dec66fa01f339f2ff97",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"朋友\",\"sort_order\":8},\"pk\":\"preset-factor-friends\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "朋友",
+            "sort_order": 8
+          },
+          "pk": "preset-factor-friends",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "f6676f2c6d7a68238543e63df53e019c57000a6850068205626f9061f6874d92",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"健康\",\"sort_order\":0},\"pk\":\"preset-factor-health\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "健康",
+            "sort_order": 0
+          },
+          "pk": "preset-factor-health",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "651a824d3ee31ef56c8293d7f18f78fbb9c4826b38babfeadfce6c89cd234335",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"爱好\",\"sort_order\":3},\"pk\":\"preset-factor-hobby\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "爱好",
+            "sort_order": 3
+          },
+          "pk": "preset-factor-hobby",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "02b544969324852ba69108ddc9ba6d8a91feeca3a4af67c4a4f2b1e3822245b8",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"身份\",\"sort_order\":4},\"pk\":\"preset-factor-identity\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "身份",
+            "sort_order": 4
+          },
+          "pk": "preset-factor-identity",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "fc6f1d4894d684e5e173333da1b4ec2cb9e3e2d50b0e7e182366055feb0f62c6",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"亲密关系\",\"sort_order\":9},\"pk\":\"preset-factor-intimacy\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "亲密关系",
+            "sort_order": 9
+          },
+          "pk": "preset-factor-intimacy",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "1fb1458d799466188e42f5748d2881efd5232c2a971ca3b5d1df7b862e6aeff5",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"心灵\",\"sort_order\":5},\"pk\":\"preset-factor-mind\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "心灵",
+            "sort_order": 5
+          },
+          "pk": "preset-factor-mind",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "01bda27672ada678198f2bd5c59952e66e32f889b1e02894ea6fc8ea01fbe35f",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"金钱\",\"sort_order\":17},\"pk\":\"preset-factor-money\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "金钱",
+            "sort_order": 17
+          },
+          "pk": "preset-factor-money",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "258c311ad48bce1782c10f29ca3b246dd0a92dbdc3d374c9ba73e9236701f0a2",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"时事\",\"sort_order\":16},\"pk\":\"preset-factor-news\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "时事",
+            "sort_order": 16
+          },
+          "pk": "preset-factor-news",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c02f0a96ec896551436a11d649c754caccb7d23b3bb3b5f56b3abc92c8e0c363",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"自我照顾\",\"sort_order\":2},\"pk\":\"preset-factor-self-care\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "自我照顾",
+            "sort_order": 2
+          },
+          "pk": "preset-factor-self-care",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "005678a351f32fd95dc42d864b539c1d75b9887c24cbc33de604ce94bd8d04a7",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"旅行\",\"sort_order\":14},\"pk\":\"preset-factor-travel\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "旅行",
+            "sort_order": 14
+          },
+          "pk": "preset-factor-travel",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "cfaccd39b862dc7ac43e39b4318abb3887b46b6eeef2bbf44f7a85d93a81c48a",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"天气\",\"sort_order\":15},\"pk\":\"preset-factor-weather\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "天气",
+            "sort_order": 15
+          },
+          "pk": "preset-factor-weather",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "ced5aa6b6fdd7129f84d25c21d7d5e824450ca3d1da388ea58d822edcbe4509b",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"工作\",\"sort_order\":12},\"pk\":\"preset-factor-work\",\"table\":\"mood_factors\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "name": "工作",
+            "sort_order": 12
+          },
+          "pk": "preset-factor-work",
+          "table": "mood_factors",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      }
+    ],
+    "mood_words": [
+      {
+        "expected_canonical_hash": "76bfc2035e0167612d76ac531d76b03ae146357cf3cc614d4b88259be6a23a49",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#fb7185\",\"icon\":\"Flame\",\"name\":\"愤怒\",\"sort_order\":3,\"suggested_score\":40},\"pk\":\"preset-word-anger\",\"table\":\"mood_words\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "color": "#fb7185",
+            "icon": "Flame",
+            "name": "愤怒",
+            "sort_order": 3,
+            "suggested_score": 40
+          },
+          "pk": "preset-word-anger",
+          "table": "mood_words",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "a111c33326d47576cbdc01db86ebd4800f170308e61dc821aa3e751e8767fa7f",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#d1fae5\",\"icon\":\"Wind\",\"name\":\"宁静\",\"sort_order\":1,\"suggested_score\":70},\"pk\":\"preset-word-calm\",\"table\":\"mood_words\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "color": "#d1fae5",
+            "icon": "Wind",
+            "name": "宁静",
+            "sort_order": 1,
+            "suggested_score": 70
+          },
+          "pk": "preset-word-calm",
+          "table": "mood_words",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "699d9c1d14f4b7f2574486b7874062628ca1fc53cf0efa3cf0fc0a50570ad644",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#8589c9\",\"icon\":\"ShieldAlert\",\"name\":\"内疚\",\"sort_order\":4,\"suggested_score\":35},\"pk\":\"preset-word-guilt\",\"table\":\"mood_words\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "color": "#8589c9",
+            "icon": "ShieldAlert",
+            "name": "内疚",
+            "sort_order": 4,
+            "suggested_score": 35
+          },
+          "pk": "preset-word-guilt",
+          "table": "mood_words",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "05aa1fb4cde87b6e48823886e895e70b74f9a8b9815fe2a365beb2c1351c57e9",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#fed7aa\",\"icon\":\"Sun\",\"name\":\"喜悦\",\"sort_order\":0,\"suggested_score\":90},\"pk\":\"preset-word-joy\",\"table\":\"mood_words\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "color": "#fed7aa",
+            "icon": "Sun",
+            "name": "喜悦",
+            "sort_order": 0,
+            "suggested_score": 90
+          },
+          "pk": "preset-word-joy",
+          "table": "mood_words",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "e272145c646a129c76b1cac03c4a9adb952c95edfab7a67a45536becdb1be17b",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#a5b4fc\",\"icon\":\"Moon\",\"name\":\"忧郁\",\"sort_order\":5,\"suggested_score\":30},\"pk\":\"preset-word-melancholy\",\"table\":\"mood_words\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "color": "#a5b4fc",
+            "icon": "Moon",
+            "name": "忧郁",
+            "sort_order": 5,
+            "suggested_score": 30
+          },
+          "pk": "preset-word-melancholy",
+          "table": "mood_words",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "7f0f17daf8859f0451e50f8cc49c30fe8fa06753aeca2d8371fcc2b5ca1a7afe",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#cbd5e1\",\"icon\":\"Cloud\",\"name\":\"沉思\",\"sort_order\":2,\"suggested_score\":50},\"pk\":\"preset-word-pensive\",\"table\":\"mood_words\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "color": "#cbd5e1",
+            "icon": "Cloud",
+            "name": "沉思",
+            "sort_order": 2,
+            "suggested_score": 50
+          },
+          "pk": "preset-word-pensive",
+          "table": "mood_words",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "758f4b37a72a4043328d4e8cd772d360ab10b126ebdf7dc571e3d9cbae8cb288",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#52525b\",\"icon\":\"Heart\",\"name\":\"悲伤\",\"sort_order\":6,\"suggested_score\":10},\"pk\":\"preset-word-sorrow\",\"table\":\"mood_words\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "color": "#52525b",
+            "icon": "Heart",
+            "name": "悲伤",
+            "sort_order": 6,
+            "suggested_score": 10
+          },
+          "pk": "preset-word-sorrow",
+          "table": "mood_words",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      }
+    ],
+    "value_filaments": [
+      {
+        "expected_canonical_hash": "b8a9c1b3445388a47043dbd65a77550c132bbc160c21699da3ed4baf22f4714d",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-creation\",\"tension\":0.6,\"to_value_id\":\"val-restraint\"},\"pk\":\"fil-creation-restraint\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-creation",
+            "tension": 0.6,
+            "to_value_id": "val-restraint"
+          },
+          "pk": "fil-creation-restraint",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "3eb68a6ad090c1fedf4d1dbcbdd292725023ae1a0c10a4f26befca0e1f61bd44",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-freedom\",\"tension\":0.85,\"to_value_id\":\"val-creation\"},\"pk\":\"fil-freedom-creation\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-freedom",
+            "tension": 0.85,
+            "to_value_id": "val-creation"
+          },
+          "pk": "fil-freedom-creation",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c2264955b279056545884852686ad877afd7e71927a2f0dbed7918ceba0228d5",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-freedom\",\"tension\":0.7,\"to_value_id\":\"val-health\"},\"pk\":\"fil-freedom-health\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-freedom",
+            "tension": 0.7,
+            "to_value_id": "val-health"
+          },
+          "pk": "fil-freedom-health",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c4b9615b92c3e67178973b1d17141843334c40cd9f6d6e87a794640cb597d01e",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-freedom\",\"tension\":0.9,\"to_value_id\":\"val-restraint\"},\"pk\":\"fil-freedom-restraint\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-freedom",
+            "tension": 0.9,
+            "to_value_id": "val-restraint"
+          },
+          "pk": "fil-freedom-restraint",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c07f068c546e3c3cd0f36307564988855f2f3c33bec49eeb449babccbff67885",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-health\",\"tension\":0.55,\"to_value_id\":\"val-honesty\"},\"pk\":\"fil-health-honesty\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-health",
+            "tension": 0.55,
+            "to_value_id": "val-honesty"
+          },
+          "pk": "fil-health-honesty",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "37f148b832cee1eafd93a2f063c9986f017ae25050d72d0c00e2abfe1c65722f",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-health\",\"tension\":0.65,\"to_value_id\":\"val-restraint\"},\"pk\":\"fil-health-restraint\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-health",
+            "tension": 0.65,
+            "to_value_id": "val-restraint"
+          },
+          "pk": "fil-health-restraint",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "fa5a660a3058298faa3ed4a63fc36aa523cbe81b366bdfefe26e3317488e28e8",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-honesty\",\"tension\":0.92,\"to_value_id\":\"val-connection\"},\"pk\":\"fil-honesty-connection\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-honesty",
+            "tension": 0.92,
+            "to_value_id": "val-connection"
+          },
+          "pk": "fil-honesty-connection",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "1c30819d7dbfc82ce4fcc8d4d59deeb7b4d244e7a1cfe4f44af3525fcd9c92e0",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-restraint\",\"tension\":0.75,\"to_value_id\":\"val-connection\"},\"pk\":\"fil-restraint-connection\",\"table\":\"value_filaments\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "from_value_id": "val-restraint",
+            "tension": 0.75,
+            "to_value_id": "val-connection"
+          },
+          "pk": "fil-restraint-connection",
+          "table": "value_filaments",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      }
+    ],
+    "value_scenarios": [
+      {
+        "expected_canonical_hash": "d9b328c1942a3773c8fb519117601d0f48c6b05a02037c119f5c72cc20d84f37",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"放下手机与说教冲动，先完整地听见对方的处境。\",\"context\":\"当重要的人正在倾诉困境时\",\"kind\":\"situation\",\"practice\":\"很多时候人需要的不是立刻被修好，而是被确认「我听见你了，我在这里」。\",\"quadrant\":0,\"sort_order\":0,\"value_id\":\"val-connection\"},\"pk\":\"sc-connection-1\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "放下手机与说教冲动，先完整地听见对方的处境。",
+            "context": "当重要的人正在倾诉困境时",
+            "kind": "situation",
+            "practice": "很多时候人需要的不是立刻被修好，而是被确认「我听见你了，我在这里」。",
+            "quadrant": 0,
+            "sort_order": 0,
+            "value_id": "val-connection"
+          },
+          "pk": "sc-connection-1",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "51c611d5584e08310ff19608162ea0b2f1bf3aef8af98b4c30df2da0e6d046dc",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"不等「有空」，主动发去一句不带功利的问候或约一顿饭。\",\"context\":\"当忙碌让人渐渐疏远老友与亲人时\",\"kind\":\"situation\",\"practice\":\"关系不是存进银行的死期，而是需要反复灌溉的活水。\",\"quadrant\":1,\"sort_order\":1,\"value_id\":\"val-connection\"},\"pk\":\"sc-connection-2\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "不等「有空」，主动发去一句不带功利的问候或约一顿饭。",
+            "context": "当忙碌让人渐渐疏远老友与亲人时",
+            "kind": "situation",
+            "practice": "关系不是存进银行的死期，而是需要反复灌溉的活水。",
+            "quadrant": 1,
+            "sort_order": 1,
+            "value_id": "val-connection"
+          },
+          "pk": "sc-connection-2",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "2b162f07ce2a8803a3d729dd61dd32b566b49cda8622ff6b8456a1c91858784b",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"守口如瓶，在对方低谷时不轻慢，在对方高光时真心欢喜。\",\"context\":\"作为朋友与倾听者\",\"kind\":\"role\",\"practice\":\"做那个不必端着姿态也能放心拨通电话的人。\",\"quadrant\":2,\"sort_order\":2,\"value_id\":\"val-connection\"},\"pk\":\"sc-connection-3\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "守口如瓶，在对方低谷时不轻慢，在对方高光时真心欢喜。",
+            "context": "作为朋友与倾听者",
+            "kind": "role",
+            "practice": "做那个不必端着姿态也能放心拨通电话的人。",
+            "quadrant": 2,
+            "sort_order": 2,
+            "value_id": "val-connection"
+          },
+          "pk": "sc-connection-3",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "1ffb32960c289f0be386f26f359feaf01028d6f315d299f4273ef6a90fca6ada",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"对服务者、长者与擦肩而过的人保持礼貌与温和的耐心。\",\"context\":\"作为公共空间里的陌生人\",\"kind\":\"role\",\"practice\":\"相信微小的善意会在看不见的地方继续流动，让彼此的一天松快一点。\",\"quadrant\":3,\"sort_order\":3,\"value_id\":\"val-connection\"},\"pk\":\"sc-connection-4\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "对服务者、长者与擦肩而过的人保持礼貌与温和的耐心。",
+            "context": "作为公共空间里的陌生人",
+            "kind": "role",
+            "practice": "相信微小的善意会在看不见的地方继续流动，让彼此的一天松快一点。",
+            "quadrant": 3,
+            "sort_order": 3,
+            "value_id": "val-connection"
+          },
+          "pk": "sc-connection-4",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "f3d2a87b42c5a594ca8b238a179f0958e87ff258218972af00941647708304fb",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"少做一句旁观的叹息，先动手做出第一个可用的雏形。\",\"context\":\"当面对粗糙的现状或无解的抱怨时\",\"kind\":\"situation\",\"practice\":\"允许最初的版本笨拙，但绝不让它停留在脑海的完美空想里。\",\"quadrant\":0,\"sort_order\":0,\"value_id\":\"val-creation\"},\"pk\":\"sc-creation-1\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "少做一句旁观的叹息，先动手做出第一个可用的雏形。",
+            "context": "当面对粗糙的现状或无解的抱怨时",
+            "kind": "situation",
+            "practice": "允许最初的版本笨拙，但绝不让它停留在脑海的完美空想里。",
+            "quadrant": 0,
+            "sort_order": 0,
+            "value_id": "val-creation"
+          },
+          "pk": "sc-creation-1",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "f614ffe77976ba30d3ac68a880e02a191d8d184e8ebfc31e79113b8017e60895",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"跨出熟悉领域去观察、拆解与提问，让好奇心重新点火。\",\"context\":\"当灵感枯竭、重复消耗热情时\",\"kind\":\"situation\",\"practice\":\"去读一本毫不相干的书，走一条陌生的街，在日常褶皱里采集新的原料。\",\"quadrant\":1,\"sort_order\":1,\"value_id\":\"val-creation\"},\"pk\":\"sc-creation-2\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "跨出熟悉领域去观察、拆解与提问，让好奇心重新点火。",
+            "context": "当灵感枯竭、重复消耗热情时",
+            "kind": "situation",
+            "practice": "去读一本毫不相干的书，走一条陌生的街，在日常褶皱里采集新的原料。",
+            "quadrant": 1,
+            "sort_order": 1,
+            "value_id": "val-creation"
+          },
+          "pk": "sc-creation-2",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c5fb699bf4e3d18d08979d384453f1353cda771cedcdeff5cc2c99d561b56b39",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"在别人看不见的细节处依然讲究，对经手的作品抱有敬意。\",\"context\":\"作为手艺人与建造者\",\"kind\":\"role\",\"practice\":\"不为迎合短暂流量而降低质地，愿十年后回看仍觉坦然。\",\"quadrant\":2,\"sort_order\":2,\"value_id\":\"val-creation\"},\"pk\":\"sc-creation-3\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "在别人看不见的细节处依然讲究，对经手的作品抱有敬意。",
+            "context": "作为手艺人与建造者",
+            "kind": "role",
+            "practice": "不为迎合短暂流量而降低质地，愿十年后回看仍觉坦然。",
+            "quadrant": 2,
+            "sort_order": 2,
+            "value_id": "val-creation"
+          },
+          "pk": "sc-creation-3",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "b76437c87a9c04af9419b2d7277d1b0d1dcfaa908891aafe4623a7aea374c524",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"永远保持初学者的谦逊，把每一次卡壳都当作手艺长进的入口。\",\"context\":\"作为终身学徒\",\"kind\":\"role\",\"practice\":\"敢于向更年轻或不同领域的人请教，不让过往经验硬化成偏见。\",\"quadrant\":3,\"sort_order\":3,\"value_id\":\"val-creation\"},\"pk\":\"sc-creation-4\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "永远保持初学者的谦逊，把每一次卡壳都当作手艺长进的入口。",
+            "context": "作为终身学徒",
+            "kind": "role",
+            "practice": "敢于向更年轻或不同领域的人请教，不让过往经验硬化成偏见。",
+            "quadrant": 3,
+            "sort_order": 3,
+            "value_id": "val-creation"
+          },
+          "pk": "sc-creation-4",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "6ce1d7f8fc0a1f3d3faadac6aa9bbc03cd4d7ddf738707f5ef2fda8e7e674f05",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"宁可慢一步，也不签下出卖时间主导权的契约。\",\"context\":\"当短期收益与长期自主冲突时\",\"kind\":\"situation\",\"practice\":\"先问三年后的自己是否仍愿身处其中；若答案含糊，便温和而坚定地回绝。\",\"quadrant\":0,\"sort_order\":0,\"value_id\":\"val-freedom\"},\"pk\":\"sc-freedom-1\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "宁可慢一步，也不签下出卖时间主导权的契约。",
+            "context": "当短期收益与长期自主冲突时",
+            "kind": "situation",
+            "practice": "先问三年后的自己是否仍愿身处其中；若答案含糊，便温和而坚定地回绝。",
+            "quadrant": 0,
+            "sort_order": 0,
+            "value_id": "val-freedom"
+          },
+          "pk": "sc-freedom-1",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "dab234637b39d367e38c6ff7a7681884d829be9ab1e4fef72303f9ada9e0172c",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"退后半步，保留独立观察与暂时沉默的权利。\",\"context\":\"当群体情绪裹挟判断时\",\"kind\":\"situation\",\"practice\":\"不因害怕落单而急于表态，让事实沉淀过夜，再发出真正属于自己的声音。\",\"quadrant\":1,\"sort_order\":1,\"value_id\":\"val-freedom\"},\"pk\":\"sc-freedom-2\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "退后半步，保留独立观察与暂时沉默的权利。",
+            "context": "当群体情绪裹挟判断时",
+            "kind": "situation",
+            "practice": "不因害怕落单而急于表态，让事实沉淀过夜，再发出真正属于自己的声音。",
+            "quadrant": 1,
+            "sort_order": 1,
+            "value_id": "val-freedom"
+          },
+          "pk": "sc-freedom-2",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "a855d930ae2c68dcf8466180ca939542fa337bd0808e7aea9590d125d51f391b",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"做彼此的归处，而非试图修剪对方枝叶的园丁。\",\"context\":\"作为伴侣与家人\",\"kind\":\"role\",\"practice\":\"尊重对方独处的留白与不同步的节奏，用信任替代盘问与掌控。\",\"quadrant\":2,\"sort_order\":2,\"value_id\":\"val-freedom\"},\"pk\":\"sc-freedom-3\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "做彼此的归处，而非试图修剪对方枝叶的园丁。",
+            "context": "作为伴侣与家人",
+            "kind": "role",
+            "practice": "尊重对方独处的留白与不同步的节奏，用信任替代盘问与掌控。",
+            "quadrant": 2,
+            "sort_order": 2,
+            "value_id": "val-freedom"
+          },
+          "pk": "sc-freedom-3",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "c3c3fb2e1e8690c8d755e333a7f22dec1819f7b2ff55fac7bee3c8cc6cb7d8f4",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"每周留出不被日程切碎的整块空白，用来发呆、阅读与漫步。\",\"context\":\"作为自身时间的掌舵者\",\"kind\":\"role\",\"practice\":\"把留白当作不可挪用的要事，而非忙完一切之后才配享有的剩余。\",\"quadrant\":3,\"sort_order\":3,\"value_id\":\"val-freedom\"},\"pk\":\"sc-freedom-4\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "每周留出不被日程切碎的整块空白，用来发呆、阅读与漫步。",
+            "context": "作为自身时间的掌舵者",
+            "kind": "role",
+            "practice": "把留白当作不可挪用的要事，而非忙完一切之后才配享有的剩余。",
+            "quadrant": 3,
+            "sort_order": 3,
+            "value_id": "val-freedom"
+          },
+          "pk": "sc-freedom-4",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "da3a1abf3e677cb82d048ed43b4a86cac5b1b0515f1c4c90a2ba29df3c3e46f0",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"在精疲力竭前主动停笔，把睡眠置于效率之上。\",\"context\":\"当截止日期逼近、焦虑催促熬夜时\",\"kind\":\"situation\",\"practice\":\"深知疲惫时的仓促产出常需加倍返工，清醒的八小时远胜混沌的深夜。\",\"quadrant\":0,\"sort_order\":0,\"value_id\":\"val-health\"},\"pk\":\"sc-health-1\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "在精疲力竭前主动停笔，把睡眠置于效率之上。",
+            "context": "当截止日期逼近、焦虑催促熬夜时",
+            "kind": "situation",
+            "practice": "深知疲惫时的仓促产出常需加倍返工，清醒的八小时远胜混沌的深夜。",
+            "quadrant": 0,
+            "sort_order": 0,
+            "value_id": "val-health"
+          },
+          "pk": "sc-health-1",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "65b7bb20e03ba88e6acece8cabe9781b5b9617d7f27d1d97e677017a9e5a8834",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"先让身体动起来，用步行、流汗与深呼吸松开死结。\",\"context\":\"当情绪持续紧绷或陷入内耗时\",\"kind\":\"situation\",\"practice\":\"不在久坐与屏幕前试图想通一切，去见风、见树，让神经系统先回到地面。\",\"quadrant\":1,\"sort_order\":1,\"value_id\":\"val-health\"},\"pk\":\"sc-health-2\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "先让身体动起来，用步行、流汗与深呼吸松开死结。",
+            "context": "当情绪持续紧绷或陷入内耗时",
+            "kind": "situation",
+            "practice": "不在久坐与屏幕前试图想通一切，去见风、见树，让神经系统先回到地面。",
+            "quadrant": 1,
+            "sort_order": 1,
+            "value_id": "val-health"
+          },
+          "pk": "sc-health-2",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "8695968ea22e00b802452e628440999cd7f8f5455ff96faaf2ddb9a4929207c8",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"规律进食、坚持力量与耐力训练，像照料老友一样倾听疲惫信号。\",\"context\":\"作为自己身体的长期守护人\",\"kind\":\"role\",\"practice\":\"不追求极端自律的表演，只维护能持续十年的温和节律。\",\"quadrant\":2,\"sort_order\":2,\"value_id\":\"val-health\"},\"pk\":\"sc-health-3\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "规律进食、坚持力量与耐力训练，像照料老友一样倾听疲惫信号。",
+            "context": "作为自己身体的长期守护人",
+            "kind": "role",
+            "practice": "不追求极端自律的表演，只维护能持续十年的温和节律。",
+            "quadrant": 2,
+            "sort_order": 2,
+            "value_id": "val-health"
+          },
+          "pk": "sc-health-3",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "a6b995dd2ef0cedd0df025d2d88c1d932e20b598c3b6663333c6be96110a273d",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"不把消耗当敬业，在共事与相处中传递松弛而可持续的节奏。\",\"context\":\"作为身边人的同行者\",\"kind\":\"role\",\"practice\":\"提醒彼此按时吃饭与休息，让同行之路走得更远而非更快燃尽。\",\"quadrant\":3,\"sort_order\":3,\"value_id\":\"val-health\"},\"pk\":\"sc-health-4\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "不把消耗当敬业，在共事与相处中传递松弛而可持续的节奏。",
+            "context": "作为身边人的同行者",
+            "kind": "role",
+            "practice": "提醒彼此按时吃饭与休息，让同行之路走得更远而非更快燃尽。",
+            "quadrant": 3,
+            "sort_order": 3,
+            "value_id": "val-health"
+          },
+          "pk": "sc-health-4",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "486d3f42f6aa0252d6798b6c322dd737c288bfc9e486d3c1b46217026ea6b734",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"第一时间直面事实，不粉饰、不甩锅，把力气用在修补上。\",\"context\":\"当犯错或判断失误已经发生时\",\"kind\":\"situation\",\"practice\":\"承认「这里我没做好」比编造十个理由更省力，也更值得托付。\",\"quadrant\":0,\"sort_order\":0,\"value_id\":\"val-honesty\"},\"pk\":\"sc-honesty-1\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "第一时间直面事实，不粉饰、不甩锅，把力气用在修补上。",
+            "context": "当犯错或判断失误已经发生时",
+            "kind": "situation",
+            "practice": "承认「这里我没做好」比编造十个理由更省力，也更值得托付。",
+            "quadrant": 0,
+            "sort_order": 0,
+            "value_id": "val-honesty"
+          },
+          "pk": "sc-honesty-1",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "f8e18cb5684b059dd7a08ac94147883cc1cea660f1b1d0155dd26419d84ed2f4",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"带着善意说出真实想法，不以敷衍换取表面和平。\",\"context\":\"当内心并不认可却碍于情面时\",\"kind\":\"situation\",\"practice\":\"把「对事的坦诚」与「对人的温和」放在同一句话里，不做沉默的埋怨者。\",\"quadrant\":1,\"sort_order\":1,\"value_id\":\"val-honesty\"},\"pk\":\"sc-honesty-2\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "带着善意说出真实想法，不以敷衍换取表面和平。",
+            "context": "当内心并不认可却碍于情面时",
+            "kind": "situation",
+            "practice": "把「对事的坦诚」与「对人的温和」放在同一句话里，不做沉默的埋怨者。",
+            "quadrant": 1,
+            "sort_order": 1,
+            "value_id": "val-honesty"
+          },
+          "pk": "sc-honesty-2",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "9f1e26b4281ee1f904d2b11de64fce96ed947c2079852ba815a305646089e321",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"直视自己的嫉妒、怯懦与虚荣，不把逃避包装成豁达。\",\"context\":\"作为自我觉察的记录者\",\"kind\":\"role\",\"practice\":\"定期写下未加修饰的真实感受，唯有看见真相，改变才会真正发生。\",\"quadrant\":2,\"sort_order\":2,\"value_id\":\"val-honesty\"},\"pk\":\"sc-honesty-3\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "直视自己的嫉妒、怯懦与虚荣，不把逃避包装成豁达。",
+            "context": "作为自我觉察的记录者",
+            "kind": "role",
+            "practice": "定期写下未加修饰的真实感受，唯有看见真相，改变才会真正发生。",
+            "quadrant": 2,
+            "sort_order": 2,
+            "value_id": "val-honesty"
+          },
+          "pk": "sc-honesty-3",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "558b06b58aac5794c60d9d81ebcbe7a1b8a1f8ec28a552a3b55b4db92c4fb32c",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"做不到的事提前言明，一旦应承便交付不打折的确定性。\",\"context\":\"作为协作者与承诺者\",\"kind\":\"role\",\"practice\":\"宁可在起点显得谨慎，也不在终点留下含糊的交代。\",\"quadrant\":3,\"sort_order\":3,\"value_id\":\"val-honesty\"},\"pk\":\"sc-honesty-4\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "做不到的事提前言明，一旦应承便交付不打折的确定性。",
+            "context": "作为协作者与承诺者",
+            "kind": "role",
+            "practice": "宁可在起点显得谨慎，也不在终点留下含糊的交代。",
+            "quadrant": 3,
+            "sort_order": 3,
+            "value_id": "val-honesty"
+          },
+          "pk": "sc-honesty-4",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "eead434724ebac55e65aa6f98c956f943dd734064c5e6f69de531245eea05c02",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"停顿十秒再开口，不让瞬间的锋利刺伤长久的关系。\",\"context\":\"当怒意或委屈涌上喉头时\",\"kind\":\"situation\",\"practice\":\"先分辨此刻是想解决问题，还是只想发泄情绪；若是后者，先闭嘴喝口水。\",\"quadrant\":0,\"sort_order\":0,\"value_id\":\"val-restraint\"},\"pk\":\"sc-restraint-1\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "停顿十秒再开口，不让瞬间的锋利刺伤长久的关系。",
+            "context": "当怒意或委屈涌上喉头时",
+            "kind": "situation",
+            "practice": "先分辨此刻是想解决问题，还是只想发泄情绪；若是后者，先闭嘴喝口水。",
+            "quadrant": 0,
+            "sort_order": 0,
+            "value_id": "val-restraint"
+          },
+          "pk": "sc-restraint-1",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "91e9629b01935214990ec970bf6f2cf53f074645b7f54f952fa6581f79fa61ac",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"主动关闭多余的噪音，一次只把一件事做到沉静。\",\"context\":\"当信息过载、处处都在制造紧迫感时\",\"kind\":\"situation\",\"practice\":\"明白「错过大多数热闹」正是专注的代价，也是内心安稳的前提。\",\"quadrant\":1,\"sort_order\":1,\"value_id\":\"val-restraint\"},\"pk\":\"sc-restraint-2\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "主动关闭多余的噪音，一次只把一件事做到沉静。",
+            "context": "当信息过载、处处都在制造紧迫感时",
+            "kind": "situation",
+            "practice": "明白「错过大多数热闹」正是专注的代价，也是内心安稳的前提。",
+            "quadrant": 1,
+            "sort_order": 1,
+            "value_id": "val-restraint"
+          },
+          "pk": "sc-restraint-2",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "a7f21fefb5f6e589822ce8d66134e80edfa23cfa3a708b8a2fcaa88c48b10a37",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"在占优势时不咄咄逼人，在得意时保留一分清醒与余地。\",\"context\":\"作为拥有选择权的人\",\"kind\":\"role\",\"practice\":\"真正的力量是能做却选择不做，把分寸感留给弱处与暗处。\",\"quadrant\":2,\"sort_order\":2,\"value_id\":\"val-restraint\"},\"pk\":\"sc-restraint-3\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "在占优势时不咄咄逼人，在得意时保留一分清醒与余地。",
+            "context": "作为拥有选择权的人",
+            "kind": "role",
+            "practice": "真正的力量是能做却选择不做，把分寸感留给弱处与暗处。",
+            "quadrant": 2,
+            "sort_order": 2,
+            "value_id": "val-restraint"
+          },
+          "pk": "sc-restraint-3",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      },
+      {
+        "expected_canonical_hash": "4bc20983f56b78a71212e4ebab3e5220056423812d94ab213cb4bfe059febd93",
+        "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"区分真实所需与被制造的匮乏，过轻盈而有质地的生活。\",\"context\":\"作为欲望的观察者\",\"kind\":\"role\",\"practice\":\"任何非必需的购置前搁置七日，留下的才是真正滋养日常的物件。\",\"quadrant\":3,\"sort_order\":3,\"value_id\":\"val-restraint\"},\"pk\":\"sc-restraint-4\",\"table\":\"value_scenarios\",\"updated_at\":\"2000-01-01T00:00:00.000000Z\",\"updated_by\":\"seed#000000000000\"}",
+        "row": {
+          "created_at": "2000-01-01T00:00:00.000000Z",
+          "deleted_at": null,
+          "payload": {
+            "commitment": "区分真实所需与被制造的匮乏，过轻盈而有质地的生活。",
+            "context": "作为欲望的观察者",
+            "kind": "role",
+            "practice": "任何非必需的购置前搁置七日，留下的才是真正滋养日常的物件。",
+            "quadrant": 3,
+            "sort_order": 3,
+            "value_id": "val-restraint"
+          },
+          "pk": "sc-restraint-4",
+          "table": "value_scenarios",
+          "updated_at": "2000-01-01T00:00:00.000000Z",
+          "updated_by": "seed#000000000000"
+        }
+      }
+    ]
+  },
+  "windows_only_starters": {
+    "activity_categories": {
+      "ios_must_not_seed": true,
+      "starter_ids": [
+        "cat-entertainment",
+        "cat-other",
+        "cat-study",
+        "cat-work",
+        "subcat-entertainment-other",
+        "subcat-other-other",
+        "subcat-study-other",
+        "subcat-work-other"
+      ]
+    },
+    "custom_record_types": {
+      "ios_must_not_seed": true,
+      "starter_ids": [
+        "quick-note"
+      ]
+    }
+  }
+}

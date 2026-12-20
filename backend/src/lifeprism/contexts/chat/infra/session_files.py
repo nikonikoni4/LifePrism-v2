@@ -211,6 +211,16 @@ class SessionFiles:
             ).fetchall():
                 self._install(conn, row[0])
 
+    def discard_uninstalled_snapshot(self, sha: Sha256Hex) -> None:
+        """Remove a newly finalized snapshot that failed semantic validation unless already installed."""
+        with self.db.read() as conn:
+            if conn.execute("SELECT 1 FROM chat_sessions WHERE installed_sha=?", (sha,)).fetchone():
+                return
+        try:
+            self.store.path_for(sha).unlink(missing_ok=True)
+        except OSError:
+            _LOG.warning("Could not discard invalid session snapshot %s", sha)
+
     def on_sync_applied(self, changed_keys_by_table: Mapping[str, frozenset[str]]) -> bool:
         for sid in changed_keys_by_table.get(TABLE, ()):
             with self.db.transaction() as conn:

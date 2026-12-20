@@ -1,0 +1,407 @@
+{
+  "all_16_tables_canonical_cases": [
+    {
+      "expected_canonical_hash": "e0278a7a4668de65d1ff62893fb9d3ebb287e3f8a851cb15b08c5ce69a629bfd",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#5B8FF9\",\"name\":\"工作\",\"parent_id\":null},\"pk\":\"cat-work\",\"table\":\"activity_categories\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "color": "#5B8FF9",
+          "name": "工作",
+          "parent_id": null
+        },
+        "pk": "cat-work",
+        "table": "activity_categories",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "activity_categories"
+    },
+    {
+      "expected_canonical_hash": "ea4cda0e82ab3195ab0e3e6ab5203dc32343bef2c9232107aa3a0beb23427593",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"category_id\":\"cat-work\",\"source\":\"model\",\"subcategory_id\":\"subcat-work-other\"},\"pk\":\"01950000-0000-7000-8000-000000000005\",\"table\":\"activity_labels\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "category_id": "cat-work",
+          "source": "model",
+          "subcategory_id": "subcat-work-other"
+        },
+        "pk": "01950000-0000-7000-8000-000000000005",
+        "table": "activity_labels",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "activity_labels"
+    },
+    {
+      "expected_canonical_hash": "bcf3b0886226c2f2250eefbfdedb3279b291c4478726bd6bf3be68ffdb518412",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"format_version\":1,\"sha256\":\"b7a23078adab6297a97cfcfef4d725551980fa9212617b77eb190d7d1876e066\",\"size_bytes\":1619,\"trace_id\":\"86000000-0000-4000-8000-000000000000\"},\"pk\":\"default\",\"table\":\"chat_session_files\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "format_version": 1,
+          "sha256": "b7a23078adab6297a97cfcfef4d725551980fa9212617b77eb190d7d1876e066",
+          "size_bytes": 1619,
+          "trace_id": "86000000-0000-4000-8000-000000000000"
+        },
+        "pk": "default",
+        "table": "chat_session_files",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "chat_session_files"
+    },
+    {
+      "expected_canonical_hash": "0a7ba99c3d93450d22060e7b804301b9f79c624e17fe9f1a3017b8d932835e6f",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"content\":\"每天晚上十一点前放下手机。\",\"status\":\"active\",\"status_note\":\"\",\"value_label\":\"健康\"},\"pk\":\"cmt-a1b2c3d4e5f6\",\"table\":\"commitments\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "content": "每天晚上十一点前放下手机。",
+          "status": "active",
+          "status_note": "",
+          "value_label": "健康"
+        },
+        "pk": "cmt-a1b2c3d4e5f6",
+        "table": "commitments",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "commitments"
+    },
+    {
+      "expected_canonical_hash": "b271629078de6ae13aab35c60dfd739ab7b8c6e5fd410d0a3b9edb5dd5b357b5",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"accent\":\"#2B4C6F\",\"english\":\"Curiosity\",\"essence\":\"保持对世界的发问。\",\"halo_rgb\":\"43, 76, 111\",\"keyword\":\"好奇\",\"mobile_x\":0,\"mobile_y\":-0.25,\"roman\":\"VII\",\"sort_order\":6,\"world_x\":0.25,\"world_y\":-0.5,\"world_z\":1},\"pk\":\"val-a1b2c3d4e5f6\",\"table\":\"core_values\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "accent": "#2B4C6F",
+          "english": "Curiosity",
+          "essence": "保持对世界的发问。",
+          "halo_rgb": "43, 76, 111",
+          "keyword": "好奇",
+          "mobile_x": 0.0,
+          "mobile_y": -0.25,
+          "roman": "VII",
+          "sort_order": 6,
+          "world_x": 0.25,
+          "world_y": -0.5,
+          "world_z": 1.0
+        },
+        "pk": "val-a1b2c3d4e5f6",
+        "table": "core_values",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "core_values"
+    },
+    {
+      "expected_canonical_hash": "6cdbf1c665389ca1ac331ba93e253df9382b2ceb0dd28f016c41096867567f3f",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"archived\":0,\"color\":\"#2B4C6F\",\"description\":\"记录书目与评分\",\"fields_json\":\"[{\\\"active\\\":true,\\\"display_name\\\":\\\"页数\\\",\\\"field_key\\\":\\\"pages\\\",\\\"highlight\\\":true,\\\"kind\\\":\\\"integer\\\",\\\"unit\\\":\\\"页\\\"},{\\\"active\\\":true,\\\"display_name\\\":\\\"评分\\\",\\\"field_key\\\":\\\"rating\\\",\\\"highlight\\\":false,\\\"kind\\\":\\\"float\\\",\\\"unit\\\":\\\"分\\\"},{\\\"active\\\":true,\\\"display_name\\\":\\\"作者\\\",\\\"field_key\\\":\\\"author\\\",\\\"highlight\\\":false,\\\"kind\\\":\\\"text\\\",\\\"unit\\\":\\\"\\\"}]\",\"icon\":\"BookOpen\",\"name\":\"读书笔记\",\"sort_order\":1,\"source_kind\":\"manual\"},\"pk\":\"type-reading\",\"table\":\"custom_record_types\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "archived": 0,
+          "color": "#2B4C6F",
+          "description": "记录书目与评分",
+          "fields_json": "[{\"active\":true,\"display_name\":\"页数\",\"field_key\":\"pages\",\"highlight\":true,\"kind\":\"integer\",\"unit\":\"页\"},{\"active\":true,\"display_name\":\"评分\",\"field_key\":\"rating\",\"highlight\":false,\"kind\":\"float\",\"unit\":\"分\"},{\"active\":true,\"display_name\":\"作者\",\"field_key\":\"author\",\"highlight\":false,\"kind\":\"text\",\"unit\":\"\"}]",
+          "icon": "BookOpen",
+          "name": "读书笔记",
+          "sort_order": 1,
+          "source_kind": "manual"
+        },
+        "pk": "type-reading",
+        "table": "custom_record_types",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "custom_record_types"
+    },
+    {
+      "expected_canonical_hash": "797db41cc11bd388346d9bae6f312a8201e7d19a7c31e6f4ba4a0851e26ebed9",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"content_md\":\"读完《架构整洁之道》第 22 章。\",\"fields_json\":\"{\\\"author\\\":\\\"Robert C. Martin / Uncle Bob\\\",\\\"pages\\\":42,\\\"rating\\\":5}\",\"occurred_at\":\"2026-12-20T07:30:00.000000Z\",\"source_kind\":\"manual\",\"type_id\":\"type-reading\",\"value_snapshot\":\"创造\"},\"pk\":\"01950000-0000-7000-8000-000000000004\",\"table\":\"custom_records\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "content_md": "读完《架构整洁之道》第 22 章。",
+          "fields_json": "{\"author\":\"Robert C. Martin / Uncle Bob\",\"pages\":42,\"rating\":5}",
+          "occurred_at": "2026-12-20T07:30:00.000000Z",
+          "source_kind": "manual",
+          "type_id": "type-reading",
+          "value_snapshot": "创造"
+        },
+        "pk": "01950000-0000-7000-8000-000000000004",
+        "table": "custom_records",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "custom_records"
+    },
+    {
+      "expected_canonical_hash": "593e8db1d416d446b413b71ffd79c10e73f611a146896af352a922b77d0b2c15",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"content_hash\":\"055270622527b979b57a7fb052b408e815540f41bce642af79a489a0df2c9954\",\"content_md\":\"晨起散步\\n保持清醒与自由。\",\"dot_actor\":\"win#000000000001\",\"dot_seq\":1,\"version_json\":\"{\\\"win#000000000001\\\":1}\",\"word_count\":12},\"pk\":\"2026-12-20\",\"table\":\"diary\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "content_hash": "055270622527b979b57a7fb052b408e815540f41bce642af79a489a0df2c9954",
+          "content_md": "晨起散步\n保持清醒与自由。",
+          "dot_actor": "win#000000000001",
+          "dot_seq": 1,
+          "version_json": "{\"win#000000000001\":1}",
+          "word_count": 12
+        },
+        "pk": "2026-12-20",
+        "table": "diary",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "diary"
+    },
+    {
+      "expected_canonical_hash": "0f2e6090f6d4bc7ea938de2b5cd1600d22827b4f45d1dcb0908000b5db8fef08",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"content_hash\":\"215910b682ac12235d51cdaf788e7608ac1b74aec2f5c8405a41c9d6ef14a035\",\"content_md\":\"另一端离线草稿\",\"diary_date\":\"2026-12-20\",\"resolved_at\":null,\"source_device\":\"ios#000000000001\",\"source_updated_at\":\"2026-12-20T08:00:00.000000Z\"},\"pk\":\"cf-3d07e7e20cd78ec5b29e9de8\",\"table\":\"diary_conflict_copies\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "content_hash": "215910b682ac12235d51cdaf788e7608ac1b74aec2f5c8405a41c9d6ef14a035",
+          "content_md": "另一端离线草稿",
+          "diary_date": "2026-12-20",
+          "resolved_at": null,
+          "source_device": "ios#000000000001",
+          "source_updated_at": "2026-12-20T08:00:00.000000Z"
+        },
+        "pk": "cf-3d07e7e20cd78ec5b29e9de8",
+        "table": "diary_conflict_copies",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "diary_conflict_copies"
+    },
+    {
+      "expected_canonical_hash": "be24dfadbc04df282e9b3fc138177bedcf3b3a6c2e651538e4ac291fcfd81a2e",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"ext\":\"jpg\",\"media_kind\":\"image\",\"mime_type\":\"image/jpeg\",\"owner_id\":\"01950000-0000-7000-8000-000000000004\",\"owner_type\":\"custom_record\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"size_bytes\":4096,\"sort_order\":0,\"transcript_text\":null},\"pk\":\"01950000-0000-7000-8000-000000000006\",\"table\":\"media_attachments\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "ext": "jpg",
+          "media_kind": "image",
+          "mime_type": "image/jpeg",
+          "owner_id": "01950000-0000-7000-8000-000000000004",
+          "owner_type": "custom_record",
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "size_bytes": 4096,
+          "sort_order": 0,
+          "transcript_text": null
+        },
+        "pk": "01950000-0000-7000-8000-000000000006",
+        "table": "media_attachments",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "media_attachments"
+    },
+    {
+      "expected_canonical_hash": "8048930c6b4cf46e24ac9465d20d254b53ba80d067e8581b3d9369e30a08d713",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"content\":\"节奏很稳\\n继续保持\",\"factors_json\":\"[\\\"健康\\\",\\\"工作\\\"]\",\"mood_words_json\":\"[\\\"宁静\\\",\\\"专注/清醒\\\"]\",\"occurred_at\":\"2026-12-20T08:00:00.000000Z\",\"score\":82},\"pk\":\"01950000-0000-7000-8000-000000000001\",\"table\":\"mood_entries\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "content": "节奏很稳\n继续保持",
+          "factors_json": "[\"健康\",\"工作\"]",
+          "mood_words_json": "[\"宁静\",\"专注/清醒\"]",
+          "occurred_at": "2026-12-20T08:00:00.000000Z",
+          "score": 82
+        },
+        "pk": "01950000-0000-7000-8000-000000000001",
+        "table": "mood_entries",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "mood_entries"
+    },
+    {
+      "expected_canonical_hash": "b03e36ca16c1fecf9862e901c8c8bfcae0160b9f5adfb6f0567e93c26466f38e",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"name\":\"阅读\",\"sort_order\":18},\"pk\":\"01950000-0000-7000-8000-000000000003\",\"table\":\"mood_factors\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "name": "阅读",
+          "sort_order": 18
+        },
+        "pk": "01950000-0000-7000-8000-000000000003",
+        "table": "mood_factors",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "mood_factors"
+    },
+    {
+      "expected_canonical_hash": "d20dca5dcbe9199abf1a5cb3518102daded8abb97fbd524380e485c3ab1f69dd",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#2b4c6f\",\"icon\":\"Compass\",\"name\":\"笃定\",\"sort_order\":7,\"suggested_score\":80},\"pk\":\"01950000-0000-7000-8000-000000000002\",\"table\":\"mood_words\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "color": "#2b4c6f",
+          "icon": "Compass",
+          "name": "笃定",
+          "sort_order": 7,
+          "suggested_score": 80
+        },
+        "pk": "01950000-0000-7000-8000-000000000002",
+        "table": "mood_words",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "mood_words"
+    },
+    {
+      "expected_canonical_hash": "326e07b0d60abed1ac298be71a55907e94a35bb828ac5f5ff7e235b06892e707",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"from_value_id\":\"val-a1b2c3d4e5f6\",\"tension\":0.75,\"to_value_id\":\"val-freedom\"},\"pk\":\"fil-a1b2c3d4e5f6\",\"table\":\"value_filaments\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "from_value_id": "val-a1b2c3d4e5f6",
+          "tension": 0.75,
+          "to_value_id": "val-freedom"
+        },
+        "pk": "fil-a1b2c3d4e5f6",
+        "table": "value_filaments",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "value_filaments"
+    },
+    {
+      "expected_canonical_hash": "e0dd3194ceb1dca13ddcf987470a65ae9d8a25f47c06dce01e7abee264c450d8",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"commitment\":\"先做一个最小实验。\",\"context\":\"遇到陌生领域时\",\"kind\":\"situation\",\"practice\":\"记录三点观察。\",\"quadrant\":0,\"sort_order\":0,\"value_id\":\"val-a1b2c3d4e5f6\"},\"pk\":\"sc-a1b2c3d4e5f6\",\"table\":\"value_scenarios\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "commitment": "先做一个最小实验。",
+          "context": "遇到陌生领域时",
+          "kind": "situation",
+          "practice": "记录三点观察。",
+          "quadrant": 0,
+          "sort_order": 0,
+          "value_id": "val-a1b2c3d4e5f6"
+        },
+        "pk": "sc-a1b2c3d4e5f6",
+        "table": "value_scenarios",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "value_scenarios"
+    },
+    {
+      "expected_canonical_hash": "0474fc662d23bb8645ec351e1f65296fb39f57a22bd0361b7c92f6dc123d4f29",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"app\":\"Code.exe\",\"ended_at\":\"2026-12-20T07:45:00.000000Z\",\"started_at\":\"2026-12-20T07:00:00.000000Z\",\"title\":\"LifePrism - Visual Studio Code\"},\"pk\":\"01950000-0000-7000-8000-000000000005\",\"table\":\"window_activity\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "app": "Code.exe",
+          "ended_at": "2026-12-20T07:45:00.000000Z",
+          "started_at": "2026-12-20T07:00:00.000000Z",
+          "title": "LifePrism - Visual Studio Code"
+        },
+        "pk": "01950000-0000-7000-8000-000000000005",
+        "table": "window_activity",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "table": "window_activity"
+    }
+  ],
+  "chat_session_ios_minimal_turn_v1": {
+    "expected_runs": [
+      {
+        "answer": "今天的核心关键词是专注与边界。",
+        "input_tokens": 18,
+        "output_tokens": 11,
+        "question": "帮我总结一下今天的想法",
+        "reference": null,
+        "retry_of": null,
+        "run_id": "ios-run-1",
+        "state": "completed"
+      }
+    ],
+    "jsonl": "{\"type\":\"meta_data\",\"format_version\":1,\"session_id\":\"86000000-0000-4000-8000-000000000000\",\"cwd\":\".\",\"name\":\"默认会话\",\"created_at\":\"2026-12-20T09:00:00.000000Z\",\"updated_at\":\"2026-12-20T09:00:05.000000Z\",\"parent_session_id\":null,\"extra\":{\"lifeprism\":{\"version\":1,\"session_id\":\"default\"}}}\n{\"type\":\"turn/start\",\"seq\":1,\"turn\":1,\"step\":null,\"surface_op\":null,\"data\":{\"extra\":{\"lifeprism\":{\"created_at\":\"2026-12-20T09:00:00.000000Z\",\"run_id\":\"ios-run-1\",\"retry_of\":null,\"question\":\"帮我总结一下今天的想法\",\"reference\":null}}},\"source_event_seqs\":null,\"timestamp\":\"2026-12-20T09:00:00.000000Z\",\"uuid\":\"86000000-0000-4000-8000-000000000001\"}\n{\"type\":\"user/message\",\"seq\":2,\"turn\":1,\"step\":null,\"surface_op\":\"append\",\"data\":{\"message\":{\"role\":\"user\",\"content\":\"帮我总结一下今天的想法\"}},\"source_event_seqs\":null,\"timestamp\":\"2026-12-20T09:00:00.000000Z\",\"uuid\":\"86000000-0000-4000-8000-000000000002\"}\n{\"type\":\"assistant/message\",\"seq\":3,\"turn\":1,\"step\":null,\"surface_op\":\"append\",\"data\":{\"message\":{\"role\":\"assistant\",\"content\":\"今天的核心关键词是专注与边界。\"},\"usage\":{\"prompt_tokens\":18,\"completion_tokens\":11,\"total_tokens\":29}},\"source_event_seqs\":[],\"timestamp\":\"2026-12-20T09:00:04.000000Z\",\"uuid\":\"86000000-0000-4000-8000-000000000003\"}\n{\"type\":\"turn/end\",\"seq\":4,\"turn\":1,\"step\":null,\"surface_op\":null,\"data\":{\"reason_type\":\"success\",\"reason_text\":\"\",\"error_type\":\"\",\"extra\":{\"lifeprism\":{\"state\":\"completed\",\"error\":\"\",\"input_tokens\":18,\"output_tokens\":11}}},\"source_event_seqs\":null,\"timestamp\":\"2026-12-20T09:00:05.000000Z\",\"uuid\":\"86000000-0000-4000-8000-000000000004\"}\n",
+    "logical_session_id": "default",
+    "sha256": "b7a23078adab6297a97cfcfef4d725551980fa9212617b77eb190d7d1876e066",
+    "size_bytes": 1619,
+    "trace_id": "86000000-0000-4000-8000-000000000000"
+  },
+  "expected_windows_only_error_code": "WINDOWS_ONLY_TABLE",
+  "nested_json_jcs_case": {
+    "expected_canonical_hash": "19a0aefcffca354661a57cf48504d8bae4c57fa95bdb5e5ce67b0617e7df69b5",
+    "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"content_md\":\"\",\"fields_json\":\"{\\\"a_neg_zero\\\":0,\\\"b_int_float\\\":1,\\\"c_sci\\\":1e-7,\\\"d_slash\\\":\\\"a/b\\\"}\",\"occurred_at\":\"2026-12-20T07:35:00.000000Z\",\"source_kind\":\"manual\",\"type_id\":\"type-reading\",\"value_snapshot\":\"\"},\"pk\":\"01950000-0000-7000-8000-000000000099\",\"table\":\"custom_records\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+    "expected_fields_json": "{\"a_neg_zero\":0,\"b_int_float\":1,\"c_sci\":1e-7,\"d_slash\":\"a/b\"}",
+    "name": "custom_records_fields_json_rfc8785_floats_and_slash",
+    "row": {
+      "created_at": "2026-12-20T08:00:00.000000Z",
+      "deleted_at": null,
+      "payload": {
+        "content_md": "",
+        "fields_json": "{\"a_neg_zero\":0,\"b_int_float\":1,\"c_sci\":1e-7,\"d_slash\":\"a/b\"}",
+        "occurred_at": "2026-12-20T07:35:00.000000Z",
+        "source_kind": "manual",
+        "type_id": "type-reading",
+        "value_snapshot": ""
+      },
+      "pk": "01950000-0000-7000-8000-000000000099",
+      "table": "custom_records",
+      "updated_at": "2026-12-20T08:00:00.000000Z",
+      "updated_by": "ios#000000000001"
+    }
+  },
+  "protocol_version": 2,
+  "sample_record_type_fields_json_fields": [
+    {
+      "active": true,
+      "display_name": "页数",
+      "field_key": "pages",
+      "highlight": true,
+      "kind": "integer",
+      "unit": "页"
+    },
+    {
+      "active": true,
+      "display_name": "评分",
+      "field_key": "rating",
+      "highlight": false,
+      "kind": "float",
+      "unit": "分"
+    },
+    {
+      "active": true,
+      "display_name": "作者",
+      "field_key": "author",
+      "highlight": false,
+      "kind": "text",
+      "unit": ""
+    }
+  ],
+  "schema_version": 2,
+  "windows_only_push_rejection_tables": [
+    "activity_categories",
+    "activity_labels",
+    "custom_record_types",
+    "window_activity"
+  ]
+}

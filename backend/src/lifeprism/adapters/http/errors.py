@@ -6,6 +6,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from lifeprism.adapters.http.routes_records import (
+    serialize_custom_record_row,
+    serialize_custom_type_row,
+)
 from lifeprism.adapters.http.schemas import DiaryResponse
 from lifeprism.contexts.diary.domain import DiaryEntry
 from lifeprism.shared import (
@@ -17,6 +21,7 @@ from lifeprism.shared import (
     NotFoundError,
     ResourceNotFoundError,
     StaleVersionError,
+    SyncRow,
     ValidationError,
 )
 
@@ -41,6 +46,11 @@ def domain_error_status(exc: DomainError) -> int:
 def _serialize_latest_entity(entity: object, *, instance_id: InstanceId) -> dict[str, object]:
     if isinstance(entity, DiaryEntry):
         return DiaryResponse.from_entity(entity, instance_id=instance_id).model_dump()
+    if isinstance(entity, SyncRow):
+        if entity.table == "custom_record_types":
+            return serialize_custom_type_row(entity).model_dump()
+        if entity.table == "custom_records":
+            return serialize_custom_record_row(entity).model_dump()
     raise TypeError(f"Unsupported OCC latest entity type for HTTP serialization: {type(entity)!r}")
 
 

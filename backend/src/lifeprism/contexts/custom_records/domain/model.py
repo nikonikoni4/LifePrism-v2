@@ -6,7 +6,13 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, cast
 
-from lifeprism.shared import SyncRow, SyncScalar, ValidationError, parse_utc_us
+from lifeprism.shared import (
+    SyncRow,
+    SyncScalar,
+    ValidationError,
+    canonical_json_value,
+    parse_utc_us,
+)
 
 TYPES = "custom_record_types"
 ENTRIES = "custom_records"
@@ -21,9 +27,7 @@ def check(ok: bool, message: str) -> None:
 
 
 def encode(obj: object) -> str:
-    return json.dumps(
-        obj, ensure_ascii=False, allow_nan=False, separators=(",", ":"), sort_keys=True
-    )
+    return canonical_json_value(obj)
 
 
 @dataclass(frozen=True, slots=True)

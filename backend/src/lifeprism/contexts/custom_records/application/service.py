@@ -93,6 +93,7 @@ class RecordsService:
             state="absent" if not old else "deleted" if old.is_deleted else "active",
             sync_seq=old.sync_seq if old else 0,
             deleted_at=old.deleted_at if old else None,
+            latest=old if (old is not None and not old.is_deleted) else None,
         )
         verify_expected_version(expected=expected, actual=actual)
         if old:

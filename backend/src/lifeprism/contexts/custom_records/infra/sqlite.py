@@ -215,28 +215,32 @@ class RecordsSyncAdapter:
         next_sync_seq: Callable[[], int],
     ) -> TableApplyOutcome:
         self.validate_row(row)
+        remote = replace(row, payload=decode(row).payload())
         local = _get(conn, self._table, row.pk)
-        merged, changed = merge_lww_row(local, row, peer_instance_id)
+        local_norm = replace(local, payload=decode(local).payload()) if local else None
+        merged, changed = merge_lww_row(local_norm, remote, peer_instance_id)
         if not changed:
             return TableApplyOutcome(mutated=0, generated_local_merges=0)
         incoming = decode(merged)
         if isinstance(incoming, RecordType):
             # Windows owns the structure. A peer may only echo a known schema.
-            check(
+            if not (
                 local is not None
                 and local.payload == merged.payload
-                and local.deleted_at == merged.deleted_at,
-                "类型定义仅允许在 Windows 修改",
-            )
+                and local.deleted_at == merged.deleted_at
+            ):
+                raise ValidationError("类型定义仅允许在 Windows 修改", code="WINDOWS_ONLY_TABLE")
         else:
             schema = _get(conn, TYPES, incoming.type_id)
             check(incoming.source_kind == "manual", "不允许从移动端修改外部导入记录")
-            if schema is None or schema.is_deleted:
-                raise ValidationError("未知或已删除的记录类型")
-            definition = decode(schema)
-            if isinstance(definition, RecordType):
-                # An offline device may still have values for since-disabled fields.
-                incoming.validate_fields(definition, incoming)
+            if schema is None:
+                raise ValidationError("未知的记录类型", code="INVALID_SYNC_ROW")
+            if not merged.is_deleted:
+                definition = decode(schema)
+                if isinstance(definition, RecordType):
+                    # An offline device may still have values for since-disabled fields,
+                    # or entries created before the type was soft-deleted on Windows.
+                    incoming.validate_fields(definition, incoming)
             if local:
                 previous = decode(local)
                 check(

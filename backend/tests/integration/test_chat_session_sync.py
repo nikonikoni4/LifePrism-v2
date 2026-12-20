@@ -278,3 +278,96 @@ def test_upgrade_prior_event_file_keeps_original_id_and_reference(tmp_path: Path
     with AppContainer.build(settings) as reset:
         [turn] = reset.chat.history("default")
         assert (turn.run_id, turn.reference) == ("before", "reference")
+
+
+def test_corrupt_session_snapshot_is_rejected_and_does_not_poison_blobs_missing(
+    tmp_path: Path,
+) -> None:
+    from lifeprism.contexts.sync.domain import SyncChangesBatch
+    from lifeprism.shared import (
+        InstanceId,
+        SyncRow,
+        UtcTimestamp,
+        ValidationError,
+        sha256_bytes,
+    )
+
+    bad_bytes = b'{"type":"meta_data","format_version":999}\n'
+    bad_sha = sha256_bytes(bad_bytes)
+    peer = InstanceId("ios#bad000000001")
+    ts = UtcTimestamp("2026-12-19T10:00:00.000000Z")
+
+    with AppContainer.build(Settings.for_testing(tmp_path)) as host:
+        batch = SyncChangesBatch(
+            from_instance_id=peer,
+            max_seq=1,
+            tables={
+                "chat_session_files": (
+                    SyncRow(
+                        table="chat_session_files",
+                        pk="default",
+                        payload={
+                            "trace_id": "85000000-0000-4000-8000-000000000099",
+                            "sha256": str(bad_sha),
+                            "size_bytes": len(bad_bytes),
+                            "format_version": 1,
+                        },
+                        created_at=ts,
+                        updated_at=ts,
+                        updated_by=peer,
+                    ),
+                ),
+            },
+        )
+        host.sync_engine.handle_push(batch)
+        host.sync_engine.store_blob_chunk(bad_sha, offset=0, data=bad_bytes)
+        with pytest.raises(ValidationError):
+            host.sync_engine.finalize_blob_upload(bad_sha)
+
+        # Read-only blob queries must remain healthy and report the rejected snapshot as missing.
+        assert host.sync_engine.missing_blobs([bad_sha]) == [bad_sha]
+        assert host.sync_engine.blob_upload_offset(bad_sha) == 0
+
+
+def test_blobs_missing_is_pure_query_without_installing_session_snapshot(tmp_path: Path) -> None:
+    from lifeprism.shared import InstanceId, SyncRow, UtcTimestamp, sha256_bytes
+
+    fixture = Path(__file__).resolve().parents[3] / "contracts/fixtures/chat_session_v1.jsonl"
+    data = fixture.read_bytes()
+    sha = sha256_bytes(data)
+    ts = UtcTimestamp("2026-12-19T10:00:00.000000Z")
+
+    with AppContainer.build(Settings.for_testing(tmp_path)) as host:
+        # Stage snapshot blob directly and insert manifest row without triggering hooks.
+        from lifeprism.contexts.chat.infra.sync_adapter import save_manifest
+        from lifeprism.contexts.media.infra import LocalBlobStore
+
+        snap_store = LocalBlobStore(tmp_path / "session" / "snapshots")
+        snap_path = snap_store.path_for(sha)
+        snap_path.parent.mkdir(parents=True, exist_ok=True)
+        snap_path.write_bytes(data)
+        with host.db.transaction() as conn:
+            save_manifest(
+                conn,
+                SyncRow(
+                    table="chat_session_files",
+                    pk="default",
+                    payload={
+                        "trace_id": "85000000-0000-4000-8000-000000000000",
+                        "sha256": str(sha),
+                        "size_bytes": len(data),
+                        "format_version": 1,
+                    },
+                    created_at=ts,
+                    updated_at=ts,
+                    updated_by=InstanceId("ios#0001"),
+                    sync_seq=host.db.next_sync_seq(),
+                ),
+            )
+
+        assert host.sync_engine.missing_blobs([sha]) == []
+        with host.db.read() as conn:
+            installed = conn.execute(
+                "SELECT installed_sha FROM chat_sessions WHERE id='default'"
+            ).fetchone()
+        assert installed is None

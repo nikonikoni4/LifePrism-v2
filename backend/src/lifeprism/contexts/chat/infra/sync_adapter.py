@@ -15,6 +15,8 @@ from lifeprism.shared import (
     TableApplyOutcome,
     ValidationError,
     merge_lww_row,
+    require_identifier,
+    require_sqlite_non_neg_int,
     validate_sha256,
 )
 
@@ -95,12 +97,19 @@ class SessionSyncAdapter:
         upper_seq: int,
         target_peer_id: InstanceId,
     ) -> Iterator[SyncRow]:
-        for row in conn.execute(
+        checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
+        checked_upper = require_sqlite_non_neg_int(upper_seq, "upper_seq")
+        checked_peer = require_identifier(target_peer_id, "target_peer_id")
+        cursor = conn.execute(
             """SELECT * FROM chat_session_files WHERE sync_seq>? AND sync_seq<=?
             AND (received_from_peer IS NULL OR received_from_peer!=?) ORDER BY sync_seq""",
-            (since_seq, upper_seq, target_peer_id),
-        ):
-            yield _row(row)
+            (checked_since, checked_upper, checked_peer),
+        )
+        try:
+            for row in cursor:
+                yield _row(row)
+        finally:
+            cursor.close()
 
     def validate_row(self, row: SyncRow) -> None:
         try:
@@ -115,7 +124,10 @@ class SessionSyncAdapter:
             }:
                 raise ValueError
             check_id(p["trace_id"])
-            validate_sha256(str(p["sha256"]))
+            raw_sha = p["sha256"]
+            if not isinstance(raw_sha, str):
+                raise ValueError
+            validate_sha256(raw_sha)
             size = p["size_bytes"]
             if (
                 type(size) is not int
@@ -125,7 +137,7 @@ class SessionSyncAdapter:
             ):
                 raise ValueError
         except ValueError as exc:
-            raise ValidationError("Invalid chat session manifest") from exc
+            raise ValidationError("Invalid chat session manifest", code="INVALID_SYNC_ROW") from exc
 
     def apply_row(
         self,

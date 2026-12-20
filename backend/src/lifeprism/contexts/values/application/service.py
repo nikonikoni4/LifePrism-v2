@@ -276,33 +276,36 @@ class ValuesService:
             existing = self._repo.get_value(value_id)
             if existing is None or existing.deleted_at is not None:
                 raise NotFoundError(f"CoreValue not found: {value_id}")
-            now = hlc_next(self._clock.now_utc(), existing.updated_at)
+            now_utc = self._clock.now_utc()
+            val_now = hlc_next(now_utc, existing.updated_at)
             self._repo.save_value(
                 replace(
                     existing,
-                    deleted_at=now,
-                    updated_at=now,
+                    deleted_at=val_now,
+                    updated_at=val_now,
                     updated_by=self._instance_id,
                     received_from_peer=None,
                 )
             )
             for sc in self._repo.list_scenarios(value_id=value_id):
+                sc_now = hlc_next(now_utc, sc.updated_at)
                 self._repo.save_scenario(
                     replace(
                         sc,
-                        deleted_at=now,
-                        updated_at=now,
+                        deleted_at=sc_now,
+                        updated_at=sc_now,
                         updated_by=self._instance_id,
                         received_from_peer=None,
                     )
                 )
             for fil in self._repo.list_filaments():
                 if fil.from_value_id == value_id or fil.to_value_id == value_id:
+                    fil_now = hlc_next(now_utc, fil.updated_at)
                     self._repo.save_filament(
                         replace(
                             fil,
-                            deleted_at=now,
-                            updated_at=now,
+                            deleted_at=fil_now,
+                            updated_at=fil_now,
                             updated_by=self._instance_id,
                             received_from_peer=None,
                         )

@@ -13,6 +13,7 @@ from lifeprism.shared import (
     InstanceId,
     InvalidTransitionError,
     UtcTimestamp,
+    canonical_json_value,
     format_utc_us,
     hlc_next,
     new_uuid7,
@@ -126,8 +127,8 @@ def normalize_tag_list(tags: Sequence[object], label: str) -> tuple[str, ...]:
 
 
 def serialize_tags_json(tags: Sequence[str]) -> str:
-    """Canonical compact UTF-8 JSON array string for cross-device hash stability."""
-    return json.dumps(list(tags), ensure_ascii=False, separators=(",", ":"))
+    """Canonical compact UTF-8 RFC 8785 JSON array string for cross-device hash stability."""
+    return canonical_json_value(list(tags))
 
 
 def parse_tags_json(raw_json: str, label: str) -> tuple[str, ...]:

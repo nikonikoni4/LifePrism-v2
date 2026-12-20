@@ -52,19 +52,22 @@ def _commitment_to_sync_row(item: Commitment) -> SyncRow:
 def _sync_row_to_commitment(row: SyncRow) -> Commitment:
     if row.table != "commitments" or frozenset(row.payload.keys()) != _COMMITMENT_KEYS:
         raise ValidationError("Invalid commitments SyncRow", code="INVALID_SYNC_ROW")
-    return Commitment(
-        id=row.pk,
-        content=_req_str(row, "commitments", "content"),
-        value_label=_req_str(row, "commitments", "value_label"),
-        status=cast(CommitmentStatus, _req_str(row, "commitments", "status")),
-        status_note=_req_str(row, "commitments", "status_note"),
-        created_at=row.created_at,
-        updated_at=row.updated_at,
-        updated_by=row.updated_by,
-        deleted_at=row.deleted_at,
-        received_from_peer=row.received_from_peer,
-        sync_seq=row.sync_seq,
-    )
+    try:
+        return Commitment(
+            id=row.pk,
+            content=_req_str(row, "commitments", "content"),
+            value_label=_req_str(row, "commitments", "value_label"),
+            status=cast(CommitmentStatus, _req_str(row, "commitments", "status")),
+            status_note=_req_str(row, "commitments", "status_note"),
+            created_at=row.created_at,
+            updated_at=row.updated_at,
+            updated_by=row.updated_by,
+            deleted_at=row.deleted_at,
+            received_from_peer=row.received_from_peer,
+            sync_seq=row.sync_seq,
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_ROW") from exc
 
 
 def _sql_to_commitment(row: sqlite3.Row) -> Commitment:

@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Protocol
+from typing import Protocol, cast
 
 from lifeprism.shared.ids import InstanceId, Sha256Hex, UtcTimestamp, sha256_text
 from lifeprism.shared.time import parse_utc_us
@@ -113,6 +113,46 @@ def _jcs_flat_object(items: Mapping[str, SyncScalar]) -> str:
         for k, v in sorted(items.items(), key=lambda kv: kv[0].encode("utf-8"))
     ]
     return "{" + ",".join(parts) + "}"
+
+
+def canonical_json_value(value: object) -> str:
+    """Serialize nested JSON values per RFC 8785 (JCS) for cross-language JSON-in-TEXT parity.
+
+    Supports None, bool, SQLite int64, finite float (ECMAScript Number::toString: -0.0 -> 0,
+    1.0 -> 1), valid UTF-8 str (never escapes '/'), lists/tuples, and string-keyed mappings
+    (keys ordered by UTF-8 byte order).
+    """
+    if value is None or isinstance(value, bool):
+        return _jcs_scalar(value)
+    if isinstance(value, int):
+        if value < _SQLITE_INT64_MIN or value > SQLITE_INT64_MAX:
+            raise ValueError(f"Canonical JSON int exceeds signed 64-bit SQLite range: {value}")
+        return str(value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"Canonical JSON float must be finite, got {value!r}")
+        return _jcs_scalar(0.0 if value == 0.0 else value)
+    if isinstance(value, str):
+        require_valid_utf8(value, "Canonical JSON string")
+        return _jcs_string(value)
+    if isinstance(value, Mapping):
+        entries: list[tuple[str, object]] = []
+        raw_mapping = cast(Mapping[object, object], value)
+        for raw_key, item in raw_mapping.items():
+            if not isinstance(raw_key, str):
+                raise ValueError(
+                    f"Canonical JSON object keys must be str, got {type(raw_key).__name__}"
+                )
+            require_valid_utf8(raw_key, "Canonical JSON key")
+            entries.append((raw_key, item))
+        entries.sort(key=lambda kv: kv[0].encode("utf-8"))
+        return (
+            "{" + ",".join(f"{_jcs_string(k)}:{canonical_json_value(v)}" for k, v in entries) + "}"
+        )
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        seq_items = cast(Sequence[object], value)
+        return "[" + ",".join(canonical_json_value(item) for item in seq_items) + "]"
+    raise ValueError(f"Unsupported type for canonical JSON: {type(value).__name__}")
 
 
 def _validate_sync_scalar(key: str, value: object) -> SyncScalar:

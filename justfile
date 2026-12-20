@@ -21,15 +21,25 @@ pytest:
 desktop-check:
     pnpm --dir desktop run check
 
-# Verify tracked Local API OpenAPI contract and generated desktop TS types match FastAPI deterministically
+# Verify tracked Local API OpenAPI & Sync v2 contracts and generated desktop TS types match deterministically
 openapi-check:
     uv --directory backend run python ../scripts/export_local_openapi.py --check
+    uv --directory backend run python ../scripts/export_sync_contracts.py --check
     pnpm --dir desktop run gen:api:check
 
-# Regenerate contracts/local-api.openapi.json and desktop TypeScript contract types
+# Regenerate contracts/local-api.openapi.json, cross-platform Sync v2 contracts, and desktop TS contract types
 openapi-sync:
     uv --directory backend run python ../scripts/export_local_openapi.py
+    uv --directory backend run python ../scripts/export_sync_contracts.py
     pnpm --dir desktop run gen:api
+
+# Verify cross-platform Sync v2 contracts (OpenAPI, 16-table schema, presets, golden fixtures)
+sync-contracts-check:
+    uv --directory backend run python ../scripts/export_sync_contracts.py --check
+
+# Regenerate cross-platform Sync v2 contracts
+sync-contracts-sync:
+    uv --directory backend run python ../scripts/export_sync_contracts.py
 
 # Full repository verification (backend + OpenAPI contract + desktop tests & build)
 check-all:
@@ -41,6 +51,7 @@ check-all:
     uv --directory backend run pyright
     uv --directory backend run pytest -v
     uv --directory backend run python ../scripts/export_local_openapi.py --check
+    uv --directory backend run python ../scripts/export_sync_contracts.py --check
     pnpm --dir desktop run gen:api:check
     pnpm --dir desktop run typecheck
     pnpm --dir desktop run lint

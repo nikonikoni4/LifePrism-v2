@@ -276,25 +276,17 @@ def test_data_dir_lock_distinguishes_non_lock_os_error(
     assert not isinstance(exc_info.value, DataDirLockedError)
 
 
-def test_openapi_canonicalizer_fails_if_known_media_duplicate_pair_changes() -> None:
-    """CT-02: Canonicalizer must verify known GET/HEAD duplicate pairs still match upstream."""
+def test_openapi_canonicalizer_rejects_any_duplicate_operation_id() -> None:
+    """CT-02: Canonicalizer must fail loudly if any two OpenAPI operations share an operationId."""
     fake_app = FastAPI()
 
-    @fake_app.get("/api/v1/media/blobs/{sha256}", operation_id="unique_get_blob")
-    def _g1() -> dict[str, str]:
+    @fake_app.get("/api/v1/demo/a", operation_id="dup_op")
+    def _a() -> dict[str, str]:
         return {}
 
-    @fake_app.head("/api/v1/media/blobs/{sha256}", operation_id="unique_head_blob")
-    def _h1() -> None:
-        return None
-
-    @fake_app.get("/api/v1/media/{attachment_id}/content", operation_id="unique_get_content")
-    def _g2() -> dict[str, str]:
+    @fake_app.post("/api/v1/demo/b", operation_id="dup_op")
+    def _b() -> dict[str, str]:
         return {}
 
-    @fake_app.head("/api/v1/media/{attachment_id}/content", operation_id="unique_head_content")
-    def _h2() -> None:
-        return None
-
-    with pytest.raises(ValueError, match="known media duplicate"):
+    with pytest.raises(ValueError, match="Duplicate operationId"):
         build_canonical_local_openapi(fake_app)

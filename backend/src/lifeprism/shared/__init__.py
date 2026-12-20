@@ -38,6 +38,7 @@ from lifeprism.shared.sync_contract import (
     SyncRow,
     SyncScalar,
     TableApplyOutcome,
+    canonical_json_value,
     lww_rank,
     merge_lww_row,
 )
@@ -109,6 +110,7 @@ __all__ = [
     "ValidationError",
     "VersionSnapshot",
     "VersionVector",
+    "canonical_json_value",
     "canonical_vv",
     "dot_seen",
     "dumps_vv",

@@ -9,6 +9,7 @@ from lifeprism.bootstrap import AppContainer
 from lifeprism.cli import parse_runtime_config
 from lifeprism.contexts.activity.application import ActivityRecorder, Sample
 from lifeprism.contexts.activity.domain import Window
+from lifeprism.contexts.activity.infra import ActivitySyncAdapter
 from lifeprism.infra.config import Settings
 from lifeprism.runtime import running_backend
 from lifeprism.shared import ClockPort, ValidationError, format_utc_us
@@ -30,8 +31,9 @@ def test_checkpoint_idle_resume_sync_and_replay(tmp_path: Path) -> None:
         for tick in range(0, 30_001, 1000):
             recorder.observe(sample(tick, 0))
         first = host.sync_store.get_changes_since(0, peer.instance_id)
-        peer.sync_store.apply_batch(first)
         (initial,) = first.tables["window_activity"]
+        adapter = ActivitySyncAdapter()
+        adapter.validate_row(initial)
         assert initial.payload["ended_at"] == format_utc_us(EPOCH + timedelta(seconds=30))
 
         for tick in range(31_000, 185_000, 1000):
@@ -60,19 +62,16 @@ def test_checkpoint_idle_resume_sync_and_replay(tmp_path: Path) -> None:
                 ("Other.exe", 201, 202),
             ]
         ]
-        peer.sync_store.apply_batch(second)
-        peer.sync_store.apply_batch(first)
-        peer.sync_store.apply_batch(second)
-        with peer.db.read() as db:
-            actual = db.execute(
-                "SELECT ended_at FROM window_activity ORDER BY started_at"
-            ).fetchall()
-            assert [r["ended_at"] for r in actual] == [r.payload["ended_at"] for r in rows]
+        for row in rows:
+            adapter.validate_row(row)
         bad = replace(
             initial, payload={**initial.payload, "ended_at": initial.payload["started_at"]}
         )
         with pytest.raises(ValidationError):
-            peer.sync_store.apply_batch(replace(first, tables={"window_activity": (bad,)}))
+            adapter.validate_row(bad)
+        with pytest.raises(ValidationError) as exc_info:
+            peer.sync_store.apply_batch(first)
+        assert exc_info.value.code == "WINDOWS_ONLY_TABLE"
 
 
 def test_opt_in_and_final_poll_before_database_close(
@@ -112,3 +111,18 @@ def test_opt_in_and_final_poll_before_database_close(
         assert row["app"] == CODEX.app
         assert row["started_at"] == format_utc_us(EPOCH)
         assert format_utc_us(EPOCH) < row["ended_at"] <= format_utc_us(EPOCH + timedelta(seconds=3))
+
+
+def test_window_activity_is_windows_only_on_sync_push(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path / "host")) as host,
+        AppContainer.build(Settings.for_testing(tmp_path / "peer")) as peer,
+    ):
+        recorder = ActivityRecorder(host.activity_repository.save)
+        for tick in range(0, 30_001, 1000):
+            recorder.observe(sample(tick, 0))
+        batch = host.sync_store.get_changes_since(0, peer.instance_id)
+        assert len(batch.tables["window_activity"]) == 1
+        with pytest.raises(ValidationError) as exc_info:
+            peer.sync_store.apply_batch(batch)
+        assert exc_info.value.code == "WINDOWS_ONLY_TABLE"

@@ -1,0 +1,999 @@
+{
+  "chat_session_jsonl_v1": {
+    "allowed_event_types": [
+      "agent/error-handle",
+      "agent/grant",
+      "assistant/message",
+      "compaction/end",
+      "compaction/start",
+      "compaction/summary",
+      "llm/retry",
+      "request/header",
+      "step/end",
+      "step/start",
+      "text-chunk",
+      "tool/call",
+      "tool/result",
+      "turn/end",
+      "turn/start",
+      "user/message"
+    ],
+    "encoding": "UTF-8 with LF (0x0A) line terminator on every line including final line",
+    "event_invariants": [
+      "seq starts at 1 and increments strictly contiguously; text-chunk spans len(source_event_seqs) sequence numbers.",
+      "Non-compaction events carry 1-based turn index matching sequential completed/failed/interrupted runs.",
+      "Every non-text-chunk event carries a 36-char lowercase UUID in 'uuid' and canonical 27-char UTC 'timestamp'.",
+      "turn/start.data.extra.lifeprism carries {run_id, retry_of, created_at, question, reference}; run_id matches ^[a-zA-Z0-9_-]{1,64}$ and is unique across the file.",
+      "turn/end.data.reason_type is 'success' | 'error' | 'interrupted'; when state=='completed', the turn MUST include a non-empty assistant/message.",
+      "Minimal portable turn sequence accepted by both Windows myagent resume and Swift SessionIndex: turn/start -> user/message (surface_op='append') -> assistant/message (surface_op='append', source_event_seqs=[]) -> turn/end.",
+      "When appending a new turn on iOS or Windows to an existing synced session file, preserve all prior event lines (lines 2..N) byte-for-byte so divergence detection (_extends) recognizes a clean fast-forward."
+    ],
+    "format_version": 1,
+    "line_1_meta_data": {
+      "required_fields": {
+        "created_at": "Canonical 27-char UTC timestamp",
+        "cwd": "Must be '.' (never disclose device filesystem paths)",
+        "extra": {
+          "lifeprism": {
+            "session_id": "'default' or logical UUID",
+            "version": 1
+          }
+        },
+        "format_version": 1,
+        "name": "UTF-8 session display title",
+        "parent_session_id": "null or UUID",
+        "session_id": "36-char lowercase UUID (matches chat_session_files.trace_id)",
+        "type": "meta_data",
+        "updated_at": "Canonical 27-char UTC timestamp (refreshed on append)"
+      }
+    }
+  },
+  "local_only_tables": [
+    "activity_descriptions",
+    "activity_mappings",
+    "activity_queue",
+    "chat_diagnostics",
+    "chat_record_actions",
+    "chat_runs",
+    "chat_sessions",
+    "chat_tool_calls",
+    "chat_turns",
+    "classification_model_calls",
+    "classification_run_items",
+    "classification_runs",
+    "diary_file_mirror_state",
+    "diary_mirror_outbox",
+    "local_meta",
+    "schema_migrations",
+    "sync_paired_peers",
+    "sync_peer_cursors"
+  ],
+  "protocol_version": 2,
+  "registered_tables": [
+    "activity_categories",
+    "activity_labels",
+    "chat_session_files",
+    "commitments",
+    "core_values",
+    "custom_record_types",
+    "custom_records",
+    "diary",
+    "diary_conflict_copies",
+    "media_attachments",
+    "mood_entries",
+    "mood_factors",
+    "mood_words",
+    "value_filaments",
+    "value_scenarios",
+    "window_activity"
+  ],
+  "schema_version": 2,
+  "seed_constants": {
+    "seed_actor": "seed#000000000000",
+    "seed_timestamp": "2000-01-01T00:00:00.000000Z"
+  },
+  "sync_envelope_columns": {
+    "created_at": {
+      "format": "canonical_utc_us_27",
+      "nullable": false,
+      "sqlite_type": "TEXT",
+      "wire_type": "string"
+    },
+    "deleted_at": {
+      "format": "canonical_utc_us_27_hlc",
+      "nullable": true,
+      "sqlite_type": "TEXT",
+      "wire_type": "string|null"
+    },
+    "received_from_peer": {
+      "format": "instance_id",
+      "notes": "Local echo-suppression watermark; omitted/null on freshly authored local rows.",
+      "nullable": true,
+      "sqlite_type": "TEXT",
+      "wire_type": "string|null"
+    },
+    "sync_seq": {
+      "format": "local_monotonic_int64",
+      "notes": "Device-local strictly monotonic sequence number; never compared across devices.",
+      "nullable": false,
+      "sqlite_type": "INTEGER",
+      "wire_type": "integer"
+    },
+    "updated_at": {
+      "format": "canonical_utc_us_27_hlc",
+      "nullable": false,
+      "sqlite_type": "TEXT",
+      "wire_type": "string"
+    },
+    "updated_by": {
+      "format": "instance_id",
+      "nullable": false,
+      "sqlite_type": "TEXT",
+      "wire_type": "string"
+    }
+  },
+  "table_count": 16,
+  "tables": {
+    "activity_categories": {
+      "apply_order": 50,
+      "blob_partition": null,
+      "local_only_excluded_columns": [
+        "enabled"
+      ],
+      "merge_strategy": "lww",
+      "notes": [
+        "Windows-only authority: mobile pushes fail with 400 WINDOWS_ONLY_TABLE.",
+        "Column 'enabled' is a Windows-only local AI classification preference and is excluded from SyncRow payload.",
+        "iOS must NEVER locally seed default activity_categories; pull them from Windows and sort deterministically by (created_at ASC, id ASC)."
+      ],
+      "payload_columns": {
+        "color": {
+          "constraints": "Category display color string",
+          "format": "hex_color",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "name": {
+          "constraints": "Non-empty category display name",
+          "format": "trimmed_text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "parent_id": {
+          "constraints": "Null for top-level category; soft reference to activity_categories.id for subcategory",
+          "format": "identifier",
+          "nullable": true,
+          "sqlite_type": "TEXT",
+          "wire_type": "string|null"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "cat-* | subcat-* | uuidv7",
+      "preset_seeding": "windows_only_wall_clock",
+      "write_authority": "windows_only"
+    },
+    "activity_labels": {
+      "apply_order": 51,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Windows-only authority: mobile pushes fail with 400 WINDOWS_ONLY_TABLE.",
+        "Zero hard foreign keys so labels may arrive in any Sync v2 page relative to window_activity and activity_categories."
+      ],
+      "payload_columns": {
+        "category_id": {
+          "constraints": "Soft reference to activity_categories.id (top-level)",
+          "format": "identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "source": {
+          "constraints": "'model' | 'cache' | 'manual'",
+          "format": "enum",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "subcategory_id": {
+          "constraints": "Nullable soft reference to activity_categories.id (child)",
+          "format": "identifier",
+          "nullable": true,
+          "sqlite_type": "TEXT",
+          "wire_type": "string|null"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "uuidv7 (matches window_activity.id)",
+      "preset_seeding": "none",
+      "write_authority": "windows_only"
+    },
+    "chat_session_files": {
+      "apply_order": 60,
+      "blob_partition": "session_snapshots",
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Bidirectional chat sync: both Windows and iOS author full turns and publish immutable snapshots under isolated session/snapshots/ partition.",
+        "Live mutable file lives in session/chat/<trace_id>.jsonl; divergent LWW losers are archived locally under session/conflicts/<trace_id>/<sha256>.jsonl and never re-synced.",
+        "Local SQLite chat_* projection/monitoring/action tables are strictly device-local and rebuilt from the installed JSONL file."
+      ],
+      "payload_columns": {
+        "format_version": {
+          "constraints": "Must equal 1 (myagent JSONL v1)",
+          "format": "const_1",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "sha256": {
+          "constraints": "64-char lowercase hex SHA-256 of immutable JSONL snapshot",
+          "format": "sha256_hex",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "size_bytes": {
+          "constraints": "1 <= size_bytes <= max_blob_bytes",
+          "format": "positive_int64",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "trace_id": {
+          "constraints": "36-char lowercase UUID naming <trace_id>.jsonl",
+          "format": "uuid_v4_lowercase",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "'default' | canonical lowercase UUIDv4",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
+    },
+    "commitments": {
+      "apply_order": 46,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [],
+      "payload_columns": {
+        "content": {
+          "constraints": "1..500 chars, trimmed",
+          "format": "trimmed_text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "status": {
+          "constraints": "'active' | 'completed' | 'archived'",
+          "format": "enum",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "status_note": {
+          "constraints": "<= 300 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "value_label": {
+          "constraints": "<= 120 chars; lightweight value keyword snapshot",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "cmt-<12hex>",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
+    },
+    "core_values": {
+      "apply_order": 40,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Deleting a core_values row cascades soft-delete to value_scenarios and value_filaments using per-row hlc_next(now_utc, child.updated_at).",
+        "iOS must seed identical preset rows from contracts/fixtures/presets_v1.json using SEED_TIMESTAMP and SEED_ACTOR."
+      ],
+      "payload_columns": {
+        "accent": {
+          "constraints": "^#[0-9A-Fa-f]{6}$ (normalized to uppercase #RRGGBB on local writes)",
+          "format": "hex_color_uppercase",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "english": {
+          "constraints": "<= 40 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "essence": {
+          "constraints": "<= 500 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "halo_rgb": {
+          "constraints": "'R, G, B', <= 32 chars",
+          "format": "rgb_csv",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "keyword": {
+          "constraints": "1..40 chars, trimmed",
+          "format": "trimmed_text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "mobile_x": {
+          "constraints": "finite",
+          "format": "finite_float64",
+          "nullable": false,
+          "sqlite_type": "REAL",
+          "wire_type": "number"
+        },
+        "mobile_y": {
+          "constraints": "finite",
+          "format": "finite_float64",
+          "nullable": false,
+          "sqlite_type": "REAL",
+          "wire_type": "number"
+        },
+        "roman": {
+          "constraints": "<= 12 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "sort_order": {
+          "constraints": "Display sort order ASC",
+          "format": "int64",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "world_x": {
+          "constraints": "finite",
+          "format": "finite_float64",
+          "nullable": false,
+          "sqlite_type": "REAL",
+          "wire_type": "number"
+        },
+        "world_y": {
+          "constraints": "finite",
+          "format": "finite_float64",
+          "nullable": false,
+          "sqlite_type": "REAL",
+          "wire_type": "number"
+        },
+        "world_z": {
+          "constraints": "finite",
+          "format": "finite_float64",
+          "nullable": false,
+          "sqlite_type": "REAL",
+          "wire_type": "number"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "val-<slug_or_12hex>",
+      "preset_seeding": "shared_deterministic",
+      "write_authority": "bidirectional"
+    },
+    "custom_record_types": {
+      "apply_order": 47,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Windows-only schema authority: mobile pushes modifying custom_record_types fail with 400 WINDOWS_ONLY_TABLE.",
+        "iOS must NEVER locally seed 'quick-note'; pull it from Windows."
+      ],
+      "payload_columns": {
+        "archived": {
+          "constraints": "0 or 1",
+          "format": "bool_int_0_1",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "color": {
+          "constraints": "^#[0-9a-fA-F]{6}$",
+          "format": "hex_color",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "description": {
+          "constraints": "<= 500 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "fields_json": {
+          "constraints": "Compact RFC 8785 JCS array of RecordField objects ({active, display_name, field_key, highlight, kind, unit})",
+          "format": "rfc8785_json_field_def_array",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "icon": {
+          "constraints": "^[a-zA-Z]{1,32}$",
+          "format": "ascii_alpha",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "name": {
+          "constraints": "1..60 chars, trimmed",
+          "format": "trimmed_text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "sort_order": {
+          "constraints": "0 <= sort_order <= 2147483647",
+          "format": "int_range_0_i32max",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "source_kind": {
+          "constraints": "'manual' | 'external'",
+          "format": "enum",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "quick-note | [a-zA-Z0-9_-]{1,128}",
+      "preset_seeding": "windows_only_wall_clock",
+      "write_authority": "windows_only"
+    },
+    "custom_records": {
+      "apply_order": 48,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Offline deleted-type policy: Windows accepts incoming active entries and tombstones whose custom_record_types row is soft-deleted (type stays deleted; UI displays entry as read-only deleted-type fallback, allowing view or delete only).",
+        "Entries with source_kind='external' are read-only on mobile."
+      ],
+      "payload_columns": {
+        "content_md": {
+          "constraints": "<= 100000 chars",
+          "format": "markdown",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "fields_json": {
+          "constraints": "Compact RFC 8785 JCS object {field_key: str|int|float} (floats use ECMAScript Number::toString: 1.0 -> 1, -0.0 -> 0)",
+          "format": "rfc8785_json_object",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "occurred_at": {
+          "constraints": "Canonical 27-char UTC timestamp",
+          "format": "canonical_utc_us_27",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "source_kind": {
+          "constraints": "'manual' | 'external' (mobile may only mutate 'manual')",
+          "format": "enum",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "type_id": {
+          "constraints": "Soft reference to custom_record_types.id (immutable once created)",
+          "format": "identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "value_snapshot": {
+          "constraints": "<= 1000 chars; lightweight ACT value/commitment snapshot",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "uuidv7 | [a-zA-Z0-9_-]{1,128}",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional_manual_only"
+    },
+    "diary": {
+      "apply_order": 10,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "diary_dvv_hlc",
+      "notes": [
+        "Concurrent edits produce a deterministic diary_conflict_copies row with pk 'cf-<24hex>'.",
+        "word_count is platform-derived (Swift grapheme vs Python scalar count); validate >= 0 and re-derive locally."
+      ],
+      "payload_columns": {
+        "content_hash": {
+          "constraints": "64-char lowercase hex SHA-256 of content_md; '' on tombstone",
+          "format": "sha256_hex_or_empty",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "content_md": {
+          "constraints": "LF only (no CR); empty string on tombstone",
+          "format": "markdown_lf_only",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "dot_actor": {
+          "constraints": "DVV dot actor; '' on tombstone",
+          "format": "instance_id_or_empty",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "dot_seq": {
+          "constraints": "DVV dot counter >= 0 (0 on tombstone)",
+          "format": "non_negative_int",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "version_json": {
+          "constraints": "Compact sorted JSON map {actor: positive_int}",
+          "format": "canonical_json_object_int_values",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "word_count": {
+          "constraints": ">= 0 (0 on tombstone); receivers re-derive locally on active rows",
+          "format": "non_negative_int",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        }
+      },
+      "pk_column": "date",
+      "pk_format": "YYYY-MM-DD (local civil calendar date)",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
+    },
+    "diary_conflict_copies": {
+      "apply_order": 20,
+      "blob_partition": null,
+      "extra_rank_rule": "deleted > resolved (resolved_at != null) > unresolved",
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww_extra_rank",
+      "notes": [
+        "Deterministic PK formula: 'cf-' + sha256_hex(f'{diary_date}|{content_hash}|{source_device}|{source_updated_at}')[:24]."
+      ],
+      "payload_columns": {
+        "content_hash": {
+          "constraints": "64-char lowercase hex SHA-256 of content_md",
+          "format": "sha256_hex",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "content_md": {
+          "constraints": "LF only; losing diary body snapshot",
+          "format": "markdown_lf_only",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "diary_date": {
+          "constraints": "Soft reference to diary.date",
+          "format": "YYYY-MM-DD",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "resolved_at": {
+          "constraints": "Null while unresolved; canonical UTC once resolved",
+          "format": "canonical_utc_us_27",
+          "nullable": true,
+          "sqlite_type": "TEXT",
+          "wire_type": "string|null"
+        },
+        "source_device": {
+          "constraints": "Origin device of the losing branch",
+          "format": "instance_id",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "source_updated_at": {
+          "constraints": "Original updated_at of the losing branch",
+          "format": "canonical_utc_us_27",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "cf-<24 lowercase hex>",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
+    },
+    "media_attachments": {
+      "apply_order": 50,
+      "blob_partition": "media",
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Content-addressed immutable blobs stored under isolated media/ partition and synced via /sync/v1/blobs/*."
+      ],
+      "payload_columns": {
+        "ext": {
+          "constraints": "^[a-z0-9]{1,16}$ (lowercase, no leading dot)",
+          "format": "ascii_ext",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "media_kind": {
+          "constraints": "'image' | 'video' | 'audio' | 'file'",
+          "format": "enum",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "mime_type": {
+          "constraints": "Lowercase RFC 6838 type/subtype without parameters",
+          "format": "mime_type",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "owner_id": {
+          "constraints": "Soft reference to owner entity PK",
+          "format": "identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "owner_type": {
+          "constraints": "e.g. 'diary', 'mood_entry', 'custom_record'",
+          "format": "identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "sha256": {
+          "constraints": "64-char lowercase hex SHA-256 of immutable blob",
+          "format": "sha256_hex",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "size_bytes": {
+          "constraints": "1 <= size_bytes <= max_blob_bytes",
+          "format": "positive_int64",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "sort_order": {
+          "constraints": ">= 0",
+          "format": "non_negative_int",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "transcript_text": {
+          "constraints": "Nullable LF-only transcript; null distinct from '' in JCS",
+          "format": "text_lf_only",
+          "nullable": true,
+          "sqlite_type": "TEXT",
+          "wire_type": "string|null"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "uuidv7",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
+    },
+    "mood_entries": {
+      "apply_order": 30,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "mood_words_json and factors_json store point-in-time tag name snapshots decoupled from lexicon tables.",
+        "Both peers MUST encode JSON arrays via compact RFC 8785 JCS (never escaping '/')."
+      ],
+      "payload_columns": {
+        "content": {
+          "constraints": "LF only (no CR), <= 50000 chars",
+          "format": "text_lf_only",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "factors_json": {
+          "constraints": "Deduplicated trimmed strings, <= 50 items, each <= 32 chars, compact JCS array",
+          "format": "rfc8785_json_string_array",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "mood_words_json": {
+          "constraints": "Deduplicated trimmed strings, <= 50 items, each <= 32 chars, compact JCS array",
+          "format": "rfc8785_json_string_array",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "occurred_at": {
+          "constraints": "Canonical 27-char UTC timestamp",
+          "format": "canonical_utc_us_27",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "score": {
+          "constraints": "0 <= score <= 100",
+          "format": "int_range_0_100",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "uuidv7",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
+    },
+    "mood_factors": {
+      "apply_order": 32,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "iOS must seed identical preset rows from contracts/fixtures/presets_v1.json using SEED_TIMESTAMP and SEED_ACTOR."
+      ],
+      "payload_columns": {
+        "name": {
+          "constraints": "1..32 chars, trimmed",
+          "format": "trimmed_text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "sort_order": {
+          "constraints": "Display sort order ASC",
+          "format": "int64",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "preset-factor-* | uuidv7",
+      "preset_seeding": "shared_deterministic",
+      "write_authority": "bidirectional"
+    },
+    "mood_words": {
+      "apply_order": 31,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "iOS must seed identical preset rows from contracts/fixtures/presets_v1.json using SEED_TIMESTAMP and SEED_ACTOR."
+      ],
+      "payload_columns": {
+        "color": {
+          "constraints": "^#[0-9a-f]{6}$ (strictly lowercase hex)",
+          "format": "hex_color_lowercase",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "icon": {
+          "constraints": "^[A-Za-z0-9_-]{1,32}$",
+          "format": "ascii_identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "name": {
+          "constraints": "1..32 chars, trimmed",
+          "format": "trimmed_text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "sort_order": {
+          "constraints": "Display sort order ASC",
+          "format": "int64",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "suggested_score": {
+          "constraints": "0 <= suggested_score <= 100",
+          "format": "int_range_0_100",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "preset-word-* | uuidv7",
+      "preset_seeding": "shared_deterministic",
+      "write_authority": "bidirectional"
+    },
+    "value_filaments": {
+      "apply_order": 44,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Soft references to core_values.id; no SQLite FOREIGN KEY."
+      ],
+      "payload_columns": {
+        "from_value_id": {
+          "constraints": "Soft reference to core_values.id; != to_value_id",
+          "format": "identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "tension": {
+          "constraints": "finite, 0.0 <= tension <= 1.0",
+          "format": "float_range_0_1",
+          "nullable": false,
+          "sqlite_type": "REAL",
+          "wire_type": "number"
+        },
+        "to_value_id": {
+          "constraints": "Soft reference to core_values.id; != from_value_id",
+          "format": "identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "fil-<slug_or_12hex>",
+      "preset_seeding": "shared_deterministic",
+      "write_authority": "bidirectional"
+    },
+    "value_scenarios": {
+      "apply_order": 42,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Soft reference to core_values.id; no SQLite FOREIGN KEY."
+      ],
+      "payload_columns": {
+        "commitment": {
+          "constraints": "<= 500 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "context": {
+          "constraints": "<= 120 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "kind": {
+          "constraints": "'situation' | 'role'",
+          "format": "enum",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "practice": {
+          "constraints": "<= 1000 chars",
+          "format": "text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "quadrant": {
+          "constraints": "0 <= quadrant <= 3",
+          "format": "int_range_0_3",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "sort_order": {
+          "constraints": "Display sort order ASC",
+          "format": "int64",
+          "nullable": false,
+          "sqlite_type": "INTEGER",
+          "wire_type": "integer"
+        },
+        "value_id": {
+          "constraints": "Soft reference to core_values.id",
+          "format": "identifier",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "sc-<slug_or_12hex>",
+      "preset_seeding": "shared_deterministic",
+      "write_authority": "bidirectional"
+    },
+    "window_activity": {
+      "apply_order": 49,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Windows-only authority: iOS displays read-only timelines/statistics; mobile pushes fail with 400 WINDOWS_ONLY_TABLE.",
+        "Windows screen_captures are strictly local-only and never synced."
+      ],
+      "payload_columns": {
+        "app": {
+          "constraints": "1..260 chars, no NUL byte",
+          "format": "text_no_nul",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "ended_at": {
+          "constraints": "Half-open interval end > started_at",
+          "format": "canonical_utc_us_27",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "started_at": {
+          "constraints": "Half-open interval start < ended_at",
+          "format": "canonical_utc_us_27",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "title": {
+          "constraints": "0..4096 chars, no NUL byte",
+          "format": "text_no_nul",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "uuidv7",
+      "preset_seeding": "none",
+      "write_authority": "windows_only"
+    }
+  }
+}

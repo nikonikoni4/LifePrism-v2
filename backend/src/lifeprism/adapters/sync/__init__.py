@@ -16,6 +16,10 @@ from lifeprism.adapters.sync.mdns import (
     rank_lan_adapters,
     select_lan_ipv4_addresses,
 )
+from lifeprism.adapters.sync.openapi import (
+    build_canonical_sync_openapi,
+    export_canonical_sync_openapi_json,
+)
 from lifeprism.adapters.sync.tls import (
     DEFAULT_CERT_VALIDITY_DAYS,
     MAX_CERT_VALIDITY_DAYS,
@@ -66,6 +70,7 @@ __all__ = [
     "SyncRowWire",
     "TlsIdentity",
     "ZeroconfClientPort",
+    "build_canonical_sync_openapi",
     "build_mdns_service_name",
     "build_pinned_sync_client",
     "build_sync_host_dns_label",
@@ -75,6 +80,7 @@ __all__ = [
     "create_server_ssl_context",
     "create_sync_app",
     "ensure_sync_tls_identity",
+    "export_canonical_sync_openapi_json",
     "is_usable_lan_ipv4",
     "is_virtual_or_tunnel_adapter_name",
     "parse_sync_service_info",

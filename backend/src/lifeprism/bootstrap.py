@@ -74,7 +74,7 @@ from lifeprism.infra.config import DataDirLock, Settings
 from lifeprism.infra.db import Database
 from lifeprism.infra.llm import Gateway, ModelService, WindowsVault
 from lifeprism.infra.preferences import Preferences
-from lifeprism.shared import ClockPort, InstanceId, LocalDate, Sha256Hex
+from lifeprism.shared import ClockPort, InstanceId, LocalDate, Sha256Hex, ValidationError
 
 
 @dataclass(slots=True)
@@ -89,11 +89,7 @@ class _SyncBlobs:
         return self.snapshots if self.files.owns(sha) else self.media
 
     def has_verified(self, sha256: Sha256Hex, *, expected_size: int | None = None) -> bool:
-        store = self._store(sha256)
-        valid = store.has_verified(sha256, expected_size=expected_size)
-        if valid and store is self.snapshots:
-            self.files.received(sha256)
-        return valid
+        return self._store(sha256).has_verified(sha256, expected_size=expected_size)
 
     def read_verified_chunk(
         self, sha256: Sha256Hex, *, offset: int, length: int, expected_size: int
@@ -119,7 +115,11 @@ class _SyncBlobs:
         store = self._store(sha256)
         result = store.finalize_partial(sha256, expected_total_size=expected_total_size)
         if store is self.snapshots:
-            self.files.received(result)
+            try:
+                self.files.received(result)
+            except ValidationError:
+                self.files.discard_uninstalled_snapshot(result)
+                raise
         return result
 
     def abort_partial(self, sha256: Sha256Hex) -> None:

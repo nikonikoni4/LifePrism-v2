@@ -268,20 +268,42 @@ def list_media(
     return [MediaAttachmentResponse.from_entity(item) for item in items]
 
 
-@router.api_route("/blobs/{sha256}", methods=["GET", "HEAD"])
-def stream_blob_by_hash(
+def _handle_blob_by_hash(
     sha256: str,
-    request: Request,
-    container: ContainerDep,
-    range_header: Annotated[str | None, Header(alias="range")] = None,
+    *,
+    head_only: bool,
+    container: AppContainer,
+    range_header: str | None,
 ) -> Response:
     return _stream_blob_response(
         container.media_service,
         Sha256Hex(sha256),
         media_type="application/octet-stream",
         range_header=range_header,
-        head_only=(request.method == "HEAD"),
+        head_only=head_only,
         immutable_cache=True,
+    )
+
+
+@router.get("/blobs/{sha256}", operation_id="get_blob_by_hash", summary="Stream Blob By Hash")
+def stream_blob_by_hash(
+    sha256: str,
+    container: ContainerDep,
+    range_header: Annotated[str | None, Header(alias="range")] = None,
+) -> Response:
+    return _handle_blob_by_hash(
+        sha256, head_only=False, container=container, range_header=range_header
+    )
+
+
+@router.head("/blobs/{sha256}", operation_id="head_blob_by_hash", summary="Stream Blob By Hash")
+def head_blob_by_hash(
+    sha256: str,
+    container: ContainerDep,
+    range_header: Annotated[str | None, Header(alias="range")] = None,
+) -> Response:
+    return _handle_blob_by_hash(
+        sha256, head_only=True, container=container, range_header=range_header
     )
 
 
@@ -293,12 +315,12 @@ def get_media(attachment_id: str, container: ContainerDep) -> MediaAttachmentRes
     return MediaAttachmentResponse.from_entity(item)
 
 
-@router.api_route("/{attachment_id}/content", methods=["GET", "HEAD"])
-def stream_media_content(
+def _handle_media_content(
     attachment_id: str,
-    request: Request,
-    container: ContainerDep,
-    range_header: Annotated[str | None, Header(alias="range")] = None,
+    *,
+    head_only: bool,
+    container: AppContainer,
+    range_header: str | None,
 ) -> Response:
     item = container.media_service.get_attachment(attachment_id)
     if item is None:
@@ -308,8 +330,38 @@ def stream_media_content(
         item.sha256,
         media_type=item.mime_type,
         range_header=range_header,
-        head_only=(request.method == "HEAD"),
+        head_only=head_only,
         immutable_cache=False,
+    )
+
+
+@router.get(
+    "/{attachment_id}/content",
+    operation_id="get_media_content",
+    summary="Stream Media Content",
+)
+def stream_media_content(
+    attachment_id: str,
+    container: ContainerDep,
+    range_header: Annotated[str | None, Header(alias="range")] = None,
+) -> Response:
+    return _handle_media_content(
+        attachment_id, head_only=False, container=container, range_header=range_header
+    )
+
+
+@router.head(
+    "/{attachment_id}/content",
+    operation_id="head_media_content",
+    summary="Stream Media Content",
+)
+def head_media_content(
+    attachment_id: str,
+    container: ContainerDep,
+    range_header: Annotated[str | None, Header(alias="range")] = None,
+) -> Response:
+    return _handle_media_content(
+        attachment_id, head_only=True, container=container, range_header=range_header
     )
 
 

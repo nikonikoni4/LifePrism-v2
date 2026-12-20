@@ -103,3 +103,28 @@ def test_commitments_hlc_monotonic_and_utc_validation(tmp_path: Path) -> None:
         assert row is not None
         assert str(row["updated_at"]) > updated.updated_at
         assert str(row["deleted_at"]) == str(row["updated_at"])
+
+
+def test_commitment_sync_adapter_wraps_domain_errors_cleanly() -> None:
+    import pytest
+
+    from lifeprism.contexts.commitments.infra.sync_adapter import CommitmentSyncAdapter
+    from lifeprism.shared import InstanceId, SyncRow, UtcTimestamp, ValidationError
+
+    ts = UtcTimestamp("2026-06-01T10:00:00.000000Z")
+    actor = InstanceId("ios#0001")
+    bad_row = SyncRow(
+        table="commitments",
+        pk="cmt-1",
+        payload={
+            "content": "   ",
+            "value_label": "健康",
+            "status": "active",
+            "status_note": "",
+        },
+        created_at=ts,
+        updated_at=ts,
+        updated_by=actor,
+    )
+    with pytest.raises(ValidationError):
+        CommitmentSyncAdapter().validate_row(bad_row)
