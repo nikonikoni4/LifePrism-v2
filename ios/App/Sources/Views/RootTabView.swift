@@ -1,44 +1,159 @@
 import SwiftUI
 
 struct RootTabView: View {
-    @ObservedObject var vm: AppViewModel
+    @ObservedObject var store: AppStore
+    @ObservedObject var voice: VoiceOverlayController
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var palette: LifePrismPalette { store.palette }
 
     var body: some View {
-        if let fatal = vm.startupError {
-            VStack(spacing: 16) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.largeTitle)
-                    .foregroundColor(.red)
-                Text("LifePrism 启动失败")
-                    .font(.headline)
-                Text(fatal)
-                    .font(.caption.monospaced())
-                    .multilineTextAlignment(.center)
-                    .padding()
-            }
-            .padding()
-        } else {
-            TabView {
-                DiaryListView(vm: vm)
-                    .tabItem {
-                        Label("日记", systemImage: "book.closed")
-                    }
-
-                SyncView(vm: vm)
-                    .tabItem {
-                        Label("同步", systemImage: "arrow.triangle.2.circlepath")
-                    }
-
-                PairingView(vm: vm)
-                    .tabItem {
-                        Label("配对", systemImage: "qrcode")
-                    }
-
-                DiagnosticsView(vm: vm)
-                    .tabItem {
-                        Label("日志", systemImage: "terminal")
-                    }
+        Group {
+            if let fatal = store.startupError {
+                startupErrorView(fatal)
+            } else {
+                mainShell
             }
         }
+        .preferredColorScheme(palette.colorScheme)
+        .onChange(of: scenePhase) { newPhase in
+            if newPhase == .active {
+                store.refreshPhaseNow()
+            } else {
+                voice.abort(store: store)
+            }
+        }
+    }
+
+    private func startupErrorView(_ fatal: String) -> some View {
+        VStack(spacing: 16) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.largeTitle)
+                .foregroundColor(.red)
+            Text("LifePrism 启动失败")
+                .font(.headline)
+            Text(fatal)
+                .font(.caption.monospaced())
+                .multilineTextAlignment(.center)
+                .padding()
+        }
+        .padding()
+    }
+
+    private var mainShell: some View {
+        ZStack(alignment: .bottom) {
+            // Keep all 5 tab stacks alive in ZStack to preserve per-tab scroll & navigation state.
+            ZStack {
+                tabStack(tab: .home, path: $store.homePath) {
+                    HomeView(store: store)
+                }
+                tabStack(tab: .browse, path: $store.browsePath) {
+                    BrowseView(store: store)
+                }
+                tabStack(tab: .chat, path: $store.chatPath) {
+                    ChatPlaceholderView(store: store, voice: voice)
+                }
+                tabStack(tab: .review, path: $store.reviewPath) {
+                    ReviewPlaceholderView(store: store)
+                }
+                tabStack(tab: .settings, path: $store.settingsPath) {
+                    SettingsView(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Color.clear.frame(height: 68)
+            }
+
+            CustomTabBar(store: store, voice: voice)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
+                .zIndex(5)
+
+            if let toast = store.toastMessage, !toast.isEmpty {
+                toastBanner(toast)
+                    .padding(.bottom, 86)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .zIndex(9)
+            }
+
+            if voice.isVisible {
+                VoiceRecordingOverlay(
+                    isReady: voice.isReady,
+                    isCancelling: voice.isCancelling,
+                    sessionTitle: voice.sessionTitle,
+                    waveformLevels: voice.waveformLevels
+                )
+                .zIndex(10)
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: store.toastMessage)
+        .animation(.easeOut(duration: 0.15), value: voice.isVisible)
+    }
+
+    private func tabStack<Root: View>(
+        tab: AppTab,
+        path: Binding<[AppDestination]>,
+        @ViewBuilder root: () -> Root
+    ) -> some View {
+        let isActive = store.selectedTab == tab
+        return NavigationStack(path: path) {
+            root()
+                .navigationDestination(for: AppDestination.self) { dest in
+                    destinationView(for: dest)
+                }
+        }
+        .opacity(isActive ? 1 : 0)
+        .allowsHitTesting(isActive)
+        .accessibilityHidden(!isActive)
+    }
+
+    @ViewBuilder
+    private func destinationView(for destination: AppDestination) -> some View {
+        switch destination {
+        case .diary(let date, let startInEdit):
+            DiaryView(store: store, initialDate: date, startInEdit: startInEdit)
+        case .mood(let mode, let initialDay):
+            MoodView(store: store, initialMode: mode, initialDay: initialDay)
+        case .valuesPlaceholder:
+            ValuesPlaceholderView(store: store)
+        case .commitmentsPlaceholder:
+            CommitmentsPlaceholderView(store: store)
+        case .recordsPlaceholder(let typeId, let title):
+            RecordsPlaceholderView(store: store, typeId: typeId, title: title)
+        case .activityTimelinePlaceholder(let date):
+            ActivityPlaceholderView(store: store, title: "电脑活动 · 时间线", systemImage: "clock", date: date)
+        case .activityStatsPlaceholder(let date):
+            ActivityPlaceholderView(store: store, title: "电脑活动 · 使用统计", systemImage: "chart.pie", date: date)
+        case .chatSessionsPlaceholder:
+            ChatSessionsPlaceholderView(store: store)
+        case .settingsSync:
+            SyncAndPairingView(store: store)
+        case .settingsLlm:
+            LlmSettingsView(store: store)
+        case .settingsStorage:
+            StorageSettingsView(store: store)
+        case .settingsVoice:
+            VoiceSettingsPlaceholderView(palette: store.palette)
+        case .settingsAppearance:
+            AppearanceSettingsView(store: store)
+        case .settingsDiagnostics:
+            DiagnosticsView(store: store)
+        }
+    }
+
+    private func toastBanner(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13.5, weight: .medium))
+            .foregroundColor(.white)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(Color(lpHex: "#142739").opacity(0.93))
+                    .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 4)
+            )
+            .padding(.horizontal, 24)
+            .allowsHitTesting(false)
     }
 }

@@ -38,6 +38,10 @@
     </array>
     <key>NSCameraUsageDescription</key>
     <string>LifePrism uses the camera to scan the one-time pairing QR code displayed on your Windows computer.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>LifePrism uses the microphone to capture voice recordings and render real-time audio waveforms.</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>LifePrism accesses your photo library so you can attach images to your diaries, moods, and custom records.</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

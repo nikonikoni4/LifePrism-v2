@@ -1,0 +1,164 @@
+import LifePrismShared
+import SwiftUI
+
+struct BrowseView: View {
+    @ObservedObject var store: AppStore
+    @State private var searchQuery = ""
+
+    private var palette: LifePrismPalette { store.palette }
+
+    private struct PortalItem: Identifiable {
+        let id: String
+        let title: String
+        let systemImage: String
+        let accent: Color
+        let badge: String?
+        let destination: AppDestination
+    }
+
+    private struct PortalSection: Identifiable {
+        let id: String
+        let title: String
+        let items: [PortalItem]
+    }
+
+    private var sections: [PortalSection] {
+        let today = todayLocalDateString()
+        let all: [PortalSection] = [
+            PortalSection(id: "mindspace", title: "心灵空间", items: [
+                PortalItem(id: "diary", title: "日记", systemImage: "book.closed", accent: Color(lpHex: "#b5844a"), badge: "MVP", destination: .diary(date: today, startInEdit: false)),
+                PortalItem(id: "mood", title: "心情", systemImage: "face.smiling", accent: Color(lpHex: "#d37c55"), badge: "MVP", destination: .mood(mode: .present, initialDay: nil)),
+                PortalItem(id: "values", title: "个人价值场", systemImage: "safari", accent: Color(lpHex: "#538574"), badge: nil, destination: .valuesPlaceholder),
+                PortalItem(id: "commitments", title: "承诺清单", systemImage: "checklist", accent: Color(lpHex: "#538574"), badge: nil, destination: .commitmentsPlaceholder),
+            ]),
+            PortalSection(id: "records", title: "自定义记录", items: [
+                PortalItem(id: "records-all", title: "全部记录", systemImage: "square.stack.3d.up", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .recordsPlaceholder(typeId: nil, title: "全部记录")),
+                PortalItem(id: "records-ext", title: "外部导入", systemImage: "tray.and.arrow.down", accent: Color(lpHex: "#7d74ad"), badge: "只读", destination: .recordsPlaceholder(typeId: "__external__", title: "外部导入")),
+            ]),
+            PortalSection(id: "activity", title: "电脑活动", items: [
+                PortalItem(id: "act-timeline", title: "时间线", systemImage: "clock", accent: Color(lpHex: "#538574"), badge: "只读", destination: .activityTimelinePlaceholder(date: today)),
+                PortalItem(id: "act-stats", title: "使用统计", systemImage: "chart.pie", accent: Color(lpHex: "#517c9a"), badge: "只读", destination: .activityStatsPlaceholder(date: today)),
+            ]),
+            PortalSection(id: "chat", title: "聊天", items: [
+                PortalItem(id: "chat-sessions", title: "会话列表", systemImage: "bubble.left.and.bubble.right", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .chatSessionsPlaceholder),
+            ]),
+        ]
+
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.compactMap { sec in
+            if sec.title.lowercased().contains(q) { return sec }
+            let filtered = sec.items.filter { $0.title.lowercased().contains(q) }
+            return filtered.isEmpty ? nil : PortalSection(id: sec.id, title: sec.title, items: filtered)
+        }
+    }
+
+    private let gridColumns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10),
+    ]
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("浏览")
+                    .font(.system(size: 29, weight: .bold))
+                    .foregroundColor(palette.ink)
+                    .padding(.top, 12)
+                    .padding(.horizontal, 4)
+
+                // V3 search bar
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundColor(palette.mute)
+                    TextField("搜索模块、日记、心情或记录…", text: $searchQuery)
+                        .font(.system(size: 15))
+                    if !searchQuery.isEmpty {
+                        Button {
+                            searchQuery = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundColor(palette.mute)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.mute.opacity(0.11))
+                )
+
+                if sections.isEmpty {
+                    Text("没有找到对应模块，请试试「日记」或「心情」。")
+                        .font(.subheadline)
+                        .foregroundColor(palette.mute)
+                        .padding(.top, 20)
+                } else {
+                    ForEach(sections) { section in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(section.title)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundColor(palette.ink)
+                                .padding(.horizontal, 2)
+
+                            LazyVGrid(columns: gridColumns, spacing: 10) {
+                                ForEach(section.items) { item in
+                                    portalCard(item)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 28)
+        }
+        .background(palette.base.ignoresSafeArea())
+        .navigationBarHidden(true)
+    }
+
+    private func portalCard(_ item: PortalItem) -> some View {
+        Button {
+            store.push(item.destination, in: .browse)
+        } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Image(systemName: item.systemImage)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundColor(palette.phase.isDark ? item.accent.opacity(0.95) : item.accent)
+                    Spacer()
+                    if let badge = item.badge {
+                        Text(badge)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(item.accent)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(item.accent.opacity(0.14)))
+                    }
+                }
+
+                Text(item.title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(palette.ink)
+                    .lineLimit(1)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [palette.card, item.accent.opacity(palette.phase.isDark ? 0.16 : 0.11)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .shadow(color: palette.cardShadow, radius: 7, x: 0, y: 2)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+}

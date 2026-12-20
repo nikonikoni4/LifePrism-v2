@@ -61,6 +61,9 @@ jobs:
       - name: Verify Local API OpenAPI contract determinism
         run: uv --directory backend run python ../scripts/export_local_openapi.py --check
 
+      - name: Verify cross-platform Sync v2 contracts determinism
+        run: uv --directory backend run python ../scripts/export_sync_contracts.py --check
+
   desktop-windows:
     name: Desktop Typecheck, Lint, Boundaries, Tests & Build (Windows)
     runs-on: windows-latest
@@ -129,8 +132,8 @@ jobs:
           fi
           swift --version
 
-      - name: Run LifePrismSyncCore Swift Package tests
-        working-directory: ios/Packages/LifePrismSyncCore
+      - name: Run LifePrismCore Swift Package tests
+        working-directory: ios/Packages/LifePrismCore
         run: swift test --verbose
 
       - name: Install XcodeGen

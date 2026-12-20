@@ -8,16 +8,16 @@ options:
   createIntermediateGroups: true
 
 packages:
-  LifePrismSyncCore:
-    path: Packages/LifePrismSyncCore
+  LifePrismCore:
+    path: Packages/LifePrismCore
 
 settings:
   base:
     SWIFT_VERSION: "5.0"
     IPHONEOS_DEPLOYMENT_TARGET: "16.0"
     TARGETED_DEVICE_FAMILY: "1,2"
-    MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "1"
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "2"
 
 targets:
   LifePrism:
@@ -27,8 +27,8 @@ targets:
     sources:
       - path: App/Sources
     dependencies:
-      - package: LifePrismSyncCore
-        product: LifePrismSyncCore
+      - package: LifePrismCore
+        product: LifePrismCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.lifeprism.app

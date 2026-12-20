@@ -45,8 +45,8 @@ jobs:
           fi
           swift --version
 
-      - name: Run LifePrismSyncCore tests (Golden Fixtures + Sync Engine)
-        working-directory: ios/Packages/LifePrismSyncCore
+      - name: Run LifePrismCore tests (16-Table Contracts + Sync Engine)
+        working-directory: ios/Packages/LifePrismCore
         run: swift test --verbose
 
       - name: Install XcodeGen
