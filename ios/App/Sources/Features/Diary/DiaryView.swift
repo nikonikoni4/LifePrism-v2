@@ -487,9 +487,10 @@ struct DiaryView: View {
                     formatButton(title: "引用") { vm.insertMarkdownSnippet("> ", placeholder: "摘录") }
                     formatButton(title: "分隔线") { vm.insertMarkdownSnippet("\n---\n") }
 
+                    let attachingPhoto = vm.isAttachingPhoto
                     PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                         HStack(spacing: 4) {
-                            if vm.isAttachingPhoto {
+                            if attachingPhoto {
                                 ProgressView().scaleEffect(0.75)
                             } else {
                                 Image(systemName: "photo.on.rectangle.angled")
@@ -509,7 +510,7 @@ struct DiaryView: View {
                                 )
                         )
                     }
-                    .disabled(vm.isAttachingPhoto)
+                    .disabled(attachingPhoto)
 
                     if vm.baseState == .active {
                         Button {

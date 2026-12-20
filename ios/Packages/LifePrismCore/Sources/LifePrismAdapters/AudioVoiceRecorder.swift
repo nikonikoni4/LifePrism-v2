@@ -57,6 +57,14 @@ public final class AudioVoiceRecorder: VoiceRecorderProtocol, @unchecked Sendabl
             throw SyncCoreError.storage(detail: "Failed to start AVAudioRecorder: \(error.localizedDescription)")
         }
 
+        installRecorderLocked(newRecorder, fileURL: fileURL, onLevel: onLevel)
+    }
+
+    private func installRecorderLocked(
+        _ newRecorder: AVAudioRecorder,
+        fileURL: URL,
+        onLevel: @escaping @Sendable (Float) -> Void
+    ) {
         lock.lock()
         meteringTask?.cancel()
         recorder?.stop()

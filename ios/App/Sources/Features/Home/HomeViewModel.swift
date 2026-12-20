@@ -153,7 +153,7 @@ final class HomeViewModel: ObservableObject {
                     topValueTitle: firstVal?.keyword,
                     topValueEssence: firstVal?.essence,
                     totalRecordCount: records.count,
-                    latestRecordTitle: latestRec?.typeName,
+                    latestRecordTitle: latestRec.map { $0.type?.name ?? "已删除类型" },
                     latestRecordSubtitle: latestRec.map { item in
                         let body = item.record.contentMd.trimmingCharacters(in: .whitespacesAndNewlines)
                         return body.isEmpty ? item.record.valueSnapshot : body

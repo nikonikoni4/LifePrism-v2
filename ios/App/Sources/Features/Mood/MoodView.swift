@@ -405,14 +405,16 @@ struct MoodView: View {
                     .foregroundColor(palette.text)
 
                     HStack {
+                        let attachingPhoto = vm.isAttachingPhoto
+                        let draftPhotoCount = vm.draftAttachments.count
                         PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
                             HStack(spacing: 6) {
-                                if vm.isAttachingPhoto {
+                                if attachingPhoto {
                                     ProgressView().scaleEffect(0.75)
                                 } else {
                                     Image(systemName: "photo.on.rectangle.angled")
                                 }
-                                Text("添加配图 (\(vm.draftAttachments.count))")
+                                Text("添加配图 (\(draftPhotoCount))")
                             }
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundColor(palette.brand)
@@ -420,7 +422,7 @@ struct MoodView: View {
                             .padding(.vertical, 7)
                             .background(Capsule().fill(palette.soft))
                         }
-                        .disabled(vm.isAttachingPhoto)
+                        .disabled(attachingPhoto)
                         Spacer()
                     }
 
