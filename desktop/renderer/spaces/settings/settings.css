@@ -111,7 +111,6 @@
     flex-direction: column;
     padding: 30px 16px 20px;
     overflow-y: auto;
-    scrollbar-width: thin;
   }
   aside > * {
     flex-shrink: 0;
@@ -244,8 +243,6 @@
     flex: 1;
     min-width: 0;
     padding: 0 clamp(30px, 3.5vw, 68px) 32px;
-    scrollbar-width: thin;
-    scrollbar-color: #c7d2df transparent;
   }
   .page {
     container: settings / inline-size;

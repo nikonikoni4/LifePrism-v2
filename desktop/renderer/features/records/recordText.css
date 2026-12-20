@@ -12,7 +12,6 @@
 .cr-dialog .cr-text > textarea {
   resize: none;
   field-sizing: content;
-  scrollbar-width: thin;
 }
 .cr-body-input {
   min-height: calc(4lh + 20px);

@@ -203,7 +203,7 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
 
         <div
           data-testid="mood-timeline-list"
-          className="flex-1 overflow-y-auto lp-mood-scrollbar p-4 md:p-6 space-y-3"
+          className="flex-1 overflow-y-auto p-4 md:p-6 space-y-3"
         >
           {filteredEntries.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center opacity-50 gap-5 min-h-[220px]">

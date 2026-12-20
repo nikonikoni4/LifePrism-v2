@@ -372,8 +372,6 @@
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--line) transparent;
 }
 .chat-empty {
   min-height: 100%;
@@ -470,7 +468,6 @@
   resize: none;
   line-height: 23px;
   padding: 1px 4px;
-  scrollbar-width: thin;
 }
 .chat-inputbox textarea::placeholder { color: var(--secondary); }
 .chat-tools { display: flex; align-items: center; justify-content: space-between; margin-top: 9px; }
@@ -611,7 +608,6 @@
   resize: vertical;
   outline: none;
   min-height: 190px;
-  scrollbar-width: thin;
   transition: border-color .15s ease;
 }
 .chat-panel[data-view="side"] .cs-textarea {

@@ -193,7 +193,7 @@ function History({ open }: { open: (id: string) => void }) {
           {!page.runs.length ? (
             <p className="dev-note">当前条件下暂无分类记录。定时检查没有新活动时不生成记录。</p>
           ) : (
-            <div className="dev-scroll">
+            <div className="dev-scroll lp-scrollbar-x">
               <table>
                 <thead>
                   <tr>
@@ -262,7 +262,7 @@ function Items({ data, nav, errors = false }: { data: Detail; nav?: PageNavConte
   const items = errors ? data.items.filter((it) => it.error) : data.items;
   if (!items.length) return <p className="dev-note">{errors ? '没有异常活动' : '本次没有处理活动'}</p>;
   return (
-    <div className="dev-scroll">
+    <div className="dev-scroll lp-scrollbar-x">
       <table>
         <thead>
           <tr>

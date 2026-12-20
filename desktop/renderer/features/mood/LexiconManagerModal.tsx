@@ -285,7 +285,7 @@ export const LexiconManagerModal: React.FC<LexiconManagerModalProps> = ({
 
             <div className="space-y-2">
               <label className="text-[11px] text-slate-500 font-medium">选择图标</label>
-              <div className="flex flex-wrap gap-2 max-h-[112px] overflow-y-auto lp-mood-scrollbar pr-1">
+              <div className="flex flex-wrap gap-2 max-h-[112px] overflow-y-auto pr-1">
                 {MOOD_ICON_OPTIONS.map((iconName) => {
                   const Icon = MOOD_ICON_MAP[iconName] ?? Sparkles;
                   const active = editingWord.icon === iconName;
@@ -357,7 +357,7 @@ export const LexiconManagerModal: React.FC<LexiconManagerModalProps> = ({
           </div>
         ) : activeTab === 'words' ? (
           <>
-            <div className="space-y-2 mb-6 max-h-[42vh] overflow-y-auto lp-mood-scrollbar pr-1">
+            <div className="space-y-2 mb-6 max-h-[42vh] overflow-y-auto pr-1">
               {words.map((word, index) => {
                 const Icon = MOOD_ICON_MAP[word.icon] ?? Sparkles;
                 return (
@@ -448,7 +448,7 @@ export const LexiconManagerModal: React.FC<LexiconManagerModalProps> = ({
           </>
         ) : (
           <>
-            <div className="space-y-2 mb-5 max-h-[38vh] overflow-y-auto lp-mood-scrollbar pr-1">
+            <div className="space-y-2 mb-5 max-h-[38vh] overflow-y-auto pr-1">
               {factors.map((factor, index) => {
                 const isEditing = editingFactorId === factor.id;
                 return (

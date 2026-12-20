@@ -53,6 +53,12 @@ export const SafeMarkdown: React.FC<SafeMarkdownProps> = ({
               [图片请通过顶部媒体区添加{alt ? `：${alt}` : ''}]
             </span>
           ),
+          pre: ({ node: _node, className: elClass, ...props }) => (
+            <pre {...props} className={elClass ? `${elClass} lp-scrollbar-x` : 'lp-scrollbar-x'} />
+          ),
+          table: ({ node: _node, className: elClass, ...props }) => (
+            <table {...props} className={elClass ? `${elClass} lp-scrollbar-x` : 'lp-scrollbar-x'} />
+          ),
         }}
       >
         {content}

@@ -238,7 +238,7 @@ export function RecordsTable({ items, open, selected }: ViewProps & { selected?:
     (f) => f.active || items.some((i) => f.field_key in i.entry.fields),
   );
   return (
-    <div className="cr-table">
+    <div className="cr-table lp-scrollbar-x">
       <table>
         <thead>
           <tr>

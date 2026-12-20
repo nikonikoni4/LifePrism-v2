@@ -85,7 +85,7 @@ function ToolStats({ data, select }: { data: Tool[]; select: (name: string) => v
   return (
     <Panel title="工具调用" action={<small>仅成功和失败参与成功率计算</small>}>
       {data.length ? (
-        <div className="dev-scroll">
+        <div className="dev-scroll lp-scrollbar-x">
           <table>
             <thead>
               <tr>

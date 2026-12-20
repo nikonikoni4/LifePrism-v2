@@ -41,7 +41,6 @@
   margin-top: 6px;
   max-height: 14em;
   overflow: auto;
-  scrollbar-width: thin;
 }
 .lp-writer[open] {
   margin: auto;
@@ -154,7 +153,6 @@
   overflow: auto;
   padding: 32px max(38px, calc((100% - 820px) / 2)) 72px;
   font: 17px/2 var(--font-sans-ui);
-  scrollbar-width: thin;
 }
 .lp-writer footer {
   border-top: 1px solid var(--writer-border, #e2e3dc);

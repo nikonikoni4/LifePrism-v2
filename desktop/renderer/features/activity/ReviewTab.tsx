@@ -455,7 +455,7 @@ export function ReviewTab({
       {!isLoading &&
         !error &&
         (mappings ? (
-          <div className="flex-1 overflow-auto">
+          <div className="flex-1 overflow-auto lp-scrollbar-x">
             <table className="w-full text-left border-collapse">
               <thead className="bg-gray-50 sticky top-0 z-10">
                 <tr>
@@ -595,7 +595,7 @@ export function ReviewTab({
             )}
           </div>
         ) : (
-          <div className="flex-1 overflow-auto">
+          <div className="flex-1 overflow-auto lp-scrollbar-x">
             <table className="w-full text-left border-collapse @max-[920px]:[&_td]:px-2 @max-[920px]:[&_th]:px-2">
               <thead className="bg-gray-50 sticky top-0 z-10 whitespace-nowrap">
                 <tr>

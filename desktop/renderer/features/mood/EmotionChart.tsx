@@ -385,7 +385,7 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
           </button>
         </div>
 
-        <div className="min-h-[72px] max-h-[104px] overflow-y-auto lp-mood-scrollbar pr-1">
+        <div className="min-h-[72px] max-h-[104px] overflow-y-auto pr-1">
           <div className="flex flex-wrap gap-2">
             {activeStats.length > 0 ? (
               activeStats.map((stat) => {

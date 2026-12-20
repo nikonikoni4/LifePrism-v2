@@ -18,9 +18,17 @@
   --lp-danger: #9e4732;
   --lp-success: #2d6a4f;
   --lp-warning: #9a6700;
+  --lp-scrollbar-thumb: light-dark(rgba(82, 97, 118, 0.3), rgba(172, 186, 204, 0.34));
+  --lp-scrollbar-thumb-hover: light-dark(rgba(82, 97, 118, 0.52), rgba(172, 186, 204, 0.56));
 }
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    scrollbar-width: none;
+  }
+
   html,
   body,
   #root {
@@ -43,6 +51,8 @@
   --lp-fg-muted: #665d53;
   --lp-accent: #8a6734;
   --lp-border: #e2dac9;
+  --lp-scrollbar-thumb: rgba(154, 119, 66, 0.28);
+  --lp-scrollbar-thumb-hover: rgba(154, 119, 66, 0.5);
   background-color: #f5f2ea;
   color: #332e28;
 }
@@ -90,23 +100,37 @@
   text-orientation: mixed;
 }
 
-/* Custom subtle scrollbars scoped to editorial areas */
-.lp-theme-editorial ::-webkit-scrollbar {
-  width: 6px;
+/*
+ * Global scrollbar contract (single source of truth; enforced by tests/architecture/boundaries.test.ts):
+ * - Default (`@layer base`): hide scrollbars everywhere (`scrollbar-width: none`, 0px layout footprint)
+ *   across spaces, cross-space widgets, and top-layer `<dialog>` modals.
+ * - Controlled opt-in (`.lp-scrollbar-x`): horizontal-only arrowless subtle thumb for wide tables/code
+ *   blocks where Windows mouse users need horizontal drag affordance; vertical bars stay hidden (`width: 0`).
+ */
+.lp-scrollbar-x {
+  scrollbar-width: auto;
+}
+
+.lp-scrollbar-x::-webkit-scrollbar {
+  width: 0;
   height: 6px;
 }
 
-.lp-theme-editorial ::-webkit-scrollbar-track {
+.lp-scrollbar-x::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.lp-theme-editorial ::-webkit-scrollbar-thumb {
-  background: rgba(154, 119, 66, 0.24);
-  border-radius: 3px;
+.lp-scrollbar-x::-webkit-scrollbar-thumb {
+  background: var(--lp-scrollbar-thumb);
+  border-radius: 9999px;
 }
 
-.lp-theme-editorial ::-webkit-scrollbar-thumb:hover {
-  background: rgba(154, 119, 66, 0.44);
+.lp-scrollbar-x::-webkit-scrollbar-thumb:hover {
+  background: var(--lp-scrollbar-thumb-hover);
+}
+
+.lp-scrollbar-x::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* Editorial Markdown Prose */
@@ -329,18 +353,4 @@
 
 .tabular-score {
   font-variant-numeric: tabular-nums lining-nums;
-}
-
-.lp-mood-scrollbar::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-
-.lp-mood-scrollbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.lp-mood-scrollbar::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.45);
-  border-radius: 9999px;
 }

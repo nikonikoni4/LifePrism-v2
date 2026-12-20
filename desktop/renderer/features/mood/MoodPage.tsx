@@ -640,7 +640,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
           {step === 'tags' && (
             <div
               data-testid="mood-step-tags"
-              className="flex flex-col items-center w-full max-w-2xl max-h-[82vh] overflow-y-auto lp-mood-scrollbar px-3 py-4"
+              className="flex flex-col items-center w-full max-w-2xl max-h-[82vh] overflow-y-auto px-3 py-4"
             >
               <div className="flex items-baseline gap-3 mb-2">
                 <span className="font-editorial tabular-score text-3xl font-normal">{score}</span>
@@ -957,7 +957,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
                 </div>
 
                 {/* Scrollable Writer Body + Shared MediaStrip */}
-                <div className="px-7 sm:px-9 py-5 max-h-[56vh] overflow-y-auto lp-mood-scrollbar">
+                <div className="px-7 sm:px-9 py-5 max-h-[56vh] overflow-y-auto">
                   <ExpandableText
                     title="心情"
                     label="心情备注"

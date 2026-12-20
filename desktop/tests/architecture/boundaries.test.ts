@@ -17,9 +17,29 @@ interface FileAnalysis {
   accessesGlobalBridge: boolean;
   hasFrozenTodayMemo: boolean;
   callsGetTimezoneOffset: boolean;
+  hasForbiddenScrollbarOverride: boolean;
 }
 
-function collectSourceFiles(dir: string): string[] {
+interface CssFileAnalysis {
+  relPath: string;
+  sourceText: string;
+}
+
+const SCROLLBAR_OWNER_CSS = 'renderer/styles/tokens.css';
+const FORBIDDEN_CSS_SCROLLBAR_RE =
+  /\bscrollbar-(?:width|color|gutter)\b|::-webkit-scrollbar|\blp-mood-scrollbar\b/i;
+const FORBIDDEN_TS_SCROLLBAR_CLASS_RE =
+  /\[[^\]]*(?:scrollbar-(?:width|color|gutter)|::-webkit-scrollbar)[^\]]*\]|\blp-mood-scrollbar\b/i;
+const FORBIDDEN_SCROLLBAR_STYLE_PROPS = new Set([
+  'scrollbarWidth',
+  'scrollbarColor',
+  'scrollbarGutter',
+  'scrollbar-width',
+  'scrollbar-color',
+  'scrollbar-gutter',
+]);
+
+function collectFilesWithExtensions(dir: string, exts: readonly string[]): string[] {
   const results: string[] = [];
   for (const entry of readdirSync(dir)) {
     if (entry === 'node_modules' || entry === 'out' || entry === 'dist' || entry === 'generated') {
@@ -28,12 +48,64 @@ function collectSourceFiles(dir: string): string[] {
     const full = join(dir, entry);
     const st = statSync(full);
     if (st.isDirectory()) {
-      results.push(...collectSourceFiles(full));
-    } else if (full.endsWith('.ts') || full.endsWith('.tsx')) {
+      results.push(...collectFilesWithExtensions(full, exts));
+    } else if (exts.some((ext) => full.endsWith(ext))) {
       results.push(full);
     }
   }
   return results;
+}
+
+function collectSourceFiles(dir: string): string[] {
+  return collectFilesWithExtensions(dir, ['.ts', '.tsx']);
+}
+
+function collectCssFiles(dir: string): string[] {
+  return collectFilesWithExtensions(dir, ['.css']);
+}
+
+function stripCssComments(sourceText: string): string {
+  return sourceText.replace(/\/\*[\s\S]*?\*\//g, '');
+}
+
+export function checkCssScrollbarViolations(files: readonly CssFileAnalysis[]): string[] {
+  const violations: string[] = [];
+  let ownerSeen = false;
+
+  for (const file of files) {
+    const relPath = file.relPath.replace(/\\/g, '/');
+    const stripped = stripCssComments(file.sourceText);
+
+    if (relPath === SCROLLBAR_OWNER_CSS) {
+      ownerSeen = true;
+      if (!/@layer\s+base\s*\{[\s\S]*scrollbar-width\s*:\s*none\s*;/i.test(stripped)) {
+        violations.push(
+          `${relPath}: missing global @layer base scrollbar-width: none baseline`,
+        );
+      }
+      if (
+        !/\.lp-scrollbar-x\s*\{[^}]*scrollbar-width\s*:\s*auto\s*;/i.test(stripped) ||
+        !/\.lp-scrollbar-x::-webkit-scrollbar\s*\{[^}]*width\s*:\s*0\s*;/i.test(stripped)
+      ) {
+        violations.push(
+          `${relPath}: .lp-scrollbar-x must reset scrollbar-width: auto and keep vertical ::-webkit-scrollbar width: 0`,
+        );
+      }
+      continue;
+    }
+
+    if (FORBIDDEN_CSS_SCROLLBAR_RE.test(stripped)) {
+      violations.push(
+        `${relPath}: ad-hoc scrollbar CSS is forbidden outside ${SCROLLBAR_OWNER_CSS}; rely on the global hidden baseline or use .lp-scrollbar-x for horizontal overflow`,
+      );
+    }
+  }
+
+  if (!ownerSeen) {
+    violations.push(`Missing global scrollbar contract owner ${SCROLLBAR_OWNER_CSS}`);
+  }
+
+  return violations;
 }
 
 function isWindowOrGlobalIdentifier(node: ts.Expression): boolean {
@@ -60,8 +132,46 @@ export function analyzeSourceText(relPath: string, sourceText: string): FileAnal
   let accessesGlobalBridge = false;
   let hasFrozenTodayMemo = false;
   let callsGetTimezoneOffset = false;
+  let hasForbiddenScrollbarOverride = false;
 
   const visit = (node: ts.Node) => {
+    if (
+      (ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node)) &&
+      FORBIDDEN_TS_SCROLLBAR_CLASS_RE.test(node.text)
+    ) {
+      hasForbiddenScrollbarOverride = true;
+    }
+    if (
+      ts.isPropertyAssignment(node) &&
+      (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) &&
+      FORBIDDEN_SCROLLBAR_STYLE_PROPS.has(node.name.text)
+    ) {
+      hasForbiddenScrollbarOverride = true;
+    }
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      FORBIDDEN_SCROLLBAR_STYLE_PROPS.has(node.name.text)
+    ) {
+      hasForbiddenScrollbarOverride = true;
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === 'setProperty' &&
+      node.arguments.length >= 1
+    ) {
+      const firstArg = node.arguments[0]!;
+      if (
+        (ts.isStringLiteral(firstArg) || ts.isNoSubstitutionTemplateLiteral(firstArg)) &&
+        FORBIDDEN_SCROLLBAR_STYLE_PROPS.has(firstArg.text)
+      ) {
+        hasForbiddenScrollbarOverride = true;
+      }
+    }
     if (
       ts.isCallExpression(node) &&
       ts.isIdentifier(node.expression) &&
@@ -154,6 +264,7 @@ export function analyzeSourceText(relPath: string, sourceText: string): FileAnal
     accessesGlobalBridge,
     hasFrozenTodayMemo,
     callsGetTimezoneOffset,
+    hasForbiddenScrollbarOverride,
   };
 }
 
@@ -234,6 +345,12 @@ export function checkArchitectureViolations(files: readonly FileAnalysis[]): str
     ) {
       violations.push(
         `${relPath}: manual getTimezoneOffset() arithmetic is forbidden outside renderer/shared/time.ts`,
+      );
+    }
+
+    if (isRenderer && file.hasForbiddenScrollbarOverride) {
+      violations.push(
+        `${relPath}: ad-hoc scrollbar styling is forbidden outside ${SCROLLBAR_OWNER_CSS}; rely on the global hidden baseline or use .lp-scrollbar-x for horizontal overflow`,
       );
     }
 
@@ -451,5 +568,76 @@ describe('Desktop architecture dependency boundaries (P2-01 / AR-01)', () => {
     expect(violations.some((v) => v.includes('main/bad.ts: main must not import renderer/'))).toBe(true);
     expect(violations.some((v) => v.includes('FrozenToday.tsx') && v.includes('useToday()'))).toBe(true);
     expect(violations.some((v) => v.includes('FrozenToday.tsx') && v.includes('getTimezoneOffset()'))).toBe(true);
+  });
+
+  it('enforces single-source scrollbar ownership in renderer/styles/tokens.css across all renderer CSS and TSX files', () => {
+    const cssFiles: CssFileAnalysis[] = collectCssFiles(join(DESKTOP_ROOT, 'renderer')).map(
+      (fullPath) => ({
+        relPath: relative(DESKTOP_ROOT, fullPath).replace(/\\/g, '/'),
+        sourceText: readFileSync(fullPath, 'utf-8'),
+      }),
+    );
+    expect(cssFiles.length).toBeGreaterThan(5);
+    expect(checkCssScrollbarViolations(cssFiles)).toEqual([]);
+  });
+
+  it('catches ad-hoc scrollbar CSS/TSX bypass vectors while allowing comments and .lp-scrollbar-x', () => {
+    const validTokensCss = readFileSync(join(DESKTOP_ROOT, SCROLLBAR_OWNER_CSS), 'utf-8');
+    const cssViolations = checkCssScrollbarViolations([
+      { relPath: SCROLLBAR_OWNER_CSS, sourceText: validTokensCss },
+      {
+        relPath: 'renderer/features/demo/badThin.css',
+        sourceText: '.box { overflow: auto; scrollbar-width: thin; }',
+      },
+      {
+        relPath: 'renderer/features/demo/badWebkit.css',
+        sourceText: '.box::-webkit-scrollbar { width: 6px; }',
+      },
+      {
+        relPath: 'renderer/features/demo/badColor.css',
+        sourceText: '.box { scrollbar-color: gray transparent; }',
+      },
+      {
+        relPath: 'renderer/features/demo/okComment.css',
+        sourceText: '/* scrollbar-width: none is owned by tokens.css */\n.box { overflow: auto; }',
+      },
+    ]);
+    expect(cssViolations.some((v) => v.includes('badThin.css'))).toBe(true);
+    expect(cssViolations.some((v) => v.includes('badWebkit.css'))).toBe(true);
+    expect(cssViolations.some((v) => v.includes('badColor.css'))).toBe(true);
+    expect(cssViolations.some((v) => v.includes('okComment.css'))).toBe(false);
+
+    const tsViolations = checkArchitectureViolations([
+      analyzeSourceText(
+        'renderer/features/demo/BadScrollbar.tsx',
+        `export const Bad1 = () => <div className="overflow-auto [scrollbar-width:thin]" />;`,
+      ),
+      analyzeSourceText(
+        'renderer/features/demo/BadWebkitTw.tsx',
+        `export const Bad2 = () => <div className="overflow-auto [&::-webkit-scrollbar]:w-2" />;`,
+      ),
+      analyzeSourceText(
+        'renderer/features/demo/BadInlineStyle.tsx',
+        `export const Bad3 = () => <div style={{ scrollbarWidth: 'thin' }} />;`,
+      ),
+      analyzeSourceText(
+        'renderer/features/demo/BadDomStyle.ts',
+        `export function bad4(el: HTMLElement) { el.style.setProperty('scrollbar-width', 'thin'); }`,
+      ),
+      analyzeSourceText(
+        'renderer/features/demo/BadLegacyClass.tsx',
+        `export const Bad5 = () => <div className="overflow-y-auto lp-mood-scrollbar" />;`,
+      ),
+      analyzeSourceText(
+        'renderer/features/demo/GoodHorizontal.tsx',
+        `export const Good = () => <div className="overflow-x-auto lp-scrollbar-x" />;`,
+      ),
+    ]);
+    expect(tsViolations.some((v) => v.includes('BadScrollbar.tsx'))).toBe(true);
+    expect(tsViolations.some((v) => v.includes('BadWebkitTw.tsx'))).toBe(true);
+    expect(tsViolations.some((v) => v.includes('BadInlineStyle.tsx'))).toBe(true);
+    expect(tsViolations.some((v) => v.includes('BadDomStyle.ts'))).toBe(true);
+    expect(tsViolations.some((v) => v.includes('BadLegacyClass.tsx'))).toBe(true);
+    expect(tsViolations.some((v) => v.includes('GoodHorizontal.tsx'))).toBe(false);
   });
 });
