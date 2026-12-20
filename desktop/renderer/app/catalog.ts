@@ -33,11 +33,11 @@ export const DEFAULT_DOCK_ENTRIES: readonly DockEntryDeclaration[] = [
     accentColor: '#2056A8',
   },
   {
-    spaceId: 'report',
-    label: '回顾',
-    shortDescription: '日/周/月跨模块回顾',
-    defaultTarget: { targetId: 'report.view', params: { period: 'daily' } },
-    accentColor: '#7C462F',
+    spaceId: 'activity',
+    label: '电脑活动',
+    shortDescription: '窗口时间线与分类管理',
+    defaultTarget: { targetId: 'activity.home', params: {} },
+    accentColor: '#4F46E5',
   },
   {
     spaceId: 'mindspace',
@@ -54,11 +54,11 @@ export const DEFAULT_DOCK_ENTRIES: readonly DockEntryDeclaration[] = [
     accentColor: '#0E7490',
   },
   {
-    spaceId: 'activity',
-    label: '电脑活动',
-    shortDescription: '窗口时间线与分类管理',
-    defaultTarget: { targetId: 'activity.home', params: {} },
-    accentColor: '#4F46E5',
+    spaceId: 'report',
+    label: '回顾',
+    shortDescription: '日/周/月跨模块回顾',
+    defaultTarget: { targetId: 'report.view', params: { period: 'daily' } },
+    accentColor: '#7C462F',
   },
   {
     spaceId: 'settings',

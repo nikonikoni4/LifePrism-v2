@@ -123,50 +123,59 @@ export const ModuleDock: React.FC<ModuleDockProps> = ({
               const isHovered = entry.spaceId === hoveredSpace;
 
               return (
-                <button
-                  key={entry.spaceId}
-                  type="button"
-                  data-testid={`dock-item-${entry.spaceId}`}
-                  aria-label={entry.spaceId === 'chat' ? '打开全屏聊天' : entry.label}
-                  aria-current={isActive ? 'page' : undefined}
-                  onMouseEnter={() => setHoveredSpace(entry.spaceId)}
-                  onMouseLeave={() =>
-                    setHoveredSpace((prev) => (prev === entry.spaceId ? null : prev))
-                  }
-                  onFocus={() => {
-                    showDock();
-                    setHoveredSpace(entry.spaceId);
-                  }}
-                  onClick={() => {
-                    if (entry.spaceId === 'chat') {
-                      setVisible(false);
-                      setHoveredSpace(null);
-                      onOpenChat();
-                      return;
-                    }
-                    onSelectSpace(entry.spaceId);
-                    scheduleHide();
-                  }}
-                  className="relative flex flex-col items-center justify-center w-11 h-11 rounded-2xl transition-transform duration-150 cursor-pointer hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2056A8]"
-                  style={{
-                    backgroundColor: isActive
-                      ? 'rgba(255, 255, 255, 0.96)'
-                      : isHovered
-                        ? 'rgba(241, 245, 249, 0.9)'
-                        : 'transparent',
-                    color: isActive || isHovered ? entry.accentColor : '#64748B',
-                    boxShadow: isActive ? '0 2px 8px rgba(15,23,42,0.08)' : undefined,
-                  }}
-                >
-                  {Icon ? <Icon className="w-5 h-5" /> : <ChatAvatar size={28} />}
-                  {isActive && (
+                <React.Fragment key={entry.spaceId}>
+                  {entry.spaceId === 'chat' && (
                     <span
-                      aria-hidden="true"
-                      className="absolute -bottom-1.5 w-1.5 h-1.5 rounded-full"
-                      style={{ backgroundColor: entry.accentColor }}
+                      role="separator"
+                      aria-orientation="vertical"
+                      data-testid="dock-separator-chat"
+                      className="w-px h-6 mx-0.5 bg-slate-400/40"
                     />
                   )}
-                </button>
+                  <button
+                    type="button"
+                    data-testid={`dock-item-${entry.spaceId}`}
+                    aria-label={entry.spaceId === 'chat' ? '打开全屏聊天' : entry.label}
+                    aria-current={isActive ? 'page' : undefined}
+                    onMouseEnter={() => setHoveredSpace(entry.spaceId)}
+                    onMouseLeave={() =>
+                      setHoveredSpace((prev) => (prev === entry.spaceId ? null : prev))
+                    }
+                    onFocus={() => {
+                      showDock();
+                      setHoveredSpace(entry.spaceId);
+                    }}
+                    onClick={() => {
+                      if (entry.spaceId === 'chat') {
+                        setVisible(false);
+                        setHoveredSpace(null);
+                        onOpenChat();
+                        return;
+                      }
+                      onSelectSpace(entry.spaceId);
+                      scheduleHide();
+                    }}
+                    className="relative flex flex-col items-center justify-center w-11 h-11 rounded-2xl transition-transform duration-150 cursor-pointer hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2056A8]"
+                    style={{
+                      backgroundColor: isActive
+                        ? 'rgba(255, 255, 255, 0.96)'
+                        : isHovered
+                          ? 'rgba(241, 245, 249, 0.9)'
+                          : 'transparent',
+                      color: isActive || isHovered ? entry.accentColor : '#64748B',
+                      boxShadow: isActive ? '0 2px 8px rgba(15,23,42,0.08)' : undefined,
+                    }}
+                  >
+                    {Icon ? <Icon className="w-5 h-5" /> : <ChatAvatar size={28} />}
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-1.5 w-1.5 h-1.5 rounded-full"
+                        style={{ backgroundColor: entry.accentColor }}
+                      />
+                    )}
+                  </button>
+                </React.Fragment>
               );
             })}
           </div>
