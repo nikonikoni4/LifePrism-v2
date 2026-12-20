@@ -3,12 +3,12 @@ import { Clock3 } from 'lucide-react';
 import type { RecordConfig } from '@bridge/home';
 import type { RecordTypeDto, RecordEntryDto } from '@bridge/types';
 import { buildMediaContentUrl, useOwnerTypeMedia } from '@renderer/features/media';
-import { Sparkline } from '@renderer/features/records';
+import { Sparkline } from '../Sparkline';
 import { getTodayLocalDateKey } from '@renderer/shared/navigation';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { modeNames, recentPhotos, recordsInRange, selectedFields } from './records';
-import { Books } from './Illustrations';
-import { Summary, Loading, preview, clock } from './Summary';
+import { Books } from '@renderer/shared/ui/Illustrations';
+import { Summary, Loading, preview, clock } from '@renderer/shared/ui/Summary';
 
 function Photos({ items }: { items: RecordEntryDto[] }) {
   const { data, isError, refetch } = useOwnerTypeMedia('custom_record');
@@ -90,8 +90,7 @@ export function RecordCard({
     return { title, excerpt: text.excerpt, fields: parts.filter((s) => s !== title).join(' · ') };
   };
   const summary = latest && describe(latest);
-  const title =
-    trend && latest ? String(latest.fields[trend.field_key]) + ' ' + trend.unit : summary?.title;
+  const title = trend && latest ? String(latest.fields[trend.field_key]) + ' ' + trend.unit : summary?.title;
   const highlights =
     trend && latest
       ? fields

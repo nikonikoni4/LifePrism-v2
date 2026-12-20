@@ -288,6 +288,13 @@ export function checkArchitectureViolations(files: readonly FileAnalysis[]): str
               violations.push(`${relPath}: space ${fromMod} must not cross-import space ${toMod}`);
             }
 
+            const canvasHost = ['spaces/home', 'spaces/report', 'features/canvas'].includes(fromMod);
+            if (canvasHost && toMod.startsWith('features/') && toMod !== 'features/canvas') {
+              violations.push(
+                `${relPath}: canvas hosts must receive providers through the widget registry (${spec})`,
+              );
+            }
+
             // Cross-feature / space-to-feature imports MUST use public barrel (`index.ts`)
             // and `module.ts` is importable ONLY by `renderer/app/catalog.ts` (P2-01)!
             if (toMod.startsWith('features/')) {
@@ -433,6 +440,7 @@ describe('Desktop architecture dependency boundaries (P2-01 / AR-01)', () => {
 
     const violations = checkArchitectureViolations(synthetic);
     expect(violations.some((v) => v.includes('deep private import into features/diary'))).toBe(true);
+    expect(violations.some((v) => v.includes('through the widget registry'))).toBe(true);
     expect(violations.some((v) => v.includes('window.lifeprism'))).toBe(true);
     expect(violations.some((v) => v.includes('Node/Electron module fs'))).toBe(true);
     expect(violations.some((v) => v.includes('only renderer/platform/* may import platform/bridge'))).toBe(true);

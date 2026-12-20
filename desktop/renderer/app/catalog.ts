@@ -1,3 +1,4 @@
+import { buildWidgetRegistry } from '@renderer/shared/widgets';
 import { commitmentsModule } from '@renderer/features/commitments/module';
 import { diaryModule } from '@renderer/features/diary/module';
 import { mediaModule } from '@renderer/features/media/module';
@@ -18,6 +19,7 @@ import type {
 } from '@renderer/shared/navigation';
 
 export interface AppCatalog {
+  widgets: ReturnType<typeof buildWidgetRegistry>;
   modules: readonly ModuleDeclaration[];
   dockEntries: readonly DockEntryDeclaration[];
   targetsById: ReadonlyMap<TargetId, AnyTargetDeclaration>;
@@ -133,6 +135,7 @@ export function buildAndValidateCatalog(
   }
 
   return {
+    widgets: buildWidgetRegistry(modules.flatMap((mod) => mod.widgets ?? [])),
     modules,
     dockEntries,
     targetsById,

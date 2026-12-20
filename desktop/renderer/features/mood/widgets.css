@@ -1,0 +1,87 @@
+.lp-home .lp-box[data-key='mood'] {
+  --lp-mark: light-dark(#bd7759, #ffbca4);
+  background: linear-gradient(112deg, var(--lp-tile) 2%, light-dark(#fff5ed, #382f2e));
+}
+.lp-home .lp-box[data-key='mood'] .lp-journal span {
+  max-width: min(72%, calc(100% - 70px));
+}
+.lp-home .moments {
+  display: grid;
+  margin: 0;
+}
+.lp-home .moment {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  position: relative;
+  line-height: 1.45;
+  text-align: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--lp-dim);
+}
+.lp-home .moment time {
+  font-variant-numeric: tabular-nums;
+}
+.lp-home .moment i {
+  width: 9px;
+  height: 9px;
+  background: var(--lp-mark);
+  border-radius: 50%;
+  position: relative;
+}
+.lp-home .moment:not(:last-child):before {
+  content: '';
+  width: 100%;
+  height: 1px;
+  background: color-mix(in srgb, var(--lp-mark) 41%, transparent);
+  position: absolute;
+  left: 50%;
+  top: 26.5px;
+}
+.lp-home .moment:last-child i {
+  box-shadow: 0 0 0 4px var(--faint-mark);
+}
+.lp-home .moment b {
+  font-weight: 500;
+  color: var(--lp-text);
+  font-size: 13px;
+}
+.lp-home .moment span {
+  font-size: 12px;
+}
+@container tile (max-width:297px) {
+  .lp-home .moment b {
+    font-size: 12px;
+  }
+}
+@container tile (min-width:776px) {
+  .lp-home [data-size='m'][data-key='mood'] .lp-extra {
+    margin-right: 10cqi;
+  }
+}
+.lp-home .moment b {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.rp-page .lp-box[data-key='mood.summary'] {
+  --lp-mark: light-dark(#d57554, #f6ac86);
+  background: linear-gradient(115deg, var(--lp-tile), light-dark(#fff6ef, #352b2b));
+}
+.rp-page .rp-moment {
+  display: flex;
+  text-align: left;
+  max-width: 100%;
+  min-width: 0;
+}
+.rp-page button.rp-moment {
+  gap: 14px;
+}
+.rp-moment .rp-face {
+  width: 42px;
+  flex: none;
+}

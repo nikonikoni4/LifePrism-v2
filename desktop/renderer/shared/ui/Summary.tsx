@@ -52,7 +52,7 @@ export const clock = (iso: string) => formatLocalClock(iso);
 
 export function Loading({ failed, retry }: { failed: boolean; retry: () => void }) {
   return (
-    <div className="act-empty">
+    <div className="lp-placeholder">
       {failed ? (
         <>
           <span>暂时无法读取</span>

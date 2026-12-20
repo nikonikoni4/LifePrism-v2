@@ -1,3 +1,5 @@
+import { WidgetRegistry } from '@renderer/shared/widgets';
+import { appCatalog } from '@renderer/app/catalog';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +8,7 @@ import type { DesktopBridgeApi, RecordTypeDto, RecordEntryDto } from '@bridge/ty
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import HomePage from '@renderer/spaces/home/HomePage';
-import { RecordCard } from '@renderer/spaces/home/RecordCard';
+import { RecordCard } from '@renderer/features/records/home/RecordCard';
 
 const initial = useBackendStatusStore.getState().status;
 afterEach(() => {
@@ -54,18 +56,20 @@ function show(widgets: Widget[]) {
   useBackendStatusStore.setState({ status: { ...initial, state: 'ready', instanceId: 'test' } });
   render(
     <QueryClientProvider client={createAppQueryClient()}>
-      <HomePage
-        params={{}}
-        nav={{
-          visitId: 'test',
-          canGoBack: false,
-          backLabel: null,
-          pushTarget,
-          replaceTarget: vi.fn(),
-          selectSpace: vi.fn(),
-          goBack: vi.fn(),
-        }}
-      />
+      <WidgetRegistry.Provider value={appCatalog.widgets}>
+        <HomePage
+          params={{}}
+          nav={{
+            visitId: 'test',
+            canGoBack: false,
+            backLabel: null,
+            pushTarget,
+            replaceTarget: vi.fn(),
+            selectSpace: vi.fn(),
+            goBack: vi.fn(),
+          }}
+        />
+      </WidgetRegistry.Provider>
     </QueryClientProvider>,
   );
   return { home, pushTarget };

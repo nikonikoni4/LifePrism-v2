@@ -1,14 +1,5 @@
 import type { Widget } from '@bridge/home';
 
-export function defaultWidgets(): Widget[] {
-  return [
-    { id: 'diary', kind: 'diary', size: 'm' },
-    { id: 'mood', kind: 'mood', size: 's' },
-    { id: 'activity', kind: 'activity', size: 'l' },
-    { id: 'record', kind: 'record', size: 's', config: null },
-  ];
-}
-
 export function moveWidget(items: Widget[], from: number, to: number) {
   const card = items[from];
   if (!card || !items[to] || from === to) return items;
@@ -18,7 +9,7 @@ export function moveWidget(items: Widget[], from: number, to: number) {
   return result;
 }
 
-// Wide cards start a new row. The large chart can sit beside a stack of
+// Wide cards start a new row. A large card can sit beside a stack of
 // small cards. Keep the saved order unchanged when the window narrows.
 export function arrange(items: Widget[], width: number) {
   const cells = new Map<string, { area: string; tall: number }>();
@@ -36,7 +27,14 @@ export function arrange(items: Widget[], width: number) {
       continue;
     }
     let j = i + 1;
-    while (j < items.length && items[j]?.size !== 'm') j++;
+    let hasLarge = item.size === 'l';
+    while (j < items.length && items[j]?.size !== 'm') {
+      if (items[j]?.size === 'l') {
+        if (hasLarge) break;
+        hasLarge = true;
+      }
+      j++;
+    }
     const group = items.slice(i, j);
     const bigIndex = group.findIndex((w) => w.size === 'l');
     const big = group[bigIndex];
@@ -62,6 +60,44 @@ export function arrange(items: Widget[], width: number) {
       pairs(small.slice(split));
     } else pairs(small);
     i = j;
+  }
+  return { cells, columns };
+}
+
+// Large charts may share a row or sit beside two summaries. Only sizes affect placement.
+export function arrangeReport(items: Widget[], width: number) {
+  const cells = new Map<string, { area: string; tall: number }>();
+  const columns = items[0]?.size === 'l' ? 'charts' : 'even';
+  let row = 1;
+  function place(w: Widget, col: number, span: number, tall = 1) {
+    cells.set(w.id, { area: [row, col, 'span ' + tall, 'span ' + span].join(' / '), tall });
+  }
+  for (let i = 0; i < items.length;) {
+    const a = items[i]!,
+      b = items[i + 1],
+      c = items[i + 2];
+    if (width < 834 || a.size === 'm' || !b || b.size === 'm') {
+      place(a, 1, 2);
+      i++;
+      row++;
+    } else if (
+      a.size === 'l' &&
+      b.size === 's' &&
+      c?.size === 's' &&
+      (!items[i + 3] || items[i + 3]?.size === 'm')
+    ) {
+      place(a, 1, 1, 2);
+      place(b, 2, 1);
+      row++;
+      place(c, 2, 1);
+      row++;
+      i += 3;
+    } else {
+      place(a, 1, 1);
+      place(b, 2, 1);
+      row++;
+      i += 2;
+    }
   }
   return { cells, columns };
 }

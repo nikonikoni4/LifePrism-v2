@@ -1,0 +1,57 @@
+.lp-home .lp-box[data-key='diary'] {
+  --lp-mark: light-dark(#a17848, #e3ba80);
+  background: linear-gradient(118deg, var(--lp-tile), light-dark(#fffaf1, #302e2a));
+}
+.lp-home .days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  margin: 0;
+  gap: 2px;
+}
+.lp-home .day {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  font:
+    12px/1.2 'Segoe UI',
+    sans-serif;
+  color: var(--lp-dim);
+}
+.lp-home .day i {
+  width: clamp(19px, 2.7cqi, 25px);
+  aspect-ratio: 1;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: transparent;
+  border: 1px dashed color-mix(in srgb, var(--lp-mark) 55%, transparent);
+}
+.lp-home .day.written i {
+  background: var(--faint-mark);
+  color: var(--lp-mark);
+  border: 0;
+}
+.lp-home .day.today {
+  font-weight: 650;
+  color: var(--lp-mark);
+}
+.lp-home .day.today.written i {
+  background: var(--lp-mark);
+  color: var(--lp-tile);
+}
+.lp-home .day i .lp-i {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2.4;
+}
+@container tile (max-width:775px) {
+  .lp-home [data-size='m'] .edit-time {
+    display: none;
+  }
+}
+
+.rp-page .lp-box[data-key='diary.summary'] {
+  --lp-mark: light-dark(#a47646, #e3ba80);
+  background: linear-gradient(115deg, var(--lp-tile), light-dark(#fffaf0, #302e2a));
+}

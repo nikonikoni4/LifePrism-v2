@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { MediaAttachmentDto, RecordEntryDto, RecordTypeDto } from '@bridge/types';
 import type { RecordConfig } from '@bridge/home';
-import { arrange, defaultWidgets, moveWidget } from '@renderer/spaces/home/layout';
-import { recordsInRange, recentPhotos } from '@renderer/spaces/home/records';
+import { arrange, moveWidget } from '@renderer/features/canvas/layout';
+import { appCatalog } from '@renderer/app/catalog';
+import { defaultWidgets as defaults } from '@renderer/shared/widgets';
+import { recordsInRange, recentPhotos } from '@renderer/features/records/home/records';
+
+const defaultWidgets = () => defaults([...appCatalog.widgets.values()], 'home');
 
 describe('home placement', () => {
   it('keeps a wide diary and half-width summaries even at 500px', () => {

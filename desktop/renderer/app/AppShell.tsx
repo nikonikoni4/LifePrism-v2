@@ -7,6 +7,7 @@ import {
   runAllQuitFlushHandlers,
 } from '@renderer/platform/quitFlushRegistry';
 import { windowAdapter } from '@renderer/platform/windowAdapter';
+import { WidgetRegistry } from '@renderer/shared/widgets';
 import type { PageNavContext } from '@renderer/shared/navigation';
 import { ErrorBoundary } from '@renderer/shared/ui/ErrorBoundary';
 import { appCatalog } from './catalog';
@@ -109,6 +110,7 @@ export const AppShell: React.FC = () => {
   const pageNav = useMemo<PageNavContext>(
     () => ({
       visitId: activeVisit.visitId,
+      visitKey: activeVisit,
       canGoBack: nav.spaceStacks[nav.activeStackSpace].length > 1,
       backLabel,
       pushTarget,
@@ -117,7 +119,7 @@ export const AppShell: React.FC = () => {
       selectSpace,
     }),
     [
-      activeVisit.visitId,
+      activeVisit,
       backLabel,
       goBack,
       nav.activeStackSpace,
@@ -182,10 +184,9 @@ export const AppShell: React.FC = () => {
             }
           >
             {ActiveComponent ? (
-              <ActiveComponent
-                params={activeVisit.target.params}
-                nav={pageNav}
-              />
+              <WidgetRegistry.Provider value={appCatalog.widgets}>
+                <ActiveComponent params={activeVisit.target.params} nav={pageNav} />
+              </WidgetRegistry.Provider>
             ) : (
               <div className="h-full w-full flex items-center justify-center text-xs text-[#9E4732]">
                 未找到目标页面：{activeVisit.target.targetId}

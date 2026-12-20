@@ -1,0 +1,17 @@
+.lp-home .lp-box[data-key='principle'] {
+  --lp-mark: light-dark(#578e73, #abcbb3);
+  background: linear-gradient(115deg, var(--lp-tile), light-dark(#f1f8f1, #25332e));
+}
+.lp-home .words p {
+  line-height: 1.9;
+  color: var(--lp-dim);
+  font-size: 14px;
+}
+.lp-home .words p {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin-top: 8px;
+}

@@ -1,14 +1,8 @@
-import { Suspense, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { Suspense, useMemo, useState, type CSSProperties } from 'react';
 import { ChartPie, RotateCcw, Monitor } from 'lucide-react';
-import {
-  asLog,
-  overviewData,
-  Sunburst,
-  useCategories,
-  useDay,
-  formatDuration,
-} from '@renderer/features/activity';
-import { Loading } from './Summary';
+import { asLog, overviewData, Sunburst, useCategories, useDay, formatDuration } from './index';
+import type { CardProps } from '@renderer/shared/widgets';
+import { Loading } from '@renderer/shared/ui/Summary';
 
 function Duration({ seconds }: { seconds: number }) {
   const hours = Math.floor(seconds / 3600),
@@ -31,7 +25,7 @@ function Duration({ seconds }: { seconds: number }) {
   );
 }
 
-export function ActivityCard({ today, action }: { today: string; action: ReactNode }) {
+export function ActivityCard({ today, frame }: CardProps) {
   const logs = useDay(today);
   const { categories, query } = useCategories();
   const [focus, setFocus] = useState<string | null>(null);
@@ -46,8 +40,9 @@ export function ActivityCard({ today, action }: { today: string; action: ReactNo
     total < 60
       ? Math.floor(total) + '秒'
       : Math.floor(total / 3600) + ':' + String(Math.floor(total / 60) % 60).padStart(2, '0');
-  return (
-    <>
+  return frame({
+    target: { targetId: 'activity.home', params: { initialPage: 'overview' } },
+    header: (action) => (
       <header>
         <h2>
           <Monitor className="lp-i" />
@@ -65,7 +60,9 @@ export function ActivityCard({ today, action }: { today: string; action: ReactNo
         </h2>
         {action}
       </header>
-      <div className="lp-body">
+    ),
+    children: (
+      <>
         {!logs.data || !query.data ? (
           <Loading
             failed={logs.isError || query.isError}
@@ -75,7 +72,7 @@ export function ActivityCard({ today, action }: { today: string; action: ReactNo
             }}
           />
         ) : !active ? (
-          <div className="act-empty">
+          <div className="lp-placeholder">
             <ChartPie className="lp-i" />
             今天还没有电脑活动
           </div>
@@ -134,7 +131,7 @@ export function ActivityCard({ today, action }: { today: string; action: ReactNo
             </div>
           </div>
         )}
-      </div>
-    </>
-  );
+      </>
+    ),
+  });
 }

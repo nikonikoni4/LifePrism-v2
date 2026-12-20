@@ -1,6 +1,6 @@
 import type { RecordConfig } from '@bridge/home';
 import type { RecordEntryDto, RecordTypeDto, MediaAttachmentDto } from '@bridge/types';
-import { shiftDateKey } from '@renderer/features/diary';
+import { shiftDay as shiftDateKey } from '@renderer/shared/calendar';
 
 export const modeNames = { recent: '最近记录', trend: '数值趋势', photos: '照片回顾' } as const;
 export const ranges = [7, 30, 90] as const;

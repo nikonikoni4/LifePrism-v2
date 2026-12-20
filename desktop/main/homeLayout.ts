@@ -11,7 +11,8 @@ export function handleHomeLayout(
   const cmd = homeCommand.parse(input);
   if (currentInstance !== cmd.instanceId) throw new Error('本地数据实例已切换');
   const key = createHash('sha256').update(currentInstance).digest('hex');
-  const file = join(root, 'home-' + key + '.json');
+  const prefix = !cmd.view || cmd.view === 'home' ? 'home' : 'report-' + cmd.view;
+  const file = join(root, prefix + '-' + key + '.json');
   if (cmd.action === 'load') {
     if (!existsSync(file)) return null;
     return homeLayout.parse(JSON.parse(readFileSync(file, 'utf8')));

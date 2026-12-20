@@ -18,7 +18,11 @@ export type TargetId =
 
 export interface TargetParamsMap {
   'home.canvas': Record<string, never>;
-  'report.view': { period?: 'daily' | 'weekly' | 'monthly'; date?: string };
+  'report.view': {
+    period?: 'daily' | 'weekly' | 'monthly';
+    date?: string;
+    from?: { period: 'weekly' | 'monthly'; date: string };
+  };
   'mindspace.entry': Record<string, never>;
   'diary.day': { date?: string; initialMode?: 'read' | 'edit' };
   'mindspace.mood': { entryId?: string; day?: string };
@@ -45,12 +49,28 @@ export interface NavVisit {
 
 export interface PageNavContext {
   visitId: string;
+  /** Stable while this visit is on the navigation stack, including when the page is unmounted. */
+  visitKey?: object;
   canGoBack: boolean;
   backLabel: string | null;
   pushTarget: (target: NavTarget) => void;
   replaceTarget: (target: NavTarget) => void;
   goBack: () => void;
   selectSpace: (spaceId: SpaceId) => void;
+}
+
+/** Transient UI state lives as long as a visit, independent of backend query cache eviction. */
+export function createVisitState<T>() {
+  const visits = new WeakMap<object, Map<string, T>>();
+  return {
+    get: (nav: PageNavContext, key: string) => visits.get(nav.visitKey ?? nav)?.get(key),
+    set(nav: PageNavContext, key: string, value: T) {
+      const visit = nav.visitKey ?? nav;
+      const state = visits.get(visit) ?? new Map<string, T>();
+      state.set(key, value);
+      visits.set(visit, state);
+    },
+  };
 }
 
 export interface PageComponentProps<T extends TargetId = TargetId> {
@@ -85,6 +105,7 @@ export interface ModuleLifecycleHooks {
 
 export interface ModuleDeclaration {
   moduleId: string;
+  widgets?: readonly import('./widgets').WidgetDefinition[];
   targets: readonly AnyTargetDeclaration[];
   lifecycle?: ModuleLifecycleHooks;
 }
