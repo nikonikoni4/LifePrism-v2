@@ -63,7 +63,13 @@ class RecordsService:
         self._instance = instance
         self._media = media
 
-    def types(self) -> list[SyncRow]:
+    def lookup(self, table: Table, key: str) -> SyncRow | None:
+        row = self._repo.get(table, key)
+        return row if row and not row.is_deleted else None
+
+    def types(self, *, seed_defaults: bool = True) -> list[SyncRow]:
+        if not seed_defaults:
+            return self._repo.types()
         with self._uow.transaction():
             # A tombstone counts as seeded: deleting the starter type is permanent.
             if self._repo.get(TYPES, "quick-note") is None:

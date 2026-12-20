@@ -15,9 +15,10 @@ class ActivityReview:
         self.repo = repo
         self.db = repo.db
 
-    def categories(self) -> list[ActivityCategory]:
-        with self.db.transaction() as conn:
-            self.repo.tree(conn)
+    def categories(self, *, seed_defaults: bool = True) -> list[ActivityCategory]:
+        with self.db.transaction() if seed_defaults else self.db.read() as conn:
+            if seed_defaults:
+                self.repo.tree(conn)
             return [
                 ActivityCategory(r[0], r[1], r[2], r[3], bool(r[4]))
                 for r in conn.execute(

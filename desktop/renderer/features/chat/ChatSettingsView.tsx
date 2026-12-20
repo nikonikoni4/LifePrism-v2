@@ -16,6 +16,10 @@ function describeError(error: unknown, fallback: string): string {
   return detail && /^[\u4e00-\u9fff]/u.test(detail) && detail.length < 100 ? detail : fallback;
 }
 
+const modules = { diary: '日记', mood: '心情', custom: '自定义记录', activity: '电脑活动', values: '价值与承诺' } as const;
+type Source = keyof typeof modules;
+type Access = ChatSettings['access'];
+
 interface ChatSettingsViewProps {
   active: boolean;
   initialBotName: string;
@@ -35,6 +39,7 @@ export function ChatSettingsView({
   const [saved, setSaved] = useState<ChatSettings | null>(null);
   const [botName, setBotName] = useState(initialBotName);
   const [agentsMd, setAgentsMd] = useState('');
+  const [access, setAccess] = useState<Access | null>(null);
   const [userEdited, setUserEdited] = useState(false);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -45,7 +50,8 @@ export function ChatSettingsView({
 
   const effectiveBotName = saved === null && !userEdited ? initialBotName : botName;
   const dirty = saved !== null
-    ? effectiveBotName !== saved.bot_name || agentsMd !== saved.agents_md
+    ? effectiveBotName !== saved.bot_name || agentsMd !== saved.agents_md ||
+      (Object.keys(modules) as Source[]).some((key) => access?.[key] !== saved.access[key])
     : userEdited;
   dirtyRef.current = dirty;
 
@@ -70,6 +76,7 @@ export function ChatSettingsView({
         setSaved(next);
         setBotName(next.bot_name);
         setAgentsMd(next.agents_md);
+        setAccess(next.access);
         setUserEdited(false);
         onBotNameSaved(next.bot_name);
         if (opts?.showReloadNotice) {
@@ -109,10 +116,12 @@ export function ChatSettingsView({
         instance_id: instanceId,
         bot_name: trimmedName,
         agents_md: agentsMd,
+        ...(access && { access }),
       });
       setSaved(next);
       setBotName(next.bot_name);
       setAgentsMd(next.agents_md);
+      setAccess(next.access);
       setUserEdited(false);
       onBotNameSaved(next.bot_name);
       setNotice('已保存，将在下一条消息生效');
@@ -130,6 +139,7 @@ export function ChatSettingsView({
     } else {
       setBotName(saved.bot_name);
       setAgentsMd(saved.agents_md);
+      setAccess(saved.access);
     }
     setUserEdited(false);
     setError('');
@@ -192,6 +202,39 @@ export function ChatSettingsView({
               </div>
             </div>
           </section>
+
+          {access && (
+            <section className="cs-card" aria-label="记录访问权限">
+              <div className="cs-card-head"><h3 className="cs-card-title">记录访问权限</h3></div>
+              <p className="cs-access-hint">
+                助手查询到的内容会发送给当前模型服务。关闭权限只影响之后的调用，已有对话仍会保留。
+              </p>
+              {(Object.keys(modules) as Source[]).map((key) => (
+                <label key={key} className="cs-access-row">
+                  <span>{modules[key]}</span>
+                  <select
+                    className="cs-input"
+                    aria-label={modules[key] + '权限'}
+                    disabled={saving || loading}
+                    value={access[key]}
+                    onChange={(event) => {
+                      setAccess({ ...access, [key]: event.target.value });
+                      setNotice('');
+                    }}
+                  >
+                    <option value="off">关闭</option>
+                    <option value="read">只读</option>
+                    {key !== 'activity' && key !== 'values' && (
+                      <>
+                        <option value="confirm">写入前确认</option>
+                        <option value="direct">直接写入</option>
+                      </>
+                    )}
+                  </select>
+                </label>
+              ))}
+            </section>
+          )}
 
           <section className="cs-card" aria-label="自定义提示词">
             <div className="cs-card-head">

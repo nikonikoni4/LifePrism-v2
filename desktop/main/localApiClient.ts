@@ -235,11 +235,16 @@ export class LocalApiClient {
                 instance_id: cmd.instance_id,
                 bot_name: cmd.bot_name,
                 agents_md: cmd.agents_md,
+                access: cmd.access,
               })
-            : await this.requestJson(conn, 'POST', path + 'stop', { instance_id: cmd.instance_id, run_id: cmd.run_id });
+            : cmd.kind === 'decision'
+              ? await this.requestJson(conn, 'POST', path + 'decision', {
+                  instance_id: cmd.instance_id, run_id: cmd.run_id, action_id: cmd.action_id, approve: cmd.approve,
+                })
+              : await this.requestJson(conn, 'POST', path + 'stop', { instance_id: cmd.instance_id, run_id: cmd.run_id });
       this.verifyStillSameConnection(conn);
       if (res.status !== 200) throw failure(res.data);
-      if (cmd.kind === 'stop') return chatTurn.parse(res.data);
+      if (cmd.kind === 'stop' || cmd.kind === 'decision') return chatTurn.parse(res.data);
       if (cmd.kind === 'settings' || cmd.kind === 'saveSettings') {
         const parsed = chatSettings.parse(res.data);
         if (parsed.instance_id !== conn.instanceId) throw failure(null);

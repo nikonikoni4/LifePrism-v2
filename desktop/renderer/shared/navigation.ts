@@ -21,12 +21,13 @@ export interface TargetParamsMap {
   'report.view': { period?: 'daily' | 'weekly' | 'monthly'; date?: string };
   'mindspace.entry': Record<string, never>;
   'diary.day': { date?: string; initialMode?: 'read' | 'edit' };
-  'mindspace.mood': Record<string, never>;
-  'mindspace.values': Record<string, never>;
-  'mindspace.commitments': Record<string, never>;
-  'records.home': { typeId?: string };
+  'mindspace.mood': { entryId?: string; day?: string };
+  'mindspace.values': { valueId?: string };
+  'mindspace.commitments': { commitmentId?: string };
+  'records.home': { typeId?: string; entryId?: string };
   'activity.home': {
     initialPage?: 'overview' | 'timeline' | 'review';
+    day?: string;
     review?: { id: string; day: string };
   };
   'settings.home': { classificationRun?: string; activitySettings?: boolean };

@@ -146,6 +146,7 @@ function createMockBridge(initialEntry: DiaryEntryDto): DesktopBridgeApi {
       stop: vi.fn(),
       settings: vi.fn(),
       saveSettings: vi.fn(),
+      decision: vi.fn(),
       openAgentDir: vi.fn(),
     },
     records: { load: vi.fn(), change: vi.fn() },

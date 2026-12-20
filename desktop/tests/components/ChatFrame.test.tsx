@@ -23,6 +23,7 @@ vi.mock('@renderer/platform/chatAdapter', () => ({
     stop: vi.fn(),
     settings: vi.fn(),
     saveSettings: vi.fn(),
+    decision: vi.fn(),
     openAgentDir: vi.fn(),
   },
 }));
@@ -30,7 +31,8 @@ vi.mock('@renderer/platform/chatAdapter', () => ({
 beforeEach(() => {
   useBackendStatusStore.getState().setStatus({ ...originalStatus, state: 'ready', instanceId: 'test' });
   const turns: Turn[] = [];
-  let savedSettings = {
+  let savedSettings: Awaited<ReturnType<ChatBridge['settings']>> = {
+    access: { diary: 'direct', mood: 'direct', custom: 'direct', activity: 'read', values: 'read' },
     instance_id: 'test',
     bot_name: '小屿',
     agents_md: '# 初始偏好\n回复精炼',
@@ -47,6 +49,7 @@ beforeEach(() => {
       ...savedSettings,
       bot_name: cmd.bot_name,
       agents_md: cmd.agents_md,
+      access: cmd.access ?? savedSettings.access,
     };
     return { ...savedSettings };
   });
@@ -81,6 +84,7 @@ vi.mock('@renderer/features/activity', async (load) => ({
 function mount(width = 1400) {
   vi.stubGlobal('innerWidth', width);
   const select = vi.fn();
+  const visit = vi.fn(() => true);
   const client = createAppQueryClient();
   const tree = (instance: number, title: string) => (
     <QueryClientProvider client={client}>
@@ -89,13 +93,14 @@ function mount(width = 1400) {
         entries={DEFAULT_DOCK_ENTRIES}
         activeSpace="home"
         onSelectSpace={select}
+        onVisit={visit}
       >
         <textarea aria-label={title} />
       </ChatFrame>
     </QueryClientProvider>
   );
   const { rerender } = render(tree(0, '日记正文'));
-  return { select, changePage: () => rerender(tree(0, '心情')), changeData: () => rerender(tree(1, '日记正文')) };
+  return { visit, select, changePage: () => rerender(tree(0, '心情')), changeData: () => rerender(tree(1, '日记正文')) };
 }
 
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
@@ -111,6 +116,51 @@ afterEach(() => {
 });
 
 describe('Window-wide chat', () => {
+  it('shows record links and submits approval through the UI only', async () => {
+    const turn: Turn = {
+      seq: 1, run_id: 'r1', created_at: new Date().toISOString(), question: '测试',
+      reference: null, answer: '等待确认', error: '', state: 'completed',
+      actions: [
+        { id: 'a', name: 'search_records', status: 'read', preview: '', targets: [
+          { source: 'diary', key: '2026-12-17', label: '日记', day: '2026-12-17', type_id: '' },
+        ] },
+        { id: 'b', name: 'write_mood', status: 'pending', preview: '分数  82', targets: [] },
+      ],
+    };
+    vi.mocked(chatAdapter.history).mockResolvedValue({
+      instance_id: 'test', revision: 1, bot_name: '小屿', target: null,
+      session_generation: 1, has_more: false, turns: [turn],
+    });
+    vi.mocked(chatAdapter.decision).mockResolvedValue({
+      ...turn, actions: [turn.actions![0]!, { ...turn.actions![1]!, status: 'saved', preview: '' }],
+    });
+    const { visit } = mount();
+    click('打开全屏聊天');
+    expect(await screen.findByText('分数 82')).toBeVisible();
+    click('确认保存');
+    expect(await screen.findByText('已保存 · 写入心情')).toBeVisible();
+    expect(chatAdapter.decision).toHaveBeenCalledWith(expect.objectContaining({ action_id: 'b', run_id: 'r1', approve: true }));
+    expect(chatAdapter.send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('查看相关记录 · 1 次查询'));
+    click('日记 2026-12-17');
+    expect(visit).toHaveBeenCalledWith({ targetId: 'diary.day', params: { date: '2026-12-17', initialMode: 'read' } });
+  });
+
+  it('saves independent module permissions and keeps values read only', async () => {
+    mount();
+    click('打开全屏聊天');
+    click('聊天设置');
+    const permission = await screen.findByLabelText('心情权限');
+    expect(permission).toHaveValue('direct');
+    expect(within(screen.getByLabelText('价值与承诺权限')).getAllByRole('option')).toHaveLength(2);
+    fireEvent.change(permission, { target: { value: 'confirm' } });
+    click('保存设置');
+    await screen.findByText('已保存，将在下一条消息生效');
+    expect(chatAdapter.saveSettings).toHaveBeenCalledWith(expect.objectContaining({
+      access: { diary: 'direct', mood: 'confirm', custom: 'direct', activity: 'read', values: 'read' },
+    }));
+  });
+
   it('drops cached turns when a synced conversation replaces this branch', async () => {
     let version = 1;
     vi.mocked(chatAdapter.history).mockImplementation(async () => ({
@@ -317,6 +367,7 @@ describe('Window-wide chat', () => {
       instance_id: 'test',
       bot_name: '阿默',
       agents_md: '# 新偏好\n先给结论',
+      access: { diary: 'direct', mood: 'direct', custom: 'direct', activity: 'read', values: 'read' },
     });
 
     // Open agent directory button

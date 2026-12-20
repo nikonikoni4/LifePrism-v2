@@ -125,6 +125,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chat/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide Action */
+        post: operations["decide_action_api_v1_chat_decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chat/history": {
         parameters: {
             query?: never;
@@ -1125,6 +1142,38 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Access */
+        Access: {
+            /**
+             * Activity
+             * @default read
+             * @enum {string}
+             */
+            activity: "off" | "read";
+            /** @default direct */
+            custom: components["schemas"]["Mode"];
+            /** @default direct */
+            diary: components["schemas"]["Mode"];
+            /** @default direct */
+            mood: components["schemas"]["Mode"];
+            /**
+             * Values
+             * @default read
+             * @enum {string}
+             */
+            values: "off" | "read";
+        };
+        /** ActionDecision */
+        ActionDecision: {
+            /** Action Id */
+            action_id: string;
+            /** Approve */
+            approve: boolean;
+            /** Instance Id */
+            instance_id: string;
+            /** Run Id */
+            run_id: string;
+        };
         /** ActivityCategory */
         ActivityCategory: {
             /** Color */
@@ -1261,6 +1310,16 @@ export interface components {
         };
         /** ChatSettingsResponse */
         ChatSettingsResponse: {
+            /**
+             * @default {
+             *       "activity": "read",
+             *       "custom": "direct",
+             *       "diary": "direct",
+             *       "mood": "direct",
+             *       "values": "read"
+             *     }
+             */
+            access: components["schemas"]["Access"];
             /** Agent Dir */
             agent_dir: string;
             /** Agents Md */
@@ -1272,6 +1331,7 @@ export interface components {
         };
         /** ChatSettingsUpdateRequest */
         ChatSettingsUpdateRequest: {
+            access?: components["schemas"]["Access"] | null;
             /** Agents Md */
             agents_md: string;
             /** Bot Name */
@@ -2108,6 +2168,8 @@ export interface components {
                 [key: string]: string;
             };
         };
+        /** @enum {string} */
+        Mode: "off" | "read" | "confirm" | "direct";
         /** ModelCall */
         ModelCall: {
             /** Activity Ids */
@@ -2583,6 +2645,38 @@ export interface components {
             /** Timeout */
             timeout: number;
         };
+        /** RecordAction */
+        RecordAction: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Preview
+             * @default
+             */
+            preview: string;
+            /** Status */
+            status: string;
+            /** Targets */
+            targets: components["schemas"]["RecordTarget"][];
+        };
+        /** RecordTarget */
+        RecordTarget: {
+            /** Day */
+            day: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Source */
+            source: string;
+            /**
+             * Type Id
+             * @default
+             */
+            type_id: string;
+        };
         /** RemoveCategory */
         RemoveCategory: {
             /** Id */
@@ -2743,6 +2837,8 @@ export interface components {
         };
         /** Turn */
         Turn: {
+            /** Actions */
+            actions?: components["schemas"]["RecordAction"][];
             /** Answer */
             answer: string;
             /**
@@ -3176,6 +3272,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_action_api_v1_chat_decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionDecision"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"];
                 };
             };
             /** @description Validation Error */

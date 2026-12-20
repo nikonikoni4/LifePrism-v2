@@ -47,9 +47,9 @@ const formatTime = (time: number): string => {
   const m = Math.round((time - h) * 60);
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
 };
-const Timeline: React.FC = () => {
+const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
   // === 日期状态 ===
-  const [currentDate, setCurrentDate] = useFollowTodayDate();
+  const [currentDate, setCurrentDate] = useFollowTodayDate(initialDay);
   const dateInputRef = useRef<HTMLInputElement>(null);
 
   // === 缩略图配置 ===

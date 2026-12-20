@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -26,6 +27,8 @@ from myagent.infra.events.payload import RequestErrorPayLoad, SessionEventPayloa
 
 from lifeprism.adapters.agent.monitor import RunMonitor
 from lifeprism.adapters.agent.prompts import build_internal_prompt_sections
+from lifeprism.adapters.agent.records import business_tools
+from lifeprism.adapters.agent.records.schema import TOOLS, Access
 from lifeprism.adapters.agent.sessions import (
     SessionError,
     check_trace,
@@ -35,6 +38,7 @@ from lifeprism.adapters.agent.sessions import (
     start_extra,
 )
 from lifeprism.adapters.agent.tools import build_agent_workspace_tools
+from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.chat.application import (
     DEFAULT_BOT_NAME,
     ChatHistory,
@@ -66,7 +70,9 @@ class Execution:
     run_id: str
     monitor: RunMonitor
     usage: TokenUsage = field(default_factory=TokenUsage)
-    chunks: asyncio.Queue[str] = field(default_factory=asyncio.Queue[str])
+    chunks: asyncio.Queue[str | dict[str, str]] = field(
+        default_factory=asyncio.Queue[str | dict[str, str]]
+    )
     task: asyncio.Task[None] | None = None
     stopped: Literal["cancelled", "interrupted"] = "interrupted"
 
@@ -113,6 +119,10 @@ class _ChatLLMClient:
     def observe(self, event: SessionEventPayload[SessionRecordData]) -> None:
         if self.request:
             self.request.execution.monitor.observe(event)
+            if event.session_record.type == "tool/call":
+                name = getattr(event.session_record.data, "tool_name", "")
+                if name in self.request.execution.monitor.names and name in TOOLS:
+                    self.request.execution.chunks.put_nowait({"tool": name})
 
     async def retry(
         self,
@@ -230,13 +240,40 @@ class _Slot:
         )
 
     async def turn(
-        self, request: _Request, turn: Turn, retry_of: str | None, bot_name: str, agents_md: str
+        self,
+        request: _Request,
+        turn: Turn,
+        retry_of: str | None,
+        bot_name: str,
+        agents_md: str,
+        app: AppContainer | None,
     ) -> str:
         ctx = self.ctx
         session = ctx.session
+        decisions: list[dict[str, object]] = []
+        if app is not None:
+            registry = ctx.agent_loop.tool_register
+            registry.unregister([name for name in registry.tool_list() if name in TOOLS])
+            tools = await asyncio.to_thread(business_tools, app, turn)
+            if tools:
+                registry.register(tools)
+            self.names = set(registry.tool_list())
+            # Pending calls stay immutable in JSONL. Supply local outcomes on later turns.
+            recent = await asyncio.to_thread(app.record_actions.recent_decisions, turn)
+            readable = (await asyncio.to_thread(Access.load, app)).readable() if recent else []
+            for name, result in recent:
+                if name in TOOLS and TOOLS[name][1] in readable:
+                    decisions.append({"tool": name, **json.loads(result)})
+            today = app.db.clock.now_utc().astimezone()
+        else:
+            today = None
         ctx.system_prompt.clear()
         for section in build_internal_prompt_sections(
-            bot_name=bot_name, has_agent_tools=bool(self.names)
+            bot_name=bot_name,
+            has_agent_tools="agent_list_files" in self.names,
+            has_record_tools="search_records" in self.names,
+            local_time=today.isoformat(timespec="minutes") if today else "",
+            decisions=json.dumps(decisions, ensure_ascii=False) if decisions else "",
         ):
             ctx.system_prompt.register_section(section)
         if agents_md.strip():
@@ -277,7 +314,9 @@ class AgentRuntime:
         chat_settings: ChatSettingsPort | None = None,
         agent_dir: Path | None = None,
         monitor: ChatMonitor | None = None,
+        app: AppContainer | None = None,
     ) -> None:
+        self.app = app
         self.history = history
         self.models = models
         self.chat_settings = chat_settings
@@ -342,6 +381,7 @@ class AgentRuntime:
         sections = build_internal_prompt_sections(
             bot_name=bot_name,
             has_agent_tools=self.agent_dir is not None,
+            has_record_tools=self.app is not None,
         )
         system_bytes = sum(
             len(section_text.encode("utf-8"))
@@ -378,6 +418,7 @@ class AgentRuntime:
                         retry_of,
                         bot_name,
                         agents_md,
+                        self.app,
                     )
                 self.history.finish(
                     sid,

@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChatLauncher, ChatPanel, type ChatView } from '@renderer/features/chat';
 import { ModuleDock, type ModuleDockProps } from './ModuleDock';
+import type { NavTarget } from '@renderer/shared/navigation';
 
 type Props = Omit<ModuleDockProps, 'onOpenChat'> & {
   chatInstance: number;
+  onVisit?: (target: NavTarget) => boolean;
   children: ReactNode;
 };
 
-// Chat never pushes a visit. The page remains mounted, including its unsaved editor state.
-export function ChatFrame({ children, chatInstance, ...dock }: Props) {
+// Opening chat leaves the page mounted. Only an explicit record link navigates.
+export function ChatFrame({ children, chatInstance, onVisit, ...dock }: Props) {
   const [view, setView] = useState<ChatView>('closed');
   const [width, setWidth] = useState(390);
   const [botName, setBotName] = useState('小屿');
@@ -92,6 +94,7 @@ export function ChatFrame({ children, chatInstance, ...dock }: Props) {
       )}
       <ChatPanel
         key={chatInstance}
+        onVisit={onVisit}
         navigation={view === 'full' ? navigation : null}
         view={view}
         overlay={overlay}

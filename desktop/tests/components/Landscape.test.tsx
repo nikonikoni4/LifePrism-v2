@@ -1,6 +1,8 @@
+import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChatFrame } from '@renderer/app/ChatFrame';
+import { createAppQueryClient } from '@renderer/app/queryClient';
 import HomePage from '@renderer/spaces/home/HomePage';
 
 afterEach(() => {
@@ -18,12 +20,14 @@ function openChat(now: Date, systemDark: boolean) {
     matches: systemDark, addEventListener: vi.fn(), removeEventListener: vi.fn(),
   }));
   const result = render(
-    <ChatFrame chatInstance={0} entries={[]} activeSpace="home" onSelectSpace={vi.fn()}>
-      <HomePage params={{}} nav={{
-        visitId: 'home', canGoBack: false, backLabel: null, pushTarget: vi.fn(),
-        replaceTarget: vi.fn(), selectSpace: vi.fn(), goBack: vi.fn(),
-      }} />
-    </ChatFrame>,
+    <QueryClientProvider client={createAppQueryClient()}>
+      <ChatFrame chatInstance={0} entries={[]} activeSpace="home" onSelectSpace={vi.fn()}>
+        <HomePage params={{}} nav={{
+          visitId: 'home', canGoBack: false, backLabel: null, pushTarget: vi.fn(),
+          replaceTarget: vi.fn(), selectSpace: vi.fn(), goBack: vi.fn(),
+        }} />
+      </ChatFrame>
+    </QueryClientProvider>,
   );
   fireEvent.click(screen.getByLabelText('打开聊天侧栏'));
   return result;

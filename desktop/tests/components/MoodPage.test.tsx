@@ -154,6 +154,7 @@ function createMoodMockBridge() {
       stop: vi.fn(),
       settings: vi.fn(),
       saveSettings: vi.fn(),
+      decision: vi.fn(),
       openAgentDir: vi.fn(),
     },
     backend: {

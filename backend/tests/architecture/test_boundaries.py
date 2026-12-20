@@ -116,6 +116,7 @@ LOCAL_ONLY_TABLES = frozenset(
         "chat_runs",
         "chat_diagnostics",
         "chat_tool_calls",
+        "chat_record_actions",
     }
 )
 # Mandatory sync columns for every syncable table: col_name -> (sqlite_type, must_be_not_null)

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useRecords } from './api';
 import type { PageComponentProps } from '@renderer/shared/navigation';
 import { useQueryClient } from '@tanstack/react-query';
@@ -55,7 +55,7 @@ function Workspace({
   instance, generation, params, nav,
 }: PageComponentProps<'records.home'> & { instance: string; generation: number }) {
   const client = useQueryClient();
-  const { data, isError, refetch } = useRecords(instance);
+  const { data, isError, isFetching, refetch } = useRecords(instance);
   const attachments = useOwnerTypeMedia('custom_record');
   const [scope, setScope] = useState(params.typeId ?? '');
   const [collapsed, toggle] = useState(false);
@@ -85,6 +85,18 @@ function Workspace({
     }
     return { types: data?.types.filter((t) => t.source_kind === 'manual') ?? [], items, counts };
   }, [data, attachments.data]);
+
+  const [requestedId, setRequestedId] = useState(params.entryId);
+  useEffect(() => {
+    // Cached home data can predate the chat write. Wait for both refreshes.
+    if (!requestedId || !data || isFetching || attachments.isPending || attachments.isFetching) return;
+    const item = items.find((row) => row.entry.id === requestedId);
+    if (item && !editor) {
+      if (item.type.source_kind === 'external') setScope('@external');
+      edit({ mode: 'entry', initial: item.type, item });
+    }
+    setRequestedId(undefined);
+  }, [requestedId, data, isFetching, items, attachments.isPending, attachments.isFetching, editor]);
 
   const selected = types.find((t) => t.id === scope);
   const external = scope === '@external';

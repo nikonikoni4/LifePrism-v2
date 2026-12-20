@@ -152,6 +152,7 @@ class DiaryService:
         content_md: str,
         *,
         expected: ExpectedVersion,
+        defer_drain: bool = False,
     ) -> DiarySaveResult:
         """Create, update, or recreate a day's diary under strict local OCC + Transactional Outbox.
 
@@ -213,7 +214,8 @@ class DiaryService:
         if self._mirror is None:
             return DiarySaveResult(entry=saved, mirror=MirrorOutcome(status="disabled"))
 
-        if not mutated:
+        # A caller owning an outer transaction must drain the outbox only after commit.
+        if defer_drain or not mutated:
             return DiarySaveResult(
                 entry=saved,
                 mirror=self._mirror.get_date_status(str(valid_date)),

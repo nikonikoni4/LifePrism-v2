@@ -160,6 +160,7 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
                 path + "send",
                 path + "settings",
                 path + "stop",
+                path + "decision",
             }
             data: dict[str, Any] = dict(
                 instance_id=app.instance_id,
@@ -973,6 +974,16 @@ def test_chat_settings_system_reminder_and_agent_file_tools(tmp_path: Path, adap
                 "agent_read_file",
                 "agent_write_file",
                 "agent_edit_file",
+                "search_records",
+                "get_record",
+                "list_options",
+                "query_mood",
+                "query_activity",
+                "query_custom_records",
+                "query_values_and_commitments",
+                "write_diary",
+                "write_mood",
+                "write_custom_record",
             }
             # Agent tool write persisted to <data_dir>/agent/AGENTS.md and visible via settings API!
             assert (
@@ -1005,3 +1016,189 @@ def test_chat_settings_system_reminder_and_agent_file_tools(tmp_path: Path, adap
                 assert tuple(
                     conn.execute("SELECT input_tokens,output_tokens FROM chat_runs").fetchone()
                 ) == (50, 17)
+
+
+def test_record_routing_and_decision_through_chat_http(tmp_path: Path) -> None:
+    requests: list[dict[str, Any]] = []
+    next_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        requests.append(body)
+        index = len(requests)
+        msg: dict[str, Any] = {"content": "完成"}
+        if next_calls:
+            msg = {
+                "tool_calls": [
+                    {
+                        "id": f"call{index}_{i}",
+                        "index": i,
+                        "type": "function",
+                        "function": {"name": tool, "arguments": json.dumps(args)},
+                    }
+                    for i, (tool, args) in enumerate(next_calls)
+                ]
+            }
+            next_calls.clear()
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {
+                        "message": msg,
+                        "finish_reason": "tool_calls" if "tool_calls" in msg else "stop",
+                    }
+                ]
+            },
+        )
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        patch.object(httpx.AsyncHTTPTransport, "handle_async_request", side_effect=provider),
+    ):
+        configure(app, "openai")
+        token = secrets.token_urlsafe(24)
+        api = create_http_app(app, local_api_token=token, allowed_hosts=("testserver",))
+        with TestClient(api, headers={"X-LifePrism-Token": token}) as client:
+            path = "/api/v1/chat/"
+
+            def send(run: str, *calls: tuple[str, dict[str, Any]]) -> list[dict[str, Any]]:
+                next_calls.extend(calls)
+                response = client.post(
+                    path + "send",
+                    json={
+                        "instance_id": app.instance_id,
+                        "run_id": run,
+                        "revision": 1,
+                        "question": "测试请求" + run,
+                    },
+                )
+                assert response.status_code == 200
+                return [
+                    json.loads(line[6:])
+                    for line in response.iter_lines()
+                    if line.startswith("data: ")
+                ]
+
+            def set_access(mode: str) -> None:
+                res = client.put(
+                    path + "settings",
+                    json={
+                        "instance_id": app.instance_id,
+                        "bot_name": "助手",
+                        "agents_md": "",
+                        "access": {"mood": mode},
+                    },
+                )
+                assert res.status_code == 200
+                assert res.json()["access"]["mood"] == mode
+
+            first = send(
+                "r1", ("write_mood", {"action": "create", "score": 82, "content": "合成心情"})
+            )
+            assert {"tool": "write_mood"} in first
+            assert first[-1]["result"]["actions"][0]["status"] == "saved"
+            assert len(requests[0]["tools"]) == 14
+            receipt = json.loads(requests[1]["messages"][-1]["content"])
+            assert receipt["status"] == "saved"
+            set_access("read")
+            second = send(
+                "r2",
+                (
+                    "query_activity",
+                    {
+                        "start_date": "2026-12-17",
+                        "end_date": "2026-12-17",
+                        "start_time": "22:00",
+                        "end_time": "01:00",
+                        "group_by": ["day"],
+                        "metrics": ["sum_seconds"],
+                    },
+                ),
+                ("query_mood", {"metrics": ["avg_score"]}),
+            )
+            assert not any(t["function"]["name"] == "write_mood" for t in requests[2]["tools"])
+            assert len(requests) == 4
+            assert {a["name"] for a in second[-1]["result"]["actions"]} == {
+                "query_activity",
+                "query_mood",
+            }
+            assert "无活动记录" in json.loads(requests[3]["messages"][-2]["content"])["coverage"]
+            assert (
+                json.loads(requests[3]["messages"][-1]["content"])["groups"][0]["avg_score"][
+                    "value"
+                ]
+                == 82
+            )
+            set_access("confirm")
+            third = send("r3", ("write_mood", {"action": "create", "score": 75}))
+            action = third[-1]["result"]["actions"][0]
+            assert action["status"] == "pending"
+            assert "75" in action["preview"]
+            assert len(app.mood_service.list_entries()) == 1
+            data = {
+                "instance_id": app.instance_id,
+                "run_id": "r3",
+                "action_id": action["id"],
+                "approve": True,
+            }
+            for _ in range(2):
+                confirmed = client.post(path + "decision", json=data)
+                assert confirmed.status_code == 200
+                assert confirmed.json()["actions"][0]["status"] == "saved"
+            assert len(app.mood_service.list_entries()) == 2
+            assert (
+                client.get(path + "history").json()["turns"][-1]["actions"][0]["status"] == "saved"
+            )
+            report = app.chat_monitor.page("2000", "2100", None, "write_mood.create", 0, 10)
+            assert report.by_tool[0].success == 2
+            assert "合成心情" not in str(report)
+            send("r4")
+            assert action["id"] in requests[-1]["messages"][0]["content"]
+            assert (
+                "mood:" + app.mood_service.list_entries()[0].id
+                in requests[-1]["messages"][0]["content"]
+            )
+            set_access("off")
+            send("r5")
+            assert action["id"] not in requests[-1]["messages"][0]["content"]
+            permissions = client.put(
+                path + "settings",
+                json={
+                    "instance_id": app.instance_id,
+                    "bot_name": "助手",
+                    "agents_md": "",
+                    "access": {"diary": "read"},
+                },
+            )
+            assert permissions.json()["access"]["mood"] == "off"
+            assert not any(
+                t["function"]["name"] in ("query_mood", "write_mood") for t in requests[-1]["tools"]
+            )
+            assert "合成心情" in str(requests[-1]["messages"])
+            assert any(r["type"] == "tool/result" for r in trace_rows(tmp_path))
+
+            set_access("direct")
+            edit = {"action": "update", "ref": receipt["ref"], "patch": {"score": 84}}
+            assert send("r6", ("write_mood", edit))[-1]["result"]["actions"][0]["status"] == "saved"
+            stale = send("r7", ("write_mood", edit))
+            assert not stale[-1]["result"]["actions"]
+            assert sorted(m.score for m in app.mood_service.list_entries()) == [75, 84]
+            report = app.chat_monitor.page("2000", "2100", None, "write_mood.update", 0, 10)
+            assert (report.by_tool[0].success, report.by_tool[0].failed) == (1, 1)
+            assert report.runs[0].calls[0].failure == "record_conflict"
+            disabled = client.put(
+                path + "settings",
+                json={
+                    "instance_id": app.instance_id,
+                    "bot_name": "助手",
+                    "agents_md": "",
+                    "access": dict.fromkeys(
+                        ["diary", "mood", "custom", "activity", "values"], "off"
+                    ),
+                },
+            )
+            assert disabled.status_code == 200
+            send("r8")
+            assert len(requests[-1]["tools"]) == 4
+            assert "search_records" not in requests[-1]["messages"][0]["content"]

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatPage, Send, Turn } from '@bridge/chat';
+import { useQueryClient } from '@tanstack/react-query';
+import { recordToolLabels } from '@renderer/shared/recordToolLabels';
 import { chatAdapter } from '@renderer/platform/chatAdapter';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 
@@ -16,6 +18,16 @@ function describe(error: unknown) {
 }
 
 export function useConversation(open: boolean) {
+  const client = useQueryClient();
+  const [tool, setTool] = useState('');
+  const revalidate = useCallback((turn: Turn) => {
+    const keys = new Set<string>();
+    for (const action of turn.actions ?? []) {
+      if (action.status !== 'saved') continue;
+      for (const t of action.targets) keys.add(t.source === 'custom' ? 'records' : t.source);
+    }
+    for (const key of keys) void client.invalidateQueries({ queryKey: [key] });
+  }, [client]);
   const { state, connectionGen: generation, instanceId } = useBackendStatusStore((s) => s.status);
   const ready = state === 'ready' && !!instanceId;
   const [page, setPage] = useState<ChatPage | null>(null);
@@ -103,6 +115,15 @@ export function useConversation(open: boolean) {
 
   const update = (turn: Turn) => setPage((prev) => prev && ({ ...prev, turns: merge(prev.turns, [turn]) }));
 
+  const decide = useCallback(async (run_id: string, action_id: string, approve: boolean) => {
+    if (!instanceId || !ready) throw new Error('本地服务未连接');
+    const turn = await chatAdapter.decision({ kind: 'decision', run_id, action_id, approve, generation, instance_id: instanceId });
+    setPage((prev) => prev && prev.instance_id === instanceId
+      ? { ...prev, turns: prev.turns.map((t) => t.run_id === turn.run_id ? turn : t) }
+      : prev);
+    revalidate(turn);
+  }, [instanceId, generation, ready, revalidate]);
+
   async function send(question: string, reference: string | null, retry: Turn | undefined, accepted: () => void) {
     if (!page?.target || !ready || !instanceId || active.current || running) return;
     const cmd: Send = {
@@ -122,19 +143,28 @@ export function useConversation(open: boolean) {
           acknowledged = true;
           update(progress.started);
           accepted();
-        } else setPartial((value) => value + progress.delta);
+        } else if ('tool' in progress) {
+          setTool(recordToolLabels[progress.tool] ?? '处理记录');
+        } else {
+          setTool('');
+          setPartial((value) => value + progress.delta);
+        }
       });
       update(result);
+      revalidate(result);
       if (!acknowledged) accepted();
     } catch (e) {
       active.current = null;
       const snapshot = await refresh();
-      if (snapshot?.turns.some((msg) => msg.run_id === cmd.run_id)) {
+      const known = snapshot?.turns.find((msg) => msg.run_id === cmd.run_id);
+      if (known) {
+        revalidate(known);
         if (!acknowledged) accepted();
       } else setError(describe(e));
     } finally {
       active.current = null;
       setPartial('');
+      setTool('');
       setBusy(false);
     }
   }
@@ -142,11 +172,14 @@ export function useConversation(open: boolean) {
   async function stop() {
     if (!instanceId || !running) return;
     try {
-      update(await chatAdapter.stop({ kind: 'stop', generation, instance_id: instanceId, run_id: running.run_id }));
+      const turn = await chatAdapter.stop({ kind: 'stop', generation, instance_id: instanceId, run_id: running.run_id });
+      update(turn);
+      revalidate(turn);
     } catch (e) {
       setError(describe(e));
     }
   }
 
-  return { page, ready, error, busy, running, partial, send, stop, refresh, earlier, loadingEarlier };
+  return { page, ready, error, busy, running, partial: tool ? '正在' + tool + '…' : partial,
+    send, stop, refresh, earlier, loadingEarlier, decide };
 }

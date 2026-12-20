@@ -135,6 +135,11 @@ export const AppShell: React.FC = () => {
   return (
     <ChatFrame
       chatInstance={chatInstance}
+      onVisit={(target) => {
+        const allowed = window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }));
+        if (allowed) pushTarget(target);
+        return allowed;
+      }}
       entries={appCatalog.dockEntries}
       activeSpace={highlightedSpace}
       onSelectSpace={(space) => {

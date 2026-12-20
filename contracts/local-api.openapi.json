@@ -1,6 +1,75 @@
 {
   "components": {
     "schemas": {
+      "Access": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "default": "read",
+            "enum": [
+              "off",
+              "read"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
+          "custom": {
+            "$ref": "#/components/schemas/Mode",
+            "default": "direct"
+          },
+          "diary": {
+            "$ref": "#/components/schemas/Mode",
+            "default": "direct"
+          },
+          "mood": {
+            "$ref": "#/components/schemas/Mode",
+            "default": "direct"
+          },
+          "values": {
+            "default": "read",
+            "enum": [
+              "off",
+              "read"
+            ],
+            "title": "Values",
+            "type": "string"
+          }
+        },
+        "title": "Access",
+        "type": "object"
+      },
+      "ActionDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "action_id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Action Id",
+            "type": "string"
+          },
+          "approve": {
+            "title": "Approve",
+            "type": "boolean"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "run_id",
+          "action_id",
+          "approve"
+        ],
+        "title": "ActionDecision",
+        "type": "object"
+      },
       "ActivityCategory": {
         "properties": {
           "color": {
@@ -428,6 +497,16 @@
       "ChatSettingsResponse": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/Access",
+            "default": {
+              "activity": "read",
+              "custom": "direct",
+              "diary": "direct",
+              "mood": "direct",
+              "values": "read"
+            }
+          },
           "agent_dir": {
             "title": "Agent Dir",
             "type": "string"
@@ -457,6 +536,16 @@
       "ChatSettingsUpdateRequest": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Access"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "agents_md": {
             "maxLength": 32768,
             "title": "Agents Md",
@@ -2641,6 +2730,15 @@
         "title": "MirrorReconcileResponse",
         "type": "object"
       },
+      "Mode": {
+        "enum": [
+          "off",
+          "read",
+          "confirm",
+          "direct"
+        ],
+        "type": "string"
+      },
       "ModelCall": {
         "properties": {
           "activity_ids": {
@@ -4069,6 +4167,75 @@
         "title": "ProviderConfig",
         "type": "object"
       },
+      "RecordAction": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "preview": {
+            "default": "",
+            "title": "Preview",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/RecordTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "targets"
+        ],
+        "title": "RecordAction",
+        "type": "object"
+      },
+      "RecordTarget": {
+        "properties": {
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "type_id": {
+            "default": "",
+            "title": "Type Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "key",
+          "day",
+          "label"
+        ],
+        "title": "RecordTarget",
+        "type": "object"
+      },
       "RemoveCategory": {
         "additionalProperties": false,
         "properties": {
@@ -4615,8 +4782,14 @@
         "type": "object"
       },
       "Turn": {
-        "additionalProperties": false,
         "properties": {
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/RecordAction"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
           "answer": {
             "title": "Answer",
             "type": "string"
@@ -5523,6 +5696,47 @@
         "summary": "Delete Activity Mappings",
         "tags": [
           "activity"
+        ]
+      }
+    },
+    "/api/v1/chat/decision": {
+      "post": {
+        "operationId": "decide_action_api_v1_chat_decision_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionDecision"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turn"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decide Action",
+        "tags": [
+          "chat"
         ]
       }
     },

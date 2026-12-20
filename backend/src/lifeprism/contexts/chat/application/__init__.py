@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
 DEFAULT_SESSION = "default"
@@ -23,6 +23,24 @@ class ChatSettingsPort(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
+class RecordTarget:
+    source: str
+    key: str
+    day: str
+    label: str
+    type_id: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class RecordAction:
+    id: str
+    name: str
+    status: str
+    targets: list[RecordTarget]
+    preview: str = ""
+
+
+@dataclass(frozen=True, slots=True)
 class Turn:
     seq: int
     run_id: str
@@ -32,6 +50,7 @@ class Turn:
     state: State
     answer: str
     error: str
+    actions: list[RecordAction] = field(default_factory=list[RecordAction])
 
     def prompt(self) -> str:
         if not self.reference:

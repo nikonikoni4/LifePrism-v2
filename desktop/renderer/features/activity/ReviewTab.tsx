@@ -225,7 +225,7 @@ export function ReviewTab({
     <div className="@container flex flex-col h-full">
       {focus && (
         <div className="flex items-center gap-4 bg-blue-50 px-5 py-2 text-sm text-slate-600">
-          正在查看分类监控关联的活动
+          正在查看关联的活动
           <button
             className="text-blue-600"
             onClick={() => {

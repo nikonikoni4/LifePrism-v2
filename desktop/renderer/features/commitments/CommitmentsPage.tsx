@@ -19,7 +19,11 @@ import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import type { PageComponentProps } from '@renderer/shared/navigation';
 import { commitmentsApi } from './api';
 
-export const CommitmentsPage: React.FC<PageComponentProps<'mindspace.commitments'>> = ({ nav }) => {
+function scrollToCommitment(node: HTMLDivElement | null) {
+  node?.scrollIntoView?.({ block: 'center' });
+}
+
+export const CommitmentsPage: React.FC<PageComponentProps<'mindspace.commitments'>> = ({ nav, params }) => {
   const backendStatus = useBackendStatusStore((s) => s.status);
   const [commitments, setCommitments] = useState<CommitmentDto[]>([]);
   const [valueOptions, setValueOptions] = useState<string[]>([]);
@@ -292,6 +296,8 @@ export const CommitmentsPage: React.FC<PageComponentProps<'mindspace.commitments
                 return (
                   <div
                     key={item.id}
+                    ref={item.id === params.commitmentId ? scrollToCommitment : undefined}
+                    style={item.id === params.commitmentId ? { background: '#4A635D0D', borderRadius: 16 } : undefined}
                     onClick={() => void handleToggleComplete(item.id)}
                     className={`group relative pl-8 md:pl-12 py-2 transition-all duration-500 ease-out ${
                       isArchived ? 'opacity-40 cursor-default' : 'cursor-pointer'

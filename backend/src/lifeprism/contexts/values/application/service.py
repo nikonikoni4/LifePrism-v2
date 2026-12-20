@@ -145,8 +145,9 @@ class ValuesService:
                     )
             self._repo.set_meta(_VALUES_PRESETS_SEEDED_KEY, "1")
 
-    def get_universe(self) -> ValueUniverseSnapshot:
-        self._ensure_presets_seeded()
+    def get_universe(self, *, seed_defaults: bool = True) -> ValueUniverseSnapshot:
+        if seed_defaults:
+            self._ensure_presets_seeded()
         values = self._repo.list_values()
         scenarios = self._repo.list_scenarios()
         filaments = self._repo.list_filaments()

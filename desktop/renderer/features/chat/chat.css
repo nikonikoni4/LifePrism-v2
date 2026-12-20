@@ -677,6 +677,75 @@
 .chat-panel .cs-mini-btn:not(:disabled):hover {
   border-color: var(--accent);
 }
+.cs-access-hint {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--secondary);
+  margin: 0 0 12px;
+}
+.cs-access-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink);
+}
+.cs-access-row .cs-input {
+  width: 124px;
+  padding: 7px 9px;
+  color: var(--ink);
+  background: var(--surface);
+  font-size: 13px;
+}
+.chat-lookups, .chat-receipt {
+  color: var(--secondary);
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.chat-lookups summary, .chat-receipt-title, .chat-receipt-buttons {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.chat-lookups summary { cursor: pointer; list-style: none; }
+.chat-lookups[open] summary svg { transform: rotate(90deg); }
+.chat-lookups[open] > div { margin: 6px 0 0 6px; padding-left: 12px; border-left: 1px solid var(--line); }
+.chat-record-link {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  width: 100%;
+  gap: 6px;
+  padding: 6px 5px;
+  border-radius: 7px;
+  color: var(--chat-deep);
+}
+.chat-record-link span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-record-link small { color: var(--secondary); }
+.chat-record-link:hover { background: var(--hover); }
+.chat-receipt {
+  background: var(--chat-tile);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 11px 13px;
+  box-shadow: 0 2px 8px var(--chat-shadow);
+}
+.chat-receipt-title { font-weight: 550; }
+.chat-receipt[data-state="saved"] .chat-receipt-title { color: var(--ok-fg); }
+.chat-receipt:is([data-state="pending"], [data-state="conflict"]) .chat-receipt-title { color: var(--warn-fg); }
+.chat-receipt p {
+  margin: 10px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow: auto;
+  color: var(--ink);
+}
+.chat-receipt-buttons { justify-content: flex-end; }
+
 .cs-footer {
   flex: none;
   border-top: 1px solid var(--line);

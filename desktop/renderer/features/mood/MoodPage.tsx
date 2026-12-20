@@ -52,7 +52,7 @@ function generateDraftEntryId(): string {
   return `mood_${raw}`;
 }
 
-export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }) => {
+export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, params }) => {
   const entriesQuery = useMoodEntries();
   const wordsQuery = useMoodWords();
   const factorsQuery = useMoodFactors();
@@ -88,7 +88,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
     return map;
   }, [moodMediaQuery.data]);
 
-  const [view, setView] = useState<MoodViewTab>('present');
+  const [view, setView] = useState<MoodViewTab>(params.entryId || params.day ? 'record' : 'present');
   const [step, setStep] = useState<PresentStep>('score');
   const [metaphor, setMetaphor] = useState<MetaphorId>('curtain');
   const [score, setScore] = useState<number>(64);
@@ -1037,6 +1037,8 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav }
       {isRecordView && (
         <main className="relative z-10 h-full w-full flex flex-col items-center">
           <EmotionRecord
+            initialId={params.entryId}
+            initialDay={params.day}
             entries={entries}
             mediaByEntryId={mediaByEntryId}
             deletingId={deletingId}

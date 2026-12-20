@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { recordToolLabels } from '@renderer/shared/recordToolLabels';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, FlaskConical, RefreshCw, Wrench } from 'lucide-react';
 import type { MonitorPage, Results } from '@bridge/settings';
@@ -15,6 +16,7 @@ type Run = MonitorPage['runs'][number];
 type Tool = MonitorPage['by_tool'][number];
 const pageSize = 15;
 const names: Record<string, string> = {
+  ...recordToolLabels,
   agent_list_files: '浏览文件',
   agent_read_file: '读取文件',
   agent_write_file: '写入文件',

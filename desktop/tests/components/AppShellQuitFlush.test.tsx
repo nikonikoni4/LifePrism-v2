@@ -67,6 +67,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
         stop: vi.fn(),
         settings: vi.fn(),
         saveSettings: vi.fn(),
+        decision: vi.fn(),
         openAgentDir: vi.fn(),
       },
       backend: {

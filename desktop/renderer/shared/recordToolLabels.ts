@@ -1,0 +1,18 @@
+export const recordToolLabels: Record<string, string> = {
+  search_records: '搜索记录',
+  get_record: '读取详情',
+  list_options: '查看记录选项',
+  query_activity: '查询电脑活动',
+  query_mood: '查询心情',
+  query_custom_records: '查询自定义记录',
+  query_values_and_commitments: '查询价值与承诺',
+  write_diary: '写入日记',
+  'write_diary.append': '追加日记',
+  'write_diary.edit': '修改日记',
+  write_mood: '写入心情',
+  'write_mood.create': '新增心情',
+  'write_mood.update': '修改心情',
+  write_custom_record: '写入自定义记录',
+  'write_custom_record.create': '新增自定义记录',
+  'write_custom_record.update': '修改自定义记录',
+};

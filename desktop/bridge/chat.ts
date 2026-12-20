@@ -6,6 +6,22 @@ type Api = components['schemas'];
 export type ChatPage = Api['ChatPage'];
 export type ChatSettings = Api['ChatSettingsResponse'];
 export type Turn = Api['Turn'];
+export type RecordAccess = Api['Access'];
+export type RecordAction = Api['RecordAction'];
+export type RecordTarget = Api['RecordTarget'];
+const writeMode = z.enum(['off', 'read', 'confirm', 'direct']);
+const readMode = z.enum(['off', 'read']);
+const access = z.strictObject({
+  diary: writeMode, mood: writeMode, custom: writeMode, activity: readMode, values: readMode,
+}) satisfies z.ZodType<RecordAccess>;
+const recordAction = z.strictObject({
+  id: z.string(), name: z.string(), preview: z.string(),
+  status: z.enum(['read', 'pending', 'saved', 'unchanged', 'cancelled', 'conflict']),
+  targets: z.array(z.strictObject({
+    source: z.enum(['diary', 'mood', 'custom', 'activity', 'values', 'commitment']),
+    key: z.string(), day: z.string(), label: z.string(), type_id: z.string(),
+  })),
+}) satisfies z.ZodType<RecordAction>;
 
 const context = { generation: z.int().nonnegative(), instance_id: z.string().min(1).max(160) };
 const run = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
@@ -31,11 +47,13 @@ export const chatCommand = z.discriminatedUnion('kind', [
     question: z.string().trim().min(1).max(49152), reference: z.string().max(2048).nullable(),
     retry_of: run.nullable(),
   }),
+  z.strictObject({ kind: z.literal('decision'), ...context, run_id: run, action_id: run, approve: z.boolean() }),
   z.strictObject({ kind: z.literal('settings'), ...context }),
   z.strictObject({
     kind: z.literal('saveSettings'), ...context,
     bot_name: botNameSchema,
     agents_md: agentsMdSchema,
+    access: access.optional(),
   }),
   z.strictObject({ kind: z.literal('openAgentDir'), ...context }),
 ]);
@@ -44,6 +62,7 @@ export type Send = Extract<ChatCommand, { kind: 'send' }>;
 export const chatTurn = z.strictObject({
   seq: z.int().positive(), run_id: run, created_at: canonicalUtcSchema, question: z.string(),
   reference: z.string().nullable(), answer: z.string(), error: z.string(),
+  actions: z.array(recordAction).optional(),
   state: z.enum(['running', 'completed', 'failed', 'interrupted', 'cancelled']),
 }) satisfies z.ZodType<Turn>;
 export const chatPage = z.strictObject({
@@ -59,16 +78,18 @@ export const chatSettings = z.strictObject({
   bot_name: botNameSchema,
   agents_md: z.string(),
   agent_dir: z.string().min(1),
+  access,
 }) satisfies z.ZodType<ChatSettings>;
 export const streamEvent = z.union([
   z.strictObject({ started: chatTurn }), z.strictObject({ delta: z.string() }),
-  z.strictObject({ result: chatTurn }),
+  z.strictObject({ tool: z.string() }), z.strictObject({ result: chatTurn }),
 ]);
-export type ChatProgress = { started: Turn } | { delta: string };
+export type ChatProgress = { started: Turn } | { delta: string } | { tool: string };
 export type ChatEvent = { runId: string; progress: ChatProgress };
 export type OpenAgentDirResult = { opened: boolean; reason?: string };
 
 export interface ChatBridge {
+  decision(cmd: Extract<ChatCommand, { kind: 'decision' }>): Promise<Turn>;
   history(cmd: Extract<ChatCommand, { kind: 'history' }>): Promise<ChatPage>;
   stop(cmd: Extract<ChatCommand, { kind: 'stop' }>): Promise<Turn>;
   send(cmd: Send, onProgress: (event: ChatProgress) => void): Promise<Turn>;

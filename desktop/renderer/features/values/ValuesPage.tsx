@@ -35,7 +35,7 @@ function readViewport(el: HTMLElement | null): ViewportSize {
   return { width: window.innerWidth, height: window.innerHeight };
 }
 
-export const ValuesPage: React.FC<PageComponentProps<'mindspace.values'>> = ({ nav }) => {
+export const ValuesPage: React.FC<PageComponentProps<'mindspace.values'>> = ({ nav, params }) => {
   const backendStatus = useBackendStatusStore((s) => s.status);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<ViewportSize>(() => readViewport(null));
@@ -47,7 +47,7 @@ export const ValuesPage: React.FC<PageComponentProps<'mindspace.values'>> = ({ n
   const [submitting, setSubmitting] = useState(false);
   const [modalMode, setModalMode] = useState<ValueModalMode | null>(null);
 
-  const [activeValueId, setActiveValueId] = useState<string | null>(null);
+  const [activeValueId, setActiveValueId] = useState<string | null>(params.valueId ?? null);
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
   const [hoveredValueId, setHoveredValueId] = useState<string | null>(null);
   const [hoveredScenarioId, setHoveredScenarioId] = useState<string | null>(null);

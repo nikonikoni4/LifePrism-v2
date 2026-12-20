@@ -1,8 +1,10 @@
 """Reduce session events to a whitelist of local diagnostic facts."""
 
+import json
 import logging
 import time
 from collections import defaultdict, deque
+from typing import cast
 
 from myagent.agent.core.session import SessionRecordData, ToolCallData, ToolResultData
 from myagent.agent.core.tool.tool import ToolErrorType
@@ -45,6 +47,20 @@ class RunMonitor:
                 self.pending[data.call_id].append(self.ordinal)
                 # Unregistered names are arbitrary model output. Never persist them verbatim.
                 name = data.tool_name if data.tool_name in self.names else "unknown"
+                if name in ("write_diary", "write_mood", "write_custom_record"):
+                    args: object = getattr(data, "arguments", None)
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except ValueError:
+                            args = None
+                    action = (
+                        cast(dict[str, object], args).get("action")
+                        if isinstance(args, dict)
+                        else None
+                    )
+                    if action in ("create", "update", "append", "edit"):
+                        name = f"{name}.{action}"
                 store.called(self.run_id, self.ordinal, name)
             elif isinstance(data, ToolResultData) and self.pending.get(data.call_id):
                 ordinal = self.pending[data.call_id].popleft()
@@ -59,7 +75,10 @@ class RunMonitor:
                     outcome = "denied" if code == ToolErrorType.Permission_Denied else "failed"
                     if code not in {kind.value for kind in ToolErrorType}:
                         code = "tool_execution"
-                    if code == "tool_execution" and data.diagnostic_code in FileFailure:
+                    if code == "tool_execution" and (
+                        data.diagnostic_code in FileFailure
+                        or data.diagnostic_code == "record_conflict"
+                    ):
                         code = data.diagnostic_code
                 store.result(self.run_id, ordinal, outcome, data.duration_ms, code)
         except Exception:

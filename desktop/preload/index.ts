@@ -20,6 +20,7 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 
 const api: DesktopBridgeApi = {
   chat: {
+    decision: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
     history: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
     stop: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),
     settings: (cmd) => ipcRenderer.invoke(IPC_CHANNELS.CHAT, cmd),

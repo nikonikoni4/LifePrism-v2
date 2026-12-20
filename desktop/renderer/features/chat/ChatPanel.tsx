@@ -12,6 +12,8 @@ import {
   X,
 } from 'lucide-react';
 import type { Turn } from '@bridge/chat';
+import type { NavTarget } from '@renderer/shared/navigation';
+import { RecordActions, type RecordEvents } from './RecordActions';
 import { useConversation } from './useConversation';
 import { shellAdapter } from '@renderer/platform/windowAdapter';
 import { formatLocalMonthDayTime } from '@renderer/shared/time';
@@ -28,6 +30,7 @@ type ChatTab = 'chat' | 'settings';
 
 interface PanelProps {
   navigation?: ReactNode;
+  onVisit?: (target: NavTarget) => boolean;
   view: ChatView;
   overlay: boolean;
   width: number;
@@ -52,7 +55,7 @@ function Prose({ text }: { text: string }) {
   );
 }
 
-const Message = memo(function Message({ turn, time, partial, retry }: {
+const Message = memo(function Message({ turn, time, partial, retry, visit, decide }: RecordEvents & {
   turn: Turn; time: boolean; partial?: string; retry?: () => void;
 }) {
   return (
@@ -71,6 +74,7 @@ const Message = memo(function Message({ turn, time, partial, retry }: {
               {turn.state === 'cancelled' ? '已停止回复' : turn.error || '回复已中断'}
               {retry && <button type="button" onClick={retry}>重新生成</button>}
             </div>}
+          {Boolean(turn.actions?.length) && <RecordActions turn={turn} visit={visit} decide={decide} />}
         </div>
       </div>
     </article>
@@ -79,6 +83,7 @@ const Message = memo(function Message({ turn, time, partial, retry }: {
 
 export function ChatPanel({
   navigation,
+  onVisit,
   view,
   overlay,
   width,
@@ -112,6 +117,9 @@ export function ChatPanel({
   const modal = full || overlay;
   const closed = view === 'closed';
   const inSettings = tab === 'settings';
+  const visit = useCallback((dest: NavTarget) => {
+    if (onVisit?.(dest) && modal) onChange('closed');
+  }, [onVisit, modal, onChange]);
 
   useEffect(() => {
     onBotNameChange?.(botName);
@@ -342,7 +350,7 @@ export function ChatPanel({
                     void chat.earlier();
                   }}>{chat.loadingEarlier ? '加载中…' : '加载更早的消息'}</button>}
                 {messages.map((turn, index) => (
-                  <Message key={turn.seq} turn={turn}
+                  <Message key={turn.seq} turn={turn} visit={visit} decide={chat.decide}
                     time={!index || Date.parse(turn.created_at) - Date.parse(messages[index - 1]!.created_at) >= 300_000}
                     partial={turn.state === 'running' ? chat.partial : undefined}
                     retry={index === messages.length - 1 && target && ready && !waiting ? () => submit(turn) : undefined}

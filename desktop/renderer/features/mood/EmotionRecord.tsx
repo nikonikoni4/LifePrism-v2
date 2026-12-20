@@ -10,6 +10,8 @@ import { isoToLocalDateKey } from './moodStats';
 const EMPTY_MEDIA: MediaAttachmentDto[] = [];
 
 export interface EmotionRecordProps {
+  initialId?: string;
+  initialDay?: string;
   entries: readonly MoodEntryDto[];
   mediaByEntryId: ReadonlyMap<string, MediaAttachmentDto[]>;
   deletingId: string | null;
@@ -19,13 +21,15 @@ export interface EmotionRecordProps {
 
 export const EmotionRecord: React.FC<EmotionRecordProps> = ({
   entries,
+  initialId,
+  initialDay,
   mediaByEntryId,
   deletingId,
   onEdit,
   onDelete,
 }) => {
-  const [filterDate, setFilterDate] = useState<string>('');
-  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(null);
+  const [filterDate, setFilterDate] = useState<string>(initialDay ?? '');
+  const [selectedEntryId, setSelectedEntryId] = useState<string | null>(initialId || null);
   const [activeTag, setActiveTag] = useState<ActiveChartTagFilter | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [keyword, setKeyword] = useState('');
