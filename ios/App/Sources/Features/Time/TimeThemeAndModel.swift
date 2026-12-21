@@ -19,16 +19,16 @@ struct TimeBlockSwatch: Identifiable, Equatable, Sendable {
     let darkSubHex: String
 
     static let palette: [TimeBlockSwatch] = [
-        TimeBlockSwatch(id: "rose", name: "樱花粉", fillHex: "#fecdd3", accentHex: "#e11d48", inkHex: "#881337", subHex: "#9f1239", darkTintHex: "#f43f5e", darkTintOpacity: 0.24, darkInkHex: "#ffe4e6", darkSubHex: "#fda4af"),
-        TimeBlockSwatch(id: "peach", name: "暖杏橙", fillHex: "#fed7aa", accentHex: "#ea580c", inkHex: "#7c2d12", subHex: "#9a3412", darkTintHex: "#f97316", darkTintOpacity: 0.24, darkInkHex: "#ffedd5", darkSubHex: "#fdba74"),
-        TimeBlockSwatch(id: "amber", name: "浅鹅黄", fillHex: "#fef08a", accentHex: "#ca8a04", inkHex: "#713f12", subHex: "#854d0e", darkTintHex: "#eab308", darkTintOpacity: 0.22, darkInkHex: "#fef9c3", darkSubHex: "#fde047"),
-        TimeBlockSwatch(id: "lime", name: "嫩芽绿", fillHex: "#bbf7d0", accentHex: "#16a34a", inkHex: "#14532d", subHex: "#166534", darkTintHex: "#22c55e", darkTintOpacity: 0.22, darkInkHex: "#dcfce7", darkSubHex: "#86efac"),
-        TimeBlockSwatch(id: "mint", name: "薄荷绿", fillHex: "#a7f3d0", accentHex: "#059669", inkHex: "#064e3b", subHex: "#065f46", darkTintHex: "#10b981", darkTintOpacity: 0.22, darkInkHex: "#d1fae5", darkSubHex: "#6ee7b7"),
-        TimeBlockSwatch(id: "cyan", name: "晴空青", fillHex: "#a5f3fc", accentHex: "#0891b2", inkHex: "#164e63", subHex: "#155e75", darkTintHex: "#06b6d4", darkTintOpacity: 0.22, darkInkHex: "#cffafe", darkSubHex: "#67e8f9"),
-        TimeBlockSwatch(id: "sky", name: "淡天蓝", fillHex: "#bfdbfe", accentHex: "#2563eb", inkHex: "#1e3a8a", subHex: "#1d4ed8", darkTintHex: "#3b82f6", darkTintOpacity: 0.24, darkInkHex: "#dbeafe", darkSubHex: "#93c5fd"),
-        TimeBlockSwatch(id: "indigo", name: "薰衣草", fillHex: "#c7d2fe", accentHex: "#4f46e5", inkHex: "#312e81", subHex: "#3730a3", darkTintHex: "#6366f1", darkTintOpacity: 0.26, darkInkHex: "#e0e7ff", darkSubHex: "#a5b4fc"),
-        TimeBlockSwatch(id: "violet", name: "丁香紫", fillHex: "#e9d5ff", accentHex: "#9333ea", inkHex: "#581c87", subHex: "#6b21a8", darkTintHex: "#a855f7", darkTintOpacity: 0.24, darkInkHex: "#f3e8ff", darkSubHex: "#d8b4fe"),
-        TimeBlockSwatch(id: "pink", name: "蔷薇粉", fillHex: "#fbcfe8", accentHex: "#db2777", inkHex: "#831843", subHex: "#9d174d", darkTintHex: "#ec4899", darkTintOpacity: 0.24, darkInkHex: "#fce7f3", darkSubHex: "#f9a8d4"),
+        TimeBlockSwatch(id: "red", name: "樱桃粉", fillHex: "#fecaca", accentHex: "#ef4444", inkHex: "#7f1d1d", subHex: "#991b1b", darkTintHex: "#ef4444", darkTintOpacity: 0.24, darkInkHex: "#fee2e2", darkSubHex: "#fca5a5"),
+        TimeBlockSwatch(id: "orange", name: "暖杏橙", fillHex: "#fed7aa", accentHex: "#f97316", inkHex: "#7c2d12", subHex: "#9a3412", darkTintHex: "#f97316", darkTintOpacity: 0.24, darkInkHex: "#ffedd5", darkSubHex: "#fdba74"),
+        TimeBlockSwatch(id: "yellow", name: "浅鹅黄", fillHex: "#fef08a", accentHex: "#eab308", inkHex: "#713f12", subHex: "#854d0e", darkTintHex: "#eab308", darkTintOpacity: 0.22, darkInkHex: "#fef9c3", darkSubHex: "#fde047"),
+        TimeBlockSwatch(id: "lime", name: "青柠绿", fillHex: "#d9f99d", accentHex: "#84cc16", inkHex: "#365314", subHex: "#3f6212", darkTintHex: "#84cc16", darkTintOpacity: 0.22, darkInkHex: "#ecfccb", darkSubHex: "#bef264"),
+        TimeBlockSwatch(id: "green", name: "薄荷绿", fillHex: "#bbf7d0", accentHex: "#22c55e", inkHex: "#14532d", subHex: "#166534", darkTintHex: "#22c55e", darkTintOpacity: 0.22, darkInkHex: "#dcfce7", darkSubHex: "#86efac"),
+        TimeBlockSwatch(id: "cyan", name: "晴空青", fillHex: "#a5f3fc", accentHex: "#06b6d4", inkHex: "#164e63", subHex: "#155e75", darkTintHex: "#06b6d4", darkTintOpacity: 0.22, darkInkHex: "#cffafe", darkSubHex: "#67e8f9"),
+        TimeBlockSwatch(id: "blue", name: "淡天蓝", fillHex: "#bfdbfe", accentHex: "#3b82f6", inkHex: "#1e3a8a", subHex: "#1d4ed8", darkTintHex: "#3b82f6", darkTintOpacity: 0.24, darkInkHex: "#dbeafe", darkSubHex: "#93c5fd"),
+        TimeBlockSwatch(id: "violet", name: "薰衣草", fillHex: "#c4b5fd", accentHex: "#8b5cf6", inkHex: "#4c1d95", subHex: "#5b21b6", darkTintHex: "#8b5cf6", darkTintOpacity: 0.26, darkInkHex: "#ede9fe", darkSubHex: "#c4b5fd"),
+        TimeBlockSwatch(id: "fuchsia", name: "丁香紫", fillHex: "#f5d0fe", accentHex: "#d946ef", inkHex: "#701a75", subHex: "#86198f", darkTintHex: "#d946ef", darkTintOpacity: 0.24, darkInkHex: "#fae8ff", darkSubHex: "#f0abfc"),
+        TimeBlockSwatch(id: "pink", name: "蔷薇粉", fillHex: "#fbcfe8", accentHex: "#ec4899", inkHex: "#831843", subHex: "#9d174d", darkTintHex: "#ec4899", darkTintOpacity: 0.24, darkInkHex: "#fce7f3", darkSubHex: "#f9a8d4"),
     ]
 
     static func resolve(_ hex: String) -> TimeBlockSwatch {

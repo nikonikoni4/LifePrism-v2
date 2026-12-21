@@ -40,7 +40,6 @@ struct TimeTimelineView: View {
 
     // Long-press drag-to-create preview state
     @State private var dragRangeMinutes: (start: Int, end: Int)?
-    @State private var dragAnchorMinutes: Int?
 
     // Auto-scroll tracking
     @State private var autoScrolledDate: String = ""
@@ -111,7 +110,7 @@ struct TimeTimelineView: View {
                 },
                 onDismiss: { editorMode = nil }
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
             .presentationDragIndicator(.visible)
         }
         .sheet(item: $activeSlotSheet) { slot in
@@ -380,7 +379,6 @@ struct TimeTimelineView: View {
             let trackWidth = max(120, outerGeo.size.width - rulerWidth - 8)
             let splitRatio: CGFloat = showPc ? 0.38 : 1.0
             let tbAreaWidth = trackWidth * splitRatio
-            let pcAreaLeft = rulerWidth + tbAreaWidth + 4
             let pcAreaWidth = max(60, trackWidth - tbAreaWidth - 4)
 
             ScrollViewReader { proxy in
@@ -406,22 +404,13 @@ struct TimeTimelineView: View {
                             .frame(width: 1)
                             .allowsHitTesting(false)
 
-                            // 1. Gridlines & Frosted Left Ruler
+                            // 1. Non-interactive background: Gridlines, Frosted Left Ruler, Current Time & Row Washes
                             gridAndRulerLayer(rulerWidth: rulerWidth, totalHeight: totalHeight)
 
-                            // 2. Subtle Current Time Indicator (behind foreground cards)
                             if selectedDate == today {
                                 currentTimeIndicator(rulerWidth: rulerWidth)
                             }
 
-                            // 3. Blank-area tap & long-press-drag create lane
-                            createInteractionLane(
-                                left: rulerWidth,
-                                width: tbAreaWidth,
-                                totalHeight: totalHeight
-                            )
-
-                            // 4. Full-row translucent pastel wash (when PC activity layer is shown)
                             if showPc {
                                 ForEach(positionedBlocks) { pos in
                                     let swatch = TimeBlockSwatch.resolve(pos.block.color)
@@ -435,32 +424,76 @@ struct TimeTimelineView: View {
                                 }
                             }
 
-                            // 5. Frosted Glass 时段记录 Cards
-                            ForEach(positionedBlocks) { pos in
-                                timeBlockCard(
-                                    pos: pos,
-                                    areaLeft: rulerWidth + 2,
-                                    areaWidth: tbAreaWidth - 2
-                                )
-                            }
+                            // 2. Non-overlapping interactive columns so ScrollView pans smoothly everywhere
+                            HStack(alignment: .top, spacing: 0) {
+                                Color.clear
+                                    .frame(width: rulerWidth, height: totalHeight)
+                                    .allowsHitTesting(false)
 
-                            // 6. Computer Activity Layer (Read-only, Windows softened colors)
-                            if showPc {
-                                pcActivityLayer(
-                                    left: pcAreaLeft,
-                                    width: pcAreaWidth
-                                )
-                            }
+                                // Left / Full-Width Time Block Column
+                                ZStack(alignment: .topLeading) {
+                                    TimelineBlankLaneSurface(
+                                        onTap: { localY in
+                                            let rawHour = max(0, min(23, Int(floor(localY / hourHeight))))
+                                            let sMin = rawHour * 60
+                                            let eMin = min(1440, sMin + 60)
+                                            editorMode = .create(
+                                                dateString: selectedDate,
+                                                startMinutes: sMin,
+                                                endMinutes: eMin
+                                            )
+                                        },
+                                        onLongPressDragChanged: { anchorY, currentY in
+                                            let aMin = snapTo15(y: anchorY)
+                                            let cMin = snapTo15(y: currentY)
+                                            let lo = min(aMin, cMin)
+                                            let hi = min(1440, max(lo + 15, max(aMin, cMin)))
+                                            dragRangeMinutes = (lo, hi)
+                                        },
+                                        onLongPressDragEnded: { cancelled in
+                                            let range = dragRangeMinutes
+                                            dragRangeMinutes = nil
+                                            if !cancelled, let range = range {
+                                                editorMode = .create(
+                                                    dateString: selectedDate,
+                                                    startMinutes: range.start,
+                                                    endMinutes: max(range.start + 15, range.end)
+                                                )
+                                            }
+                                        }
+                                    )
+                                    .frame(width: tbAreaWidth, height: totalHeight)
 
-                            // 7. Active Long-Press Drag Preview
-                            if let range = dragRangeMinutes {
-                                dragPreviewOverlay(
-                                    startMin: range.start,
-                                    endMin: range.end,
-                                    left: rulerWidth + 4,
-                                    width: tbAreaWidth - 8
-                                )
+                                    ForEach(positionedBlocks) { pos in
+                                        timeBlockCard(
+                                            pos: pos,
+                                            areaLeft: 2,
+                                            areaWidth: tbAreaWidth - 2
+                                        )
+                                    }
+
+                                    if let range = dragRangeMinutes {
+                                        dragPreviewOverlay(
+                                            startMin: range.start,
+                                            endMin: range.end,
+                                            left: 4,
+                                            width: tbAreaWidth - 8
+                                        )
+                                    }
+                                }
+                                .frame(width: tbAreaWidth, height: totalHeight, alignment: .topLeading)
+
+                                // Right Computer Activity Column (Read-only, Windows softened colors)
+                                if showPc {
+                                    Color.clear
+                                        .frame(width: 4, height: totalHeight)
+                                        .allowsHitTesting(false)
+
+                                    pcActivityLayer(width: pcAreaWidth)
+                                        .frame(width: pcAreaWidth, height: totalHeight, alignment: .topLeading)
+                                }
                             }
+                            .frame(width: outerGeo.size.width, height: totalHeight, alignment: .topLeading)
                         }
                         .frame(width: outerGeo.size.width, height: totalHeight, alignment: .topLeading)
                         .padding(.bottom, 24)
@@ -606,55 +639,6 @@ struct TimeTimelineView: View {
         .allowsHitTesting(false)
     }
 
-    private func createInteractionLane(left: CGFloat, width: CGFloat, totalHeight: CGFloat) -> some View {
-        let longPressThenDrag = LongPressGesture(minimumDuration: 0.22)
-            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-            .onChanged { value in
-                switch value {
-                case .first(true):
-                    let feedback = UIImpactFeedbackGenerator(style: .light)
-                    feedback.impactOccurred()
-                case .second(true, let drag):
-                    guard let drag = drag else { return }
-                    let curMin = snapTo15(y: drag.location.y)
-                    let anchor = dragAnchorMinutes ?? snapTo15(y: drag.startLocation.y)
-                    if dragAnchorMinutes == nil {
-                        dragAnchorMinutes = anchor
-                    }
-                    let lo = min(anchor, curMin)
-                    let hi = max(lo + 15, max(anchor, curMin))
-                    dragRangeMinutes = (lo, min(1440, hi))
-                default:
-                    break
-                }
-            }
-            .onEnded { value in
-                defer {
-                    dragAnchorMinutes = nil
-                    dragRangeMinutes = nil
-                }
-                if case .second(true, _) = value, let range = dragRangeMinutes {
-                    editorMode = .create(
-                        dateString: selectedDate,
-                        startMinutes: range.start,
-                        endMinutes: max(range.start + 15, range.end)
-                    )
-                }
-            }
-
-        return Color.clear
-            .contentShape(Rectangle())
-            .frame(width: width, height: totalHeight)
-            .offset(x: left)
-            .onTapGesture(coordinateSpace: .local) { location in
-                let rawHour = max(0, min(23, Int(floor(location.y / hourHeight))))
-                let sMin = rawHour * 60
-                let eMin = min(1440, sMin + 60)
-                editorMode = .create(dateString: selectedDate, startMinutes: sMin, endMinutes: eMin)
-            }
-            .gesture(longPressThenDrag)
-    }
-
     private func snapTo15(y: CGFloat) -> Int {
         let rawMins = Double(y / hourHeight) * 60.0
         let snapped = Int((rawMins / 15.0).rounded()) * 15
@@ -752,7 +736,7 @@ struct TimeTimelineView: View {
     // MARK: - Computer Activity Layer (Thumbnail & Detail)
 
     @ViewBuilder
-    private func pcActivityLayer(left: CGFloat, width: CGFloat) -> some View {
+    private func pcActivityLayer(width: CGFloat) -> some View {
         if isThumbnailMode {
             let slots = TimeTimelineMath.computeThumbBlocks(
                 events: dayEvents,
@@ -766,7 +750,6 @@ struct TimeTimelineView: View {
                 }
             }
             .frame(width: width, alignment: .topLeading)
-            .offset(x: left)
         } else {
             let filtered = dayEvents.filter { $0.durationSec >= Double(minDurationMin * 60) }
             ZStack(alignment: .topLeading) {
@@ -801,7 +784,6 @@ struct TimeTimelineView: View {
                 }
             }
             .frame(width: width, height: 24.0 * hourHeight, alignment: .topLeading)
-            .offset(x: left)
         }
     }
 

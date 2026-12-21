@@ -13,19 +13,18 @@ import {
   Save,
   Undo2,
   Trash2,
-  Plus,
 } from 'lucide-react';
 
 import type { TimeBlockDto } from '@bridge/timeBlocks';
 import { useFollowTodayDate } from '@renderer/shared/time';
 import { Dialog } from './Dialog';
+import { TimeBlockLayer } from './TimeBlockLayer';
 import { TimeBlockModal, type TimeBlockDraftValue } from './TimeBlockModal';
 import {
-  TIME_BLOCK_PALETTE,
   dayClockToUtcIso,
+  getRandomTimeBlockColor,
   layoutTimeBlocksForDay,
   minutesToClock,
-  resolveTimeBlockSwatch,
   utcIsoToDayClock,
 } from './timeBlockModel';
 import { lazy, Suspense } from 'react';
@@ -109,11 +108,6 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     | { mode: 'edit'; block: TimeBlockDto; initial: TimeBlockDraftValue }
     | null
   >(null);
-  const [dragSelection, setDragSelection] = useState<{ startMin: number; currentMin: number } | null>(
-    null,
-  );
-  const gridRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ startMin: number; currentMin: number; moved: boolean } | null>(null);
   const activityLogs = useMemo(() => query.data?.map(asLog) ?? [], [query.data]);
   const thumbnailData = useMemo(
     () =>
@@ -149,20 +143,24 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     setSelectedTimeRange(null);
     setHoveredEventId(null);
   }, [currentDate, thumbnailConfig.hourGranularity]);
-  const openCreateBlockModal = useCallback((startMin: number, endMin: number) => {
-    timeBlockMutation.reset();
-    const clampedStart = Math.max(0, Math.min(23 * 60 + 45, startMin));
-    const clampedEnd = Math.max(clampedStart + 15, Math.min(23 * 60 + 59, endMin));
-    setBlockModal({
-      mode: 'create',
-      initial: {
-        content: '',
-        startClock: minutesToClock(clampedStart),
-        endClock: minutesToClock(clampedEnd),
-        color: TIME_BLOCK_PALETTE[0]!.fill,
-      },
-    });
-  }, [timeBlockMutation]);
+  const openCreateBlockModal = useCallback(
+    (startMin: number, endMin: number) => {
+      timeBlockMutation.reset();
+      const clampedStart = Math.max(0, Math.min(23 * 60 + 55, startMin));
+      const rawEnd = Math.min(24 * 60, Math.max(clampedStart + 5, endMin));
+      const clampedEnd = rawEnd >= 24 * 60 ? 23 * 60 + 59 : rawEnd;
+      setBlockModal({
+        mode: 'create',
+        initial: {
+          content: '',
+          startClock: minutesToClock(clampedStart),
+          endClock: minutesToClock(clampedEnd),
+          color: getRandomTimeBlockColor(),
+        },
+      });
+    },
+    [timeBlockMutation],
+  );
 
   const openEditBlockModal = useCallback(
     (block: TimeBlockDto) => {
@@ -181,58 +179,6 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     },
     [currentDate, timeBlockMutation],
   );
-
-  const yToSnappedMinutes = useCallback(
-    (clientY: number) => {
-      const grid = gridRef.current;
-      if (!grid) return 540;
-      const rect = grid.getBoundingClientRect();
-      const relY = Math.max(0, Math.min(rect.height, clientY - rect.top));
-      const rawMins = (relY / hourHeight) * 60;
-      return Math.max(0, Math.min(24 * 60, Math.round(rawMins / 15) * 15));
-    },
-    [hourHeight],
-  );
-
-  const handleRailPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    const startMin = yToSnappedMinutes(e.clientY);
-    dragRef.current = { startMin, currentMin: Math.min(1440, startMin + 60), moved: false };
-    setDragSelection({ startMin, currentMin: startMin });
-  };
-
-  const handleRailPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const active = dragRef.current;
-    if (!active) return;
-    const nextMin = yToSnappedMinutes(e.clientY);
-    if (Math.abs(nextMin - active.startMin) >= 15) {
-      active.moved = true;
-    }
-    active.currentMin = nextMin;
-    setDragSelection({ startMin: active.startMin, currentMin: nextMin });
-  };
-
-  const handleRailPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    const active = dragRef.current;
-    if (!active) return;
-    e.currentTarget.releasePointerCapture?.(e.pointerId);
-    dragRef.current = null;
-    setDragSelection(null);
-    if (active.moved) {
-      const s = Math.min(active.startMin, active.currentMin);
-      const en = Math.max(active.startMin, active.currentMin);
-      openCreateBlockModal(s, en > s ? en : s + 60);
-    } else {
-      const hourStart = Math.floor(active.startMin / 60) * 60;
-      openCreateBlockModal(hourStart, Math.min(23 * 60 + 59, hourStart + 60));
-    }
-  };
-
-  const handleRailPointerCancel = () => {
-    dragRef.current = null;
-    setDragSelection(null);
-  };
 
   const handleSaveTimeBlock = (draft: TimeBlockDraftValue) => {
     if (!blockModal) return;
@@ -497,8 +443,8 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
   return (
     <div className="flex flex-col h-full">
       {/* Top Filter Bar */}
-      <div className="flex-shrink-0 bg-white border-b border-gray-200 px-6 py-4 flex flex-wrap justify-between items-center gap-4 z-20 sticky top-0">
-        <div className="flex items-center gap-4">
+      <div className="flex-shrink-0 bg-white border-b border-gray-200 px-5 py-3 flex flex-wrap justify-between items-center gap-x-3 gap-y-2 z-20 sticky top-0">
+        <div className="flex items-center gap-3 shrink-0">
           {/* 日期导航 */}
           <div className="flex items-center gap-2 bg-gray-50 p-1 rounded-lg border border-gray-200 relative">
             <button
@@ -530,51 +476,43 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               <ChevronRight size={16} className="text-gray-500" />
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => openCreateBlockModal(9 * 60, 10 * 60)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 text-white text-xs font-semibold hover:bg-indigo-600 shadow-sm transition-colors"
-          >
-            <Plus size={14} />
-            新建时段记录
-          </button>
-        </div>
 
-        {/* 缩放控制 */}
-        <div className="flex items-center gap-2 bg-gray-100 px-3 py-1.5 rounded-lg">
-          <span className="text-xs font-medium text-gray-600">缩放</span>
-          <span className="text-xs font-bold text-gray-800 min-w-[3rem] text-center">{zoomPercentage}%</span>
-          <button
-            onClick={() => setHourHeight(DEFAULT_HOUR_HEIGHT)}
-            className="text-xs text-indigo-600 hover:text-indigo-800 font-medium px-2 py-0.5 hover:bg-indigo-50 rounded transition-colors"
-            title="重置缩放"
-          >
-            重置
-          </button>
-          <span className="text-[10px] text-gray-400 hidden md:inline">Ctrl+滚轮缩放</span>
-        </div>
-
-        {/* 时间过滤器 - 仅在非缩略图模式下显示 */}
-        {!thumbnailConfig.enabled && (
-          <div className="flex items-center gap-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200">
-            <span className="text-xs font-medium text-gray-600">过滤</span>
-            <input
-              type="number"
-              min={0}
-              value={minDurationFilter}
-              onChange={(e) => {
-                setMinDurationFilter(Math.max(0, Number(e.target.value)));
-                select(null);
-              }}
-              className="w-16 text-xs border rounded px-2 py-1 text-center"
-              placeholder="0"
-            />
-            <span className="text-xs text-gray-500">分钟以下</span>
+          {/* 缩放控制 */}
+          <div className="flex items-center gap-2 bg-gray-100 px-3 py-1.5 rounded-lg whitespace-nowrap">
+            <span className="text-xs font-medium text-gray-600">缩放</span>
+            <span className="text-xs font-bold text-gray-800 min-w-[3rem] text-center">{zoomPercentage}%</span>
+            <button
+              onClick={() => setHourHeight(DEFAULT_HOUR_HEIGHT)}
+              className="text-xs text-indigo-600 hover:text-indigo-800 font-medium px-2 py-0.5 hover:bg-indigo-50 rounded transition-colors"
+              title="重置缩放"
+            >
+              重置
+            </button>
+            <span className="text-[10px] text-gray-400 hidden lg:inline">Ctrl+滚轮缩放</span>
           </div>
-        )}
+
+          {/* 时间过滤器 - 仅在非缩略图模式下显示 */}
+          {!thumbnailConfig.enabled && (
+            <div className="flex items-center gap-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
+              <span className="text-xs font-medium text-gray-600">过滤</span>
+              <input
+                type="number"
+                min={0}
+                value={minDurationFilter}
+                onChange={(e) => {
+                  setMinDurationFilter(Math.max(0, Number(e.target.value)));
+                  select(null);
+                }}
+                className="w-16 text-xs border rounded px-2 py-1 text-center"
+                placeholder="0"
+              />
+              <span className="text-xs text-gray-500">分钟以下</span>
+            </div>
+          )}
+        </div>
 
         {/* Thumbnail Controls */}
-        <div className="flex items-center gap-3 ml-auto">
+        <div className="flex items-center gap-3 ml-auto shrink-0 whitespace-nowrap">
           {thumbnailConfig.enabled && (
             <>
               {/* 时间粒度 */}
@@ -657,6 +595,23 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
         </div>
       </div>
 
+      {/* 时段记录加载异常提示（不阻塞电脑活动时间线） */}
+      {timeBlocksQuery.isError && (
+        <div
+          role="alert"
+          className="flex-shrink-0 bg-amber-50 border-b border-amber-200 px-5 py-2 text-xs text-amber-800 flex items-center justify-between gap-3"
+        >
+          <span>{message(timeBlocksQuery.error) || '加载时段记录失败'}</span>
+          <button
+            type="button"
+            onClick={() => void timeBlocksQuery.refetch()}
+            className="text-amber-700 hover:text-amber-900 font-medium underline shrink-0"
+          >
+            重试
+          </button>
+        </div>
+      )}
+
       {/* Main Content Area */}
       <div className="flex flex-1 overflow-hidden">
         {/* Left Column: Vertical Timeline Feed */}
@@ -683,8 +638,8 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
             </div>
           ) : (
             <>
-              <div ref={gridRef} className="relative " style={{ height: `${24 * HOUR_HEIGHT}px` }}>
-                {/* Time Ruler - 时间刻度区域 */}
+              <div className="relative" style={{ height: `${24 * HOUR_HEIGHT}px` }}>
+                {/* Time Ruler - 时间刻度区域 (w-16 = 64px) */}
                 <div className="absolute left-0 top-0 bottom-0 w-16 border-r border-dashed border-gray-200 bg-white z-10">
                   {majorTicks.map((t) => (
                     <div
@@ -696,99 +651,25 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                     </div>
                   ))}
                 </div>
-                {/* 左侧时段记录轨道（点击或拖拽拉选时段，色带铺底） */}
-                <div
-                  data-testid="time-blocks-rail"
-                  title="点击或按住上下拖拽以新建时段记录"
-                  onPointerDown={handleRailPointerDown}
-                  onPointerMove={handleRailPointerMove}
-                  onPointerUp={handleRailPointerUp}
-                  onPointerCancel={handleRailPointerCancel}
-                  className="absolute left-16 top-0 bottom-0 w-24 xl:w-28 bg-white/60 border-r border-dashed border-gray-200/80 z-[2] cursor-crosshair select-none"
+
+                {/* Label Area 背景底色 (left-16 w-20 = 80px) */}
+                <div className="absolute left-16 top-0 bottom-0 w-20 bg-white/50 z-0 pointer-events-none" />
+
+                {/* 时段记录层（背景色带 + 左侧标签列 + 悬停添加胶囊 + 空态提示） */}
+                <TimeBlockLayer
+                  currentDate={currentDate}
+                  positionedBlocks={positionedBlocks}
+                  hourHeight={HOUR_HEIGHT}
+                  isLoading={timeBlocksQuery.isPending}
+                  onCreateRange={openCreateBlockModal}
+                  onEditBlock={openEditBlockModal}
                 />
-                {/* 时段记录柔和底色带（铺于电脑活动层之后） */}
-                {positionedBlocks.map(({ block, startHour, endHour }) => {
-                  const swatch = resolveTimeBlockSwatch(block.color);
-                  return (
-                    <div
-                      key={`wash-${block.id}`}
-                      aria-hidden
-                      className="absolute left-16 right-3 xl:right-[84px] rounded-md pointer-events-none z-0"
-                      style={{
-                        top: `${startHour * HOUR_HEIGHT}px`,
-                        height: `${Math.max(18, (endHour - startHour) * HOUR_HEIGHT)}px`,
-                        backgroundColor: swatch.fill,
-                        opacity: 0.34,
-                      }}
-                    />
-                  );
-                })}
-                {/* 左侧时段记录交互卡片（支持重叠自动并排） */}
-                <div className="absolute left-16 top-0 bottom-0 w-24 xl:w-28 pointer-events-none z-[4]">
-                  {positionedBlocks.map(({ block, startHour, endHour, lane, laneCount }) => {
-                    const swatch = resolveTimeBlockSwatch(block.color);
-                    const topPx = startHour * HOUR_HEIGHT;
-                    const heightPx = Math.max(24, (endHour - startHour) * HOUR_HEIGHT);
-                    const widthPct = 100 / laneCount;
-                    return (
-                      <button
-                        key={block.id}
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openEditBlockModal(block);
-                        }}
-                        title={`${block.content} (${utcIsoToDayClock(block.started_at, currentDate, false)}–${utcIsoToDayClock(block.ended_at, currentDate, true)})`}
-                        aria-label={`时段记录 ${block.content}`}
-                        className="pointer-events-auto absolute rounded-md px-1.5 py-1 text-left overflow-hidden shadow-xs hover:brightness-95 transition-all flex flex-col justify-start"
-                        style={{
-                          top: `${topPx + 1}px`,
-                          height: `${heightPx - 2}px`,
-                          left: `calc(${lane * widthPct}% + 2px)`,
-                          width: `calc(${widthPct}% - 4px)`,
-                          backgroundColor: swatch.fill,
-                          borderLeft: `3px solid ${swatch.accent}`,
-                          color: swatch.ink,
-                        }}
-                      >
-                        <span className="text-[11px] font-semibold leading-tight line-clamp-2 break-words">
-                          {block.content}
-                        </span>
-                        {heightPx >= 40 && (
-                          <span className="text-[9px] font-mono opacity-80 truncate mt-0.5">
-                            {utcIsoToDayClock(block.started_at, currentDate, false)}–
-                            {utcIsoToDayClock(block.ended_at, currentDate, true)}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                  {dragSelection && (
-                    <div
-                      aria-hidden
-                      className="absolute left-1 right-1 rounded-md border-2 border-dashed border-indigo-500 bg-indigo-500/15 flex items-start justify-center pt-1"
-                      style={{
-                        top: `${(Math.min(dragSelection.startMin, dragSelection.currentMin) / 60) * HOUR_HEIGHT}px`,
-                        height: `${Math.max(24, (Math.max(15, Math.abs(dragSelection.currentMin - dragSelection.startMin)) / 60) * HOUR_HEIGHT)}px`,
-                      }}
-                    >
-                      <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-mono font-semibold">
-                        {minutesToClock(Math.min(dragSelection.startMin, dragSelection.currentMin))}–
-                        {minutesToClock(
-                          Math.max(
-                            Math.min(dragSelection.startMin, dragSelection.currentMin) + 15,
-                            Math.max(dragSelection.startMin, dragSelection.currentMin),
-                          ),
-                        )}
-                      </span>
-                    </div>
-                  )}
-                </div>
+
                 {/* Major Grid Lines */}
                 {majorTicks.map((t) => (
                   <div
                     key={`major-${t}`}
-                    className="absolute left-16 right-3 xl:right-[84px] border-t border-gray-200 pointer-events-none"
+                    className="absolute left-36 right-0 border-t border-gray-200 pointer-events-none"
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
@@ -797,7 +678,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                 {minorTicks.map((t) => (
                   <div
                     key={`minor-${t}`}
-                    className="absolute left-16 right-3 xl:right-[84px] border-t border-gray-100 pointer-events-none"
+                    className="absolute left-36 right-0 border-t border-gray-100 pointer-events-none"
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
@@ -805,7 +686,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                 {/* === 条件渲染：缩略图 OR 事件详情 === */}
                 {thumbnailConfig.enabled ? (
                   /* 缩略图视图 */
-                  <div className="absolute left-40 right-3 xl:left-44 xl:right-[84px] top-0 bottom-0 z-[1]">
+                  <div className="absolute left-36 right-0 top-0 bottom-0 z-[1]">
                     {thumbnailData.map((block) => (
                       <ThumbnailBlock
                         key={block.start_hour}
@@ -824,7 +705,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                   /* 事件详情视图 */
                   <>
                     {!activityLogs.some((log) => log.duration >= minDurationFilter * 60) && (
-                      <div className="sticky top-1/3 text-center text-slate-400 text-sm p-5">
+                      <div className="sticky top-1/3 text-center text-slate-400 text-sm p-5 pointer-events-none">
                         <Monitor className="mx-auto mb-2" />
                         {activityLogs.length ? '没有符合时长过滤条件的活动' : '该日期暂无活动记录'}
                       </div>
@@ -848,7 +729,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                             return (
                               <div
                                 key={hour}
-                                className="absolute left-40 right-3 xl:left-44 xl:right-[84px]"
+                                className="absolute left-36 right-4 z-[1] pointer-events-none"
                                 style={{
                                   top: `${hour * HOUR_HEIGHT}px`,
                                   height: `${HOUR_HEIGHT}px`,
@@ -869,7 +750,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                                       <button
                                         aria-label={log.app + ' ' + log.title + ' ' + clock(log.started_at)}
                                         key={`${log.id}-${hour}`}
-                                        className={`absolute top-1 bottom-1 rounded border cursor-pointer transition-all overflow-hidden ${
+                                        className={`pointer-events-auto absolute top-1 bottom-1 rounded border cursor-pointer transition-all overflow-hidden ${
                                           isSelected ? 'ring-2 ring-indigo-300 z-20' : isHovered ? 'z-10' : ''
                                         }`}
                                         style={{
@@ -1217,6 +1098,11 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
       )}
       {blockModal && (
         <TimeBlockModal
+          key={
+            blockModal.mode === 'edit'
+              ? blockModal.block.id
+              : `create-${blockModal.initial.startClock}-${blockModal.initial.endClock}`
+          }
           mode={blockModal.mode}
           day={currentDate}
           initial={blockModal.initial}

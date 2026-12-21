@@ -21,8 +21,16 @@ enum TimeBlockEditorMode: Identifiable, Sendable {
     }
 }
 
-/// Simplified 3-field Time Block editor sheet: 内容 (1..200) + 时间 (start/end + quick duration chips) + 颜色 (10 soft pastels).
+/// Simplified 3-field Time Block editor sheet:
+/// - 内容 (1..200) with familiar `keyboard.chevron.compact.down` dismiss button (matching Diary & Mood)
+/// - 时间 (sleek unified `HH:MM → HH:MM` bar with inline collapsible Chinese wheel picker + quick duration chips)
+/// - 颜色 (10 compact soft pastel swatches)
 struct TimeBlockEditorSheet: View {
+    private enum ActiveTimeField {
+        case start
+        case end
+    }
+
     @ObservedObject var store: AppStore
     let mode: TimeBlockEditorMode
     let onSaved: (String) -> Void
@@ -33,11 +41,14 @@ struct TimeBlockEditorSheet: View {
     @State private var endDate: Date
     @State private var endIsMidnight24: Bool
     @State private var selectedColorHex: String
+    @State private var activeTimeField: ActiveTimeField?
     @State private var errorMessage: String?
     @State private var confirmingDelete = false
     @State private var isSubmitting = false
+    @FocusState private var isContentFocused: Bool
 
     private var palette: LifePrismPalette { store.palette }
+    private var isDark: Bool { palette.phase.isDark }
 
     private var isEdit: Bool {
         if case .edit = mode { return true }
@@ -124,189 +135,15 @@ struct TimeBlockEditorSheet: View {
         TimeBlockSwatch.resolve(selectedColorHex)
     }
 
-    private let swatchColumns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 5)
+    private let swatchColumns = Array(repeating: GridItem(.flexible(), spacing: 9), count: 5)
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // 1. 内容
-                    VStack(alignment: .leading, spacing: 7) {
-                        HStack {
-                            Text("内容")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundColor(palette.ink)
-                            Spacer()
-                            Text("\(content.unicodeScalars.count)/200")
-                                .font(.system(size: 12))
-                                .foregroundColor(content.unicodeScalars.count > 200 ? palette.danger : palette.mute)
-                                .monospacedDigit()
-                        }
-
-                        ZStack(alignment: .topLeading) {
-                            if content.isEmpty {
-                                Text("输入这段时间在做什么…")
-                                    .font(.system(size: 15))
-                                    .foregroundColor(palette.mute.opacity(0.65))
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 12)
-                                    .allowsHitTesting(false)
-                            }
-                            TextEditor(text: $content)
-                                .font(.system(size: 15))
-                                .foregroundColor(palette.ink)
-                                .frame(minHeight: 74, maxHeight: 110)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .scrollContentBackground(.hidden)
-                                .onChange(of: content) { newValue in
-                                    errorMessage = nil
-                                    if newValue.unicodeScalars.count > 200 {
-                                        content = String(newValue.unicodeScalars.prefix(200))
-                                    }
-                                }
-                        }
-                        .background(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .fill(palette.card)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                        .stroke(palette.line, lineWidth: 1)
-                                )
-                        )
-                    }
-
-                    // 2. 时间
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack {
-                            Text("时间（\(mode.dateString)）")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundColor(palette.ink)
-                            Spacer()
-                            Text(durationLabel)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(endMinutes > startMinutes ? palette.brand : palette.danger)
-                                .monospacedDigit()
-                        }
-
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("开始")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(palette.mute)
-                                DatePicker(
-                                    "",
-                                    selection: $startDate,
-                                    displayedComponents: .hourAndMinute
-                                )
-                                .labelsHidden()
-                                .onChange(of: startDate) { _ in
-                                    errorMessage = nil
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.card)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(palette.line, lineWidth: 1)
-                                    )
-                            )
-
-                            Image(systemName: "arrow.right")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundColor(palette.mute)
-
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("结束")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(palette.mute)
-                                if endIsMidnight24 {
-                                    Button {
-                                        endIsMidnight24 = false
-                                    } label: {
-                                        Text("24:00")
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .monospacedDigit()
-                                            .foregroundColor(palette.ink)
-                                            .frame(height: 34)
-                                    }
-                                    .buttonStyle(.plain)
-                                } else {
-                                    DatePicker(
-                                        "",
-                                        selection: $endDate,
-                                        displayedComponents: .hourAndMinute
-                                    )
-                                    .labelsHidden()
-                                    .onChange(of: endDate) { _ in
-                                        errorMessage = nil
-                                    }
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 8)
-                            .padding(.horizontal, 10)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.card)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(palette.line, lineWidth: 1)
-                                    )
-                            )
-                        }
-
-                        HStack(spacing: 8) {
-                            quickDurationButton(title: "+30分", minutes: 30)
-                            quickDurationButton(title: "+1小时", minutes: 60)
-                            quickDurationButton(title: "+2小时", minutes: 120)
-                        }
-                    }
-
-                    // 3. 颜色
-                    VStack(alignment: .leading, spacing: 9) {
-                        HStack {
-                            Text("颜色")
-                                .font(.system(size: 13.5, weight: .semibold))
-                                .foregroundColor(palette.ink)
-                            Spacer()
-                            Text(selectedSwatch.name)
-                                .font(.system(size: 12.5))
-                                .foregroundColor(palette.mute)
-                        }
-
-                        LazyVGrid(columns: swatchColumns, spacing: 10) {
-                            ForEach(TimeBlockSwatch.palette) { swatch in
-                                let isSelected = swatch.fillHex == selectedColorHex.lowercased()
-                                Button {
-                                    selectedColorHex = swatch.fillHex
-                                } label: {
-                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                        .fill(Color(lpHex: swatch.fillHex))
-                                        .frame(height: 38)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                                .stroke(
-                                                    isSelected ? palette.ink : Color.black.opacity(0.08),
-                                                    lineWidth: isSelected ? 2.5 : 1
-                                                )
-                                        )
-                                        .overlay(
-                                            Image(systemName: "checkmark")
-                                                .font(.system(size: 13, weight: .bold))
-                                                .foregroundColor(Color(lpHex: swatch.inkHex))
-                                                .opacity(isSelected ? 1 : 0)
-                                        )
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("颜色 \(swatch.name)")
-                            }
-                        }
-                    }
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 16) {
+                    contentSection
+                    timeSection
+                    colorSection
 
                     if let err = errorMessage {
                         Text(err)
@@ -321,81 +158,303 @@ struct TimeBlockEditorSheet: View {
                             )
                     }
 
-                    // Action Footer
-                    HStack(spacing: 10) {
-                        if isEdit {
-                            Button {
-                                if confirmingDelete {
-                                    Task { await performDelete() }
-                                } else {
-                                    confirmingDelete = true
-                                }
-                            } label: {
-                                Label(confirmingDelete ? "确认删除" : "删除", systemImage: "trash")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(palette.danger)
-                                    .padding(.horizontal, 14)
-                                    .frame(height: 44)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .fill(palette.danger.opacity(confirmingDelete ? 0.2 : 0.1))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isSubmitting)
-                        }
-
-                        Spacer()
-
-                        Button("取消", action: onDismiss)
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundColor(palette.mute)
-                            .padding(.horizontal, 14)
-                            .frame(height: 44)
-                            .disabled(isSubmitting)
-
-                        Button {
-                            Task { await performSave() }
-                        } label: {
-                            Group {
-                                if isSubmitting {
-                                    ProgressView()
-                                        .tint(palette.onBrand)
-                                } else {
-                                    Text("保存")
-                                        .font(.system(size: 15, weight: .semibold))
-                                }
-                            }
-                            .foregroundColor(palette.onBrand)
-                            .frame(minWidth: 84)
-                            .frame(height: 44)
-                            .padding(.horizontal, 16)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.brand)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isSubmitting)
-                    }
-                    .padding(.top, 4)
+                    bottomActions
                 }
-                .padding(18)
+                .padding(.horizontal, 18)
+                .padding(.top, 12)
+                .padding(.bottom, 22)
             }
+            .scrollDismissesKeyboard(.interactively)
             .background(palette.base.ignoresSafeArea())
             .navigationTitle(isEdit ? "编辑时段记录" : "新建时段记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭", action: onDismiss)
-                        .disabled(isSubmitting)
+                    Button("取消") {
+                        isContentFocused = false
+                        onDismiss()
+                    }
+                    .disabled(isSubmitting)
+                }
+
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        isContentFocused = false
+                        Task { await performSave() }
+                    } label: {
+                        if isSubmitting {
+                            ProgressView()
+                        } else {
+                            Text("保存")
+                                .fontWeight(.semibold)
+                        }
+                    }
+                    .disabled(isSubmitting)
+                }
+
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button {
+                        isContentFocused = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 17))
+                            .foregroundColor(palette.ink)
+                    }
+                    .accessibilityLabel("收起键盘")
                 }
             }
         }
     }
 
+    // MARK: - 1. 内容
+
+    private var contentSection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
+                Text("内容")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(palette.ink)
+                Spacer()
+                Text("\(content.unicodeScalars.count)/200")
+                    .font(.system(size: 12))
+                    .foregroundColor(content.unicodeScalars.count > 200 ? palette.danger : palette.mute)
+                    .monospacedDigit()
+                if isContentFocused {
+                    Button {
+                        isContentFocused = false
+                    } label: {
+                        Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundColor(palette.brand)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule(style: .continuous).fill(palette.soft))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起键盘")
+                }
+            }
+
+            ZStack(alignment: .topLeading) {
+                if content.isEmpty {
+                    Text("输入这段时间在做什么…")
+                        .font(.system(size: 15))
+                        .foregroundColor(palette.mute.opacity(0.65))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 11)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $content)
+                    .focused($isContentFocused)
+                    .font(.system(size: 15))
+                    .foregroundColor(palette.ink)
+                    .frame(minHeight: 68, maxHeight: 96)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .scrollContentBackground(.hidden)
+                    .onChange(of: content) { newValue in
+                        errorMessage = nil
+                        if newValue.unicodeScalars.count > 200 {
+                            content = String(newValue.unicodeScalars.prefix(200))
+                        }
+                    }
+                    .onChange(of: isContentFocused) { focused in
+                        if focused {
+                            activeTimeField = nil
+                        }
+                    }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 13, style: .continuous)
+                    .fill(palette.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            .stroke(isContentFocused ? palette.brand.opacity(0.6) : palette.line, lineWidth: isContentFocused ? 1.2 : 1)
+                    )
+            )
+        }
+    }
+
+    // MARK: - 2. 时间 (Unified Sleek Bar + Collapsible Wheel Picker)
+
+    private var timeSection: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text("时间（\(mode.dateString)）")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(palette.ink)
+                Spacer()
+                Text(durationLabel)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(endMinutes > startMinutes ? palette.brand : palette.danger)
+                    .monospacedDigit()
+            }
+
+            // Unified single-surface time range bar
+            HStack(spacing: 0) {
+                timeSlotButton(
+                    caption: "开始",
+                    clockText: TimeFormatting.clockHHMM(minutes: Double(startMinutes)),
+                    isActive: activeTimeField == .start
+                ) {
+                    isContentFocused = false
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        activeTimeField = (activeTimeField == .start) ? nil : .start
+                    }
+                }
+
+                Image(systemName: "arrow.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(palette.mute.opacity(0.7))
+                    .padding(.horizontal, 6)
+
+                timeSlotButton(
+                    caption: "结束",
+                    clockText: TimeFormatting.clockHHMM(minutes: Double(endMinutes)),
+                    isActive: activeTimeField == .end
+                ) {
+                    isContentFocused = false
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        activeTimeField = (activeTimeField == .end) ? nil : .end
+                    }
+                }
+            }
+            .padding(5)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(palette.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(palette.line, lineWidth: 1)
+                    )
+            )
+
+            // Inline wheel picker (no ugly nested compact gray pill!)
+            if let field = activeTimeField {
+                VStack(spacing: 4) {
+                    HStack {
+                        Text(field == .start ? "调整开始时间" : "调整结束时间")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(palette.mute)
+                        Spacer()
+                        if field == .end {
+                            Button {
+                                endIsMidnight24.toggle()
+                                errorMessage = nil
+                            } label: {
+                                Text("24:00")
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(endIsMidnight24 ? palette.onBrand : palette.brand)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(
+                                        Capsule(style: .continuous)
+                                            .fill(endIsMidnight24 ? palette.brand : palette.soft)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                activeTimeField = nil
+                            }
+                        } label: {
+                            Text("完成")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(palette.brand)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+
+                    if field == .start {
+                        DatePicker(
+                            "开始时间",
+                            selection: $startDate,
+                            displayedComponents: .hourAndMinute
+                        )
+                        .datePickerStyle(.wheel)
+                        .labelsHidden()
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                        .frame(height: 148)
+                        .clipped()
+                        .onChange(of: startDate) { _ in
+                            errorMessage = nil
+                        }
+                    } else {
+                        DatePicker(
+                            "结束时间",
+                            selection: Binding(
+                                get: { endDate },
+                                set: { newVal in
+                                    endIsMidnight24 = false
+                                    endDate = newVal
+                                    errorMessage = nil
+                                }
+                            ),
+                            displayedComponents: .hourAndMinute
+                        )
+                        .datePickerStyle(.wheel)
+                        .labelsHidden()
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                        .frame(height: 148)
+                        .clipped()
+                        .opacity(endIsMidnight24 ? 0.45 : 1)
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(palette.card)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(palette.brand.opacity(0.28), lineWidth: 1)
+                        )
+                )
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+
+            HStack(spacing: 8) {
+                quickDurationButton(title: "+30分", minutes: 30)
+                quickDurationButton(title: "+1小时", minutes: 60)
+                quickDurationButton(title: "+2小时", minutes: 120)
+            }
+        }
+    }
+
+    private func timeSlotButton(
+        caption: String,
+        clockText: String,
+        isActive: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text(caption)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(isActive ? palette.brand : palette.mute)
+                Text(clockText)
+                    .font(.system(size: 21, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundColor(isActive ? palette.brand : palette.ink)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(isActive ? palette.soft : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func quickDurationButton(title: String, minutes: Int) -> some View {
         Button {
+            isContentFocused = false
             let nextEnd = min(1440, startMinutes + minutes)
             if nextEnd >= 1440 {
                 endIsMidnight24 = true
@@ -409,18 +468,119 @@ struct TimeBlockEditorSheet: View {
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundColor(palette.ink)
                 .frame(maxWidth: .infinity)
-                .frame(height: 34)
+                .frame(height: 32)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(palette.card)
                         .overlay(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .stroke(palette.line, lineWidth: 1)
+                                .stroke(palette.line, lineWidth: 0.9)
                         )
                 )
         }
         .buttonStyle(.plain)
     }
+
+    // MARK: - 3. 颜色
+
+    private var colorSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("颜色")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundColor(palette.ink)
+                Spacer()
+                Text(selectedSwatch.name)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(palette.mute)
+            }
+
+            LazyVGrid(columns: swatchColumns, spacing: 9) {
+                ForEach(TimeBlockSwatch.palette) { swatch in
+                    let isSelected = swatch.fillHex == selectedColorHex.lowercased()
+                    Button {
+                        isContentFocused = false
+                        selectedColorHex = swatch.fillHex
+                    } label: {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color(lpHex: swatch.fillHex))
+                            .frame(height: 34)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(
+                                        isSelected ? palette.ink : Color.black.opacity(isDark ? 0.16 : 0.08),
+                                        lineWidth: isSelected ? 2.2 : 0.8
+                                    )
+                            )
+                            .overlay(
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 12.5, weight: .bold))
+                                    .foregroundColor(Color(lpHex: swatch.inkHex))
+                                    .opacity(isSelected ? 1 : 0)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("颜色 \(swatch.name)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Bottom Actions
+
+    private var bottomActions: some View {
+        HStack(spacing: 10) {
+            if isEdit {
+                Button {
+                    isContentFocused = false
+                    if confirmingDelete {
+                        Task { await performDelete() }
+                    } else {
+                        confirmingDelete = true
+                    }
+                } label: {
+                    Label(confirmingDelete ? "确认删除" : "删除", systemImage: "trash")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(palette.danger)
+                        .padding(.horizontal, 14)
+                        .frame(height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.danger.opacity(confirmingDelete ? 0.2 : 0.1))
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(isSubmitting)
+            }
+
+            Button {
+                isContentFocused = false
+                Task { await performSave() }
+            } label: {
+                Group {
+                    if isSubmitting {
+                        ProgressView()
+                            .tint(palette.onBrand)
+                    } else {
+                        Text(isEdit ? "保存修改" : "保存")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                }
+                .foregroundColor(palette.onBrand)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.brand)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(isSubmitting)
+        }
+        .padding(.top, 2)
+    }
+
+    // MARK: - Persistence
 
     private func performSave() async {
         let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)

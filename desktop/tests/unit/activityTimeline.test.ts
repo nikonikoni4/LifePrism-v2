@@ -6,7 +6,13 @@ import { expect, it } from 'vitest';
 import { asLog, blocks, groupLogsByHour, hourAt } from '@renderer/features/activity/timelineModel';
 import { activityCommand } from '@bridge/activity';
 import { timeBlocksCommand } from '@bridge/timeBlocks';
-import { layoutTimeBlocksForDay } from '@renderer/features/activity/timeBlockModel';
+import {
+  TIME_BLOCK_PALETTE,
+  hexToRgba,
+  layoutTimeBlocksForDay,
+  snapYToMinutes,
+} from '@renderer/features/activity/timeBlockModel';
+import { requestTimeBlocks } from '@renderer/platform/timeBlocksAdapter';
 
 it('counts only the visible part of a cross-midnight record, once per hour', () => {
   const day = '2026-12-16';
@@ -244,4 +250,30 @@ it('validates timeBlocks IPC commands and packs overlapping blocks into non-coll
     lane: 0,
     laneCount: 1,
   });
+});
+
+it('provides a 10-color pastel palette, 50% wash rgba conversion, 5-minute snapping, and stale-preload error guard', async () => {
+  expect(TIME_BLOCK_PALETTE).toHaveLength(10);
+  for (const swatch of TIME_BLOCK_PALETTE) {
+    expect(swatch.fill).toMatch(/^#[0-9a-f]{6}$/);
+  }
+  expect(hexToRgba('#a5f3fc', 0.5)).toBe('rgba(165, 243, 252, 0.5)');
+  expect(hexToRgba('not-hex', 0.5)).toBe('not-hex');
+
+  expect(snapYToMinutes(0, 100, 5)).toBe(0);
+  expect(snapYToMinutes(908, 100, 5)).toBe(545); // 09:05
+  expect(snapYToMinutes(950, 100, 5)).toBe(570); // 09:30
+  expect(snapYToMinutes(2400, 100, 5)).toBe(23 * 60 + 55);
+  expect(snapYToMinutes(2400, 100, 5, 24 * 60)).toBe(24 * 60);
+
+  const prevBridge = window.lifeprism;
+  try {
+    // Simulate stale Electron preload where timeBlocks is not exposed yet
+    window.lifeprism = {} as typeof window.lifeprism;
+    await expect(
+      requestTimeBlocks({ kind: 'list', data: { start: 0, end: 86_400_000 } }),
+    ).rejects.toThrow('请重启 LifePrism 桌面应用后再试');
+  } finally {
+    window.lifeprism = prevBridge;
+  }
 });

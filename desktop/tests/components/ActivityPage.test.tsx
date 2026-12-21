@@ -391,13 +391,39 @@ describe('Computer activity', () => {
     show();
     expect(screen.getByText('时间')).toBeInTheDocument();
     expect(screen.queryByText('电脑监控')).toBeNull();
+    // Top toolbar must stay clean single-row without an extra "+ 新建时段记录" button
+    expect(screen.queryByRole('button', { name: '新建时段记录' })).toBeNull();
 
-    // Create a 时段记录 via the top button (3 simplified fields: content, time, color)
-    fireEvent.click(await screen.findByRole('button', { name: '新建时段记录' }));
+    // Empty hint is visible in the left label column before hovering
+    const labelArea = await screen.findByTestId('time-blocks-label-area');
+    expect(screen.getByText(/移动到此处/)).toBeInTheDocument();
+    expect(screen.getByText(/添加时段记录/)).toBeInTheDocument();
+
+    // Hover in the left label column at y=950 (09:30 with 100px/h) -> small HH:MM + pill appears
+    vi.spyOn(labelArea, 'getBoundingClientRect').mockReturnValue({
+      x: 64,
+      y: 0,
+      top: 0,
+      left: 64,
+      width: 80,
+      height: 2400,
+      right: 144,
+      bottom: 2400,
+      toJSON: () => ({}),
+    });
+    fireEvent.mouseMove(labelArea, { clientX: 80, clientY: 950 });
+    const hoverAddBtn = await screen.findByRole('button', { name: '在 09:30 添加时段记录' });
+    expect(hoverAddBtn).toHaveTextContent('09:30');
+    expect(screen.queryByText(/移动到此处/)).toBeNull();
+
+    // Click hover capsule -> opens simplified 3-field modal with 09:30 -> 10:30 prefilled
+    fireEvent.click(hoverAddBtn);
     const createDialog = await screen.findByRole('dialog', { name: '新建时段记录' });
     expect(within(createDialog).queryByText('绑定待办')).toBeNull();
     expect(within(createDialog).queryByText('子分类')).toBeNull();
-    fireEvent.change(within(createDialog).getByPlaceholderText('输入这段时间在做什么…'), {
+    expect((within(createDialog).getByLabelText('开始时间') as HTMLInputElement).value).toBe('09:30');
+    expect((within(createDialog).getByLabelText('结束时间') as HTMLInputElement).value).toBe('10:30');
+    fireEvent.change(within(createDialog).getByPlaceholderText('输入活动描述...'), {
       target: { value: '咖啡馆阅读' },
     });
     fireEvent.click(within(createDialog).getByRole('button', { name: '颜色 晴空青' }));
@@ -405,19 +431,22 @@ describe('Computer activity', () => {
 
     const blockBtn = await screen.findByRole('button', { name: '时段记录 咖啡馆阅读' });
     expect(blockBtn).toBeInTheDocument();
+    const bandEl = screen.getByTestId('time-block-band-tb-1');
+    expect(bandEl.style.backgroundColor).toBe('rgba(165, 243, 252, 0.5)');
+    expect(bandEl.style.borderLeft).toContain('3px solid');
 
-    // Edit existing 时段记录
+    // Edit existing 时段记录 via left label click
     fireEvent.click(blockBtn);
     const editDialog = await screen.findByRole('dialog', { name: '编辑时段记录' });
-    fireEvent.change(within(editDialog).getByPlaceholderText('输入这段时间在做什么…'), {
+    fireEvent.change(within(editDialog).getByPlaceholderText('输入活动描述...'), {
       target: { value: '咖啡馆精读 ACT' },
     });
     fireEvent.click(within(editDialog).getByRole('button', { name: '保存' }));
     const editedBtn = await screen.findByRole('button', { name: '时段记录 咖啡馆精读 ACT' });
     expect(editedBtn).toBeInTheDocument();
 
-    // Delete with two-step confirm
-    fireEvent.click(editedBtn);
+    // Click background color band to edit and delete with two-step inline confirm
+    fireEvent.click(screen.getByTestId('time-block-band-tb-1'));
     const delDialog = await screen.findByRole('dialog', { name: '编辑时段记录' });
     fireEvent.click(within(delDialog).getByRole('button', { name: '删除' }));
     fireEvent.click(within(delDialog).getByRole('button', { name: '确认删除' }));

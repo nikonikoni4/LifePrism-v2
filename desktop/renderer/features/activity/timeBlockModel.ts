@@ -10,17 +10,44 @@ export interface TimeBlockColorSwatch {
 }
 
 export const TIME_BLOCK_PALETTE: readonly TimeBlockColorSwatch[] = [
-  { id: 'rose', name: '樱花粉', fill: '#fecdd3', accent: '#e11d48', ink: '#881337' },
-  { id: 'peach', name: '暖杏橙', fill: '#fed7aa', accent: '#ea580c', ink: '#7c2d12' },
-  { id: 'amber', name: '浅鹅黄', fill: '#fef08a', accent: '#ca8a04', ink: '#713f12' },
-  { id: 'lime', name: '嫩芽绿', fill: '#bbf7d0', accent: '#16a34a', ink: '#14532d' },
-  { id: 'mint', name: '薄荷绿', fill: '#a7f3d0', accent: '#059669', ink: '#064e3b' },
-  { id: 'cyan', name: '晴空青', fill: '#a5f3fc', accent: '#0891b2', ink: '#164e63' },
-  { id: 'sky', name: '淡天蓝', fill: '#bfdbfe', accent: '#2563eb', ink: '#1e3a8a' },
-  { id: 'indigo', name: '薰衣草', fill: '#c7d2fe', accent: '#4f46e5', ink: '#312e81' },
-  { id: 'violet', name: '丁香紫', fill: '#e9d5ff', accent: '#9333ea', ink: '#581c87' },
-  { id: 'pink', name: '蔷薇粉', fill: '#fbcfe8', accent: '#db2777', ink: '#831843' },
+  { id: 'red', name: '樱桃粉', fill: '#fecaca', accent: '#ef4444', ink: '#7f1d1d' },
+  { id: 'orange', name: '暖杏橙', fill: '#fed7aa', accent: '#f97316', ink: '#7c2d12' },
+  { id: 'yellow', name: '浅鹅黄', fill: '#fef08a', accent: '#eab308', ink: '#713f12' },
+  { id: 'lime', name: '青柠绿', fill: '#d9f99d', accent: '#84cc16', ink: '#365314' },
+  { id: 'green', name: '薄荷绿', fill: '#bbf7d0', accent: '#22c55e', ink: '#14532d' },
+  { id: 'cyan', name: '晴空青', fill: '#a5f3fc', accent: '#06b6d4', ink: '#164e63' },
+  { id: 'blue', name: '淡天蓝', fill: '#bfdbfe', accent: '#3b82f6', ink: '#1e3a8a' },
+  { id: 'violet', name: '薰衣草', fill: '#c4b5fd', accent: '#8b5cf6', ink: '#4c1d95' },
+  { id: 'fuchsia', name: '丁香紫', fill: '#f5d0fe', accent: '#d946ef', ink: '#701a75' },
+  { id: 'pink', name: '蔷薇粉', fill: '#fbcfe8', accent: '#ec4899', ink: '#831843' },
 ];
+
+export function getRandomTimeBlockColor(): string {
+  const index = Math.floor(Math.random() * TIME_BLOCK_PALETTE.length);
+  return TIME_BLOCK_PALETTE[index]?.fill ?? TIME_BLOCK_PALETTE[0]!.fill;
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (!match) return hex;
+  const r = parseInt(match[1]!, 16);
+  const g = parseInt(match[2]!, 16);
+  const b = parseInt(match[3]!, 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+export function snapYToMinutes(
+  relativeY: number,
+  hourHeight: number,
+  stepMinutes = 5,
+  maxMinutes = 24 * 60 - stepMinutes,
+): number {
+  if (hourHeight <= 0) return 0;
+  const clampedY = Math.max(0, Math.min(24 * hourHeight, relativeY));
+  const rawMins = (clampedY / hourHeight) * 60;
+  const snapped = Math.round(rawMins / stepMinutes) * stepMinutes;
+  return Math.max(0, Math.min(maxMinutes, snapped));
+}
 
 export function resolveTimeBlockSwatch(hex: string): TimeBlockColorSwatch {
   const lower = hex.trim().toLowerCase();
