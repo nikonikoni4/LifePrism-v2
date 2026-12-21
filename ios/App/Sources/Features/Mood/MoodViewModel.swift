@@ -1,5 +1,5 @@
+import Combine
 import Foundation
-import LifePrismAdapters
 import LifePrismInfra
 import LifePrismShared
 import MediaContext
@@ -13,19 +13,9 @@ private struct MoodLoadPayload: Sendable {
     let factors: [MoodFactor]
 }
 
-private struct MoodDraftMediaLoad: Sendable {
+private struct MoodMediaLoad: Sendable {
     let items: [MediaAttachment]
     let blobs: LocalBlobStore
-}
-
-private struct MoodTimelineMediaLoad: Sendable {
-    let byEntry: [String: [MediaAttachment]]
-    let blobs: LocalBlobStore
-}
-
-private struct MoodDecodedMediaResult: Sendable {
-    let thumbs: [String: UIImage]
-    let present: Set<String>
 }
 
 @MainActor
@@ -43,17 +33,15 @@ final class MoodViewModel: ObservableObject {
     @Published var selectedWords: [String] = []
     @Published var selectedFactors: [String] = []
     @Published var note: String = ""
+    @Published var writing = false
     @Published var occurredAtDate: Date = Date()
     @Published var occurredAtTouched: Bool = false
     @Published private(set) var editingEntry: MoodEntry?
     @Published private(set) var draftEntryId: String = UUIDv7Generator.shared.next()
-    @Published private(set) var draftAttachments: [MediaAttachment] = []
-    @Published private(set) var draftThumbnails: [String: UIImage] = [:]
-    @Published private(set) var draftLocalPresentShas: Set<String> = []
-    @Published private(set) var entryAttachments: [String: [MediaAttachment]] = [:]
-    @Published private(set) var entryThumbnails: [String: UIImage] = [:]
-    @Published private(set) var entryLocalPresentShas: Set<String> = []
-    @Published var isAttachingPhoto: Bool = false
+    @Published private(set) var draftGallery = MediaGallery<UIImage>()
+    @Published private(set) var isAttachingPhoto = false
+    private var mediaSubscription: AnyCancellable?
+    private weak var draftRefresh: JournalMediaRefresh?
 
     // Timeline Filter State
     @Published var filterDate: String
@@ -70,6 +58,7 @@ final class MoodViewModel: ObservableObject {
     }
 
     func prepareNewEntry(day: String?) {
+        writing = false
         occurredAtDate = Date()
         occurredAtTouched = false
         errorBanner = nil
@@ -87,7 +76,7 @@ final class MoodViewModel: ObservableObject {
 
     var hasDraft: Bool {
         editingEntry != nil || !selectedWords.isEmpty || !selectedFactors.isEmpty
-            || !note.isEmpty || !draftAttachments.isEmpty
+            || !note.isEmpty || !draftGallery.items.isEmpty
     }
 
     var clampedScoreInt: Int64 {
@@ -135,6 +124,14 @@ final class MoodViewModel: ObservableObject {
     }
 
     func load(store: AppStore) async {
+        if mediaSubscription == nil {
+            mediaSubscription = store.journalMediaChanges.sink { [weak self] change in
+                guard let self, change.item.ownerType == "mood_entry",
+                      change.item.ownerId == self.activeMediaOwnerId else { return }
+                self.draftRefresh?.changes.append(change)
+                change.apply(to: &self.draftGallery)
+            }
+        }
         isLoading = true
         defer { isLoading = false }
         do {
@@ -148,8 +145,9 @@ final class MoodViewModel: ObservableObject {
             self.factors = payload.factors
             self.entries = payload.entries
             self.errorBanner = nil
-            await reloadDraftAttachments(store: store)
-            await reloadTimelineAttachments(entries: payload.entries, store: store)
+            if editingEntry != nil || !draftGallery.items.isEmpty {
+                await reloadDraftAttachments(store: store)
+            }
         } catch {
             self.errorBanner = error.localizedDescription
             store.logs.append("Mood load error: \(error.localizedDescription)")
@@ -245,10 +243,10 @@ final class MoodViewModel: ObservableObject {
 
     func beginEditing(_ entry: MoodEntry, store: AppStore) async {
         await cleanupAbandonedDraftMediaIfNeeded(store: store)
-        draftAttachments = []
-        draftThumbnails = [:]
-        draftLocalPresentShas = []
+        draftRefresh = nil
+        draftGallery = MediaGallery()
         editingEntry = entry
+        writing = true
         score = Double(entry.score)
         selectedWords = entry.moodWords
         selectedFactors = entry.factors
@@ -397,152 +395,59 @@ final class MoodViewModel: ObservableObject {
 
     // MARK: - Mood Media Attachments
 
-    func attachDraftPhoto(rawData: Data, store: AppStore) async {
-        await attachDraftPhotos(rawDataList: [rawData], store: store)
-    }
-
-    func attachDraftPhotos(rawDataList: [Data], store: AppStore) async {
-        guard !rawDataList.isEmpty else { return }
+    func attachDraftPhotos(_ sources: [JournalPhotoSource], store: AppStore) async {
+        guard !isAttachingPhoto, !isSaving else { return }
         let ownerId = activeMediaOwnerId
         isAttachingPhoto = true
         defer { isAttachingPhoto = false }
-        var addedCount = 0
-        for rawData in rawDataList {
-            do {
-                let compressed = try await Task.detached(priority: .userInitiated) {
-                    try ImageCompressor.compressToJPEG(data: rawData)
-                }.value
-                try await store.runOnStorageVoid { c in
-                    _ = try c.media.attachBytes(
-                        ownerType: "mood_entry",
-                        ownerId: ownerId,
-                        data: compressed,
-                        mediaKind: .image,
-                        ext: "jpg",
-                        mimeType: "image/jpeg"
-                    )
-                }
-                addedCount += 1
-            } catch {
-                errorBanner = error.localizedDescription
-            }
-        }
-        if addedCount > 0 {
-            await store.notifyLocalMutation(blobsChanged: true)
-            await reloadDraftAttachments(store: store)
+        if let error = await JournalMediaEditor.add(sources, ownerType: "mood_entry", ownerId: ownerId, size: 1000, store: store),
+           activeMediaOwnerId == ownerId {
+            errorBanner = error
         }
     }
 
-    func deleteDraftMedia(id: String, store: AppStore) async {
+    func deleteDraftMedia(_ item: MediaAttachment, store: AppStore) async {
+        guard !isAttachingPhoto, !isSaving, item.ownerId == activeMediaOwnerId else { return }
+        isAttachingPhoto = true
+        defer { isAttachingPhoto = false }
         do {
-            try await store.runOnStorageVoid { c in
-                _ = try c.media.deleteMedia(id: id)
-            }
-            await store.notifyLocalMutation(blobsChanged: true)
-            await reloadDraftAttachments(store: store)
+            try await JournalMediaEditor.remove(item, store: store)
         } catch {
             errorBanner = error.localizedDescription
         }
     }
 
-    func reloadDraftAttachments(store: AppStore) async {
+    private func reloadDraftAttachments(store: AppStore) async {
         let ownerId = activeMediaOwnerId
+        let refresh = JournalMediaRefresh()
+        draftRefresh = refresh
         do {
-            let loaded: MoodDraftMediaLoad = try await store.runOnStorage { c in
-                let list = try c.media.listActiveMedia(ownerType: "mood_entry", ownerId: ownerId)
-                return MoodDraftMediaLoad(items: list, blobs: c.mediaBlobs)
-            }
-            let items = loaded.items
-            let blobs = loaded.blobs
-            let decoded: MoodDecodedMediaResult = await Task.detached(priority: .userInitiated) {
-                var out: [String: UIImage] = [:]
-                var present = Set<String>()
-                for att in items {
-                    guard (try? blobs.has(att.sha256)) == true else { continue }
-                    present.insert(att.sha256)
-                    if att.mediaKind == .image, out[att.sha256] == nil {
-                        if let url = try? blobs.blobURL(for: att.sha256),
-                           let img = ImageThumbnailLoader.loadThumbnail(at: url, maxPixelSize: 900)
-                        {
-                            out[att.sha256] = img
-                        }
-                    }
-                }
-                return MoodDecodedMediaResult(thumbs: out, present: present)
-            }.value
-            guard activeMediaOwnerId == ownerId else { return }
-            self.draftAttachments = items
-            self.draftThumbnails = decoded.thumbs
-            self.draftLocalPresentShas = decoded.present
+            let result = try await Self.loadGallery(ownerId: ownerId, cached: draftGallery.previews, store: store)
+            guard activeMediaOwnerId == ownerId, draftRefresh === refresh else { return }
+            draftGallery = refresh.merging(result)
+        } catch is CancellationError {
+            return
         } catch {
             store.logs.append("Load mood media error: \(error.localizedDescription)")
         }
     }
 
-    func reloadTimelineAttachments(entries: [MoodEntry], store: AppStore) async {
-        let targetIds = Array(entries.prefix(80)).map(\.id)
-        guard !targetIds.isEmpty else {
-            self.entryAttachments = [:]
-            self.entryThumbnails = [:]
-            self.entryLocalPresentShas = []
-            return
+    static func loadGallery(
+        ownerId: String, cached: [String: UIImage], store: AppStore
+    ) async throws -> MediaGallery<UIImage> {
+        let loaded = try await store.runOnStorage { c in
+            let items = try c.media.listActiveMedia(ownerType: "mood_entry", ownerId: ownerId)
+            return MoodMediaLoad(items: items, blobs: c.mediaBlobs)
         }
-        do {
-            let loaded: MoodTimelineMediaLoad = try await store.runOnStorage { c in
-                var map: [String: [MediaAttachment]] = [:]
-                for entryId in targetIds {
-                    let list = try c.media.listActiveMedia(ownerType: "mood_entry", ownerId: entryId)
-                    if !list.isEmpty {
-                        map[entryId] = list
-                    }
-                }
-                return MoodTimelineMediaLoad(byEntry: map, blobs: c.mediaBlobs)
-            }
-            let allAttachments = loaded.byEntry.values.flatMap { $0 }
-            let blobs = loaded.blobs
-            let decoded: MoodDecodedMediaResult = await Task.detached(priority: .userInitiated) {
-                var out: [String: UIImage] = [:]
-                var present = Set<String>()
-                for att in allAttachments {
-                    guard (try? blobs.has(att.sha256)) == true else { continue }
-                    present.insert(att.sha256)
-                    if att.mediaKind == .image, out[att.sha256] == nil {
-                        if let url = try? blobs.blobURL(for: att.sha256),
-                           let img = ImageThumbnailLoader.loadThumbnail(at: url, maxPixelSize: 1000)
-                        {
-                            out[att.sha256] = img
-                        }
-                    }
-                }
-                return MoodDecodedMediaResult(thumbs: out, present: present)
-            }.value
-            self.entryAttachments = loaded.byEntry
-            self.entryThumbnails = decoded.thumbs
-            self.entryLocalPresentShas = decoded.present
-        } catch {
-            store.logs.append("Load mood timeline media error: \(error.localizedDescription)")
-        }
-    }
-
-    func lightboxItems(for entryId: String) -> [PhotoLightboxItem] {
-        let list = entryAttachments[entryId] ?? []
-        return list.compactMap { att in
-            guard att.mediaKind == .image, let img = entryThumbnails[att.sha256] else { return nil }
-            return PhotoLightboxItem(id: att.id, image: img)
-        }
-    }
-
-    func lightboxIndex(for entryId: String, imageAttachmentIndex idx: Int) -> Int {
-        let images = (entryAttachments[entryId] ?? []).filter { $0.mediaKind == .image }
-        guard idx >= 0, idx < images.count else { return 0 }
-        let targetId = images[idx].id
-        return lightboxItems(for: entryId).firstIndex(where: { $0.id == targetId }) ?? 0
+        try Task.checkCancellation()
+        guard !loaded.items.isEmpty else { return MediaGallery() }
+        return await MediaGallery<UIImage>.load(items: loaded.items, blobs: loaded.blobs, cached: cached, size: 1000)
     }
 
     private func resetDraft(cleanUnusedMedia: Bool, store: AppStore) {
         if cleanUnusedMedia {
             let orphanId = draftEntryId
-            let shouldClean = (editingEntry == nil && !draftCommitted && !draftAttachments.isEmpty)
+            let shouldClean = (editingEntry == nil && !draftCommitted && !draftGallery.items.isEmpty)
             if shouldClean {
                 Task {
                     try? await store.runOnStorageVoid { c in
@@ -554,19 +459,19 @@ final class MoodViewModel: ObservableObject {
         editingEntry = nil
         draftEntryId = UUIDv7Generator.shared.next()
         draftCommitted = false
+        writing = false
         selectedWords = []
         selectedFactors = []
         note = ""
         occurredAtDate = Date()
         occurredAtTouched = false
-        draftAttachments = []
-        draftThumbnails = [:]
-        draftLocalPresentShas = []
+        draftRefresh = nil
+        draftGallery = MediaGallery()
         errorBanner = nil
     }
 
     private func cleanupAbandonedDraftMediaIfNeeded(store: AppStore) async {
-        guard editingEntry == nil, !draftCommitted, !draftAttachments.isEmpty else { return }
+        guard editingEntry == nil, !draftCommitted, !draftGallery.items.isEmpty else { return }
         let orphanId = draftEntryId
         try? await store.runOnStorageVoid { c in
             _ = try c.media.softDeleteAllForOwner(ownerType: "mood_entry", ownerId: orphanId)

@@ -247,10 +247,10 @@ struct MoodView: View {
             .accessibilityLabel(soundEnabled ? "关闭环境声" : "开启环境声")
 
             Button {
-                if !vm.occurredAtTouched && vm.editingEntry == nil { vm.occurredAtDate = Date() }
+                if !vm.occurredAtTouched && !vm.hasDraft && !vm.writing { vm.occurredAtDate = Date() }
                 showingComposer = true
             } label: {
-                Text(vm.hasDraft ? "继续记录" : "记录此刻")
+                Text(vm.hasDraft || vm.writing ? "继续记录" : "记录此刻")
                     .font(.system(size: 15, weight: .medium)).tracking(2)
                     .foregroundColor(.white)
                     .frame(width: 132, height: 46)

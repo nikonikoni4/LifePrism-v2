@@ -1,5 +1,6 @@
 import ActivityContext
 import ChatContext
+import Combine
 import DiaryContext
 import Foundation
 import LifePrismAdapters
@@ -121,6 +122,8 @@ final class AppStore: ObservableObject {
     @Published private(set) var currentSyncSeq: Int64 = 0
     @Published private(set) var dataVersion: Int = 0
     @Published private(set) var blobRefreshToken: Int = 0
+    // Local edits carry a single committed row. Sync still invalidates complete snapshots.
+    let journalMediaChanges = PassthroughSubject<JournalMediaChange, Never>()
     @Published private(set) var discoveredHosts: [DiscoveredSyncHost] = []
     @Published private(set) var pairedCredential: PairedHostCredential?
     @Published private(set) var isSyncing: Bool = false
@@ -223,6 +226,11 @@ final class AppStore: ObservableObject {
         if blobsChanged {
             blobRefreshToken += 1
         }
+    }
+
+    func publishMediaChange(_ change: JournalMediaChange, syncSeq: Int64) {
+        journalMediaChanges.send(change)
+        if syncSeq > currentSyncSeq { currentSyncSeq = syncSeq }
     }
 
     // MARK: - Navigation Helpers

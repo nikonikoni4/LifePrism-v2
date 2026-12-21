@@ -1,6 +1,6 @@
+import Combine
 import DiaryContext
 import Foundation
-import LifePrismAdapters
 import LifePrismInfra
 import LifePrismShared
 import MediaContext
@@ -28,11 +28,7 @@ private struct DiaryDayLoadPayload: Sendable {
     let conflicts: [DiaryConflictCopy]
     let attachments: [MediaAttachment]
     let dayMoods: [MoodEntry]
-}
-
-private struct LoadedMediaThumbnails: Sendable {
-    let thumbs: [String: UIImage]
-    let present: Set<String>
+    let blobs: LocalBlobStore
 }
 
 @MainActor
@@ -60,10 +56,11 @@ final class DiaryViewModel: ObservableObject {
     // Archive, Conflicts, Media, Linked Mood
     @Published private(set) var allDiaries: [DiaryEntry] = []
     @Published private(set) var conflicts: [DiaryConflictCopy] = []
-    @Published private(set) var attachments: [MediaAttachment] = []
-    @Published private(set) var thumbnails: [String: UIImage] = [:]
-    @Published private(set) var localPresentShas: Set<String> = []
-    @Published var isAttachingPhoto: Bool = false
+    @Published private(set) var gallery = MediaGallery<UIImage>()
+    @Published private(set) var isAttachingPhoto = false
+    private var mediaSubscription: AnyCancellable?
+    private weak var mediaRefresh: JournalMediaRefresh?
+    var attachments: [MediaAttachment] { gallery.items }
     @Published private(set) var dayMoods: [MoodEntry] = []
 
     private var draftRevision: Int = 0
@@ -97,20 +94,6 @@ final class DiaryViewModel: ObservableObject {
         return streak
     }
 
-    var imageLightboxItems: [PhotoLightboxItem] {
-        attachments.compactMap { att in
-            guard att.mediaKind == .image, let img = thumbnails[att.sha256] else { return nil }
-            return PhotoLightboxItem(id: att.id, image: img)
-        }
-    }
-
-    func lightboxIndex(forImageAttachmentIndex idx: Int) -> Int {
-        let images = attachments.filter { $0.mediaKind == .image }
-        guard idx >= 0, idx < images.count else { return 0 }
-        let targetId = images[idx].id
-        return imageLightboxItems.firstIndex(where: { $0.id == targetId }) ?? 0
-    }
-
     var diariesByDate: [String: DiaryEntry] {
         Dictionary(uniqueKeysWithValues: allDiaries.map { ($0.date, $0) })
     }
@@ -123,6 +106,15 @@ final class DiaryViewModel: ObservableObject {
     }
 
     func load(store: AppStore, forceResetDraft: Bool = false) async {
+        if mediaSubscription == nil {
+            mediaSubscription = store.journalMediaChanges.sink { [weak self] change in
+                guard let self, change.item.ownerType == "diary", change.item.ownerId == self.selectedDate else { return }
+                self.mediaRefresh?.changes.append(change)
+                change.apply(to: &self.gallery)
+            }
+        }
+        let refresh = JournalMediaRefresh()
+        mediaRefresh = refresh
         let targetDate = selectedDate
         let revBefore = draftRevision
         let switchingDay = (loadedDate != targetDate) || forceResetDraft
@@ -130,7 +122,7 @@ final class DiaryViewModel: ObservableObject {
         if switchingDay {
             isLoading = true
         }
-        defer { isLoading = false }
+        defer { if mediaRefresh === refresh { isLoading = false } }
 
         do {
             let payload: DiaryDayLoadPayload = try await store.runOnStorage { c in
@@ -147,14 +139,14 @@ final class DiaryViewModel: ObservableObject {
                     allDiaries: all,
                     conflicts: conflicts,
                     attachments: media,
-                    dayMoods: moods
+                    dayMoods: moods,
+                    blobs: c.mediaBlobs
                 )
             }
 
-            guard utf8Equal(selectedDate, targetDate) else { return }
+            guard utf8Equal(selectedDate, targetDate), mediaRefresh === refresh else { return }
             self.allDiaries = payload.allDiaries
             self.conflicts = payload.conflicts
-            self.attachments = payload.attachments
             self.dayMoods = payload.dayMoods
 
             if switchingDay {
@@ -179,7 +171,12 @@ final class DiaryViewModel: ObservableObject {
                 }
             }
 
-            await loadThumbnails(for: payload.attachments, date: targetDate, store: store)
+            let loaded = await MediaGallery<UIImage>.load(
+                items: payload.attachments, blobs: payload.blobs, cached: gallery.previews, size: 1200
+            )
+            if selectedDate == targetDate && mediaRefresh === refresh {
+                gallery = refresh.merging(loaded)
+            }
         } catch {
             errorBanner = error.localizedDescription
             store.logs.append("Diary load error: \(error.localizedDescription)")
@@ -206,38 +203,6 @@ final class DiaryViewModel: ObservableObject {
         staleConflict = nil
         saveNotice = nil
         errorBanner = nil
-    }
-
-    private func loadThumbnails(for items: [MediaAttachment], date: String, store: AppStore) async {
-        guard !items.isEmpty else {
-            thumbnails = [:]
-            localPresentShas = []
-            return
-        }
-        do {
-            let blobs: LocalBlobStore = try await store.runOnStorage { $0.mediaBlobs }
-            let loaded = await Task.detached(priority: .userInitiated) {
-                var thumbs: [String: UIImage] = [:]
-                var present = Set<String>()
-                for att in items {
-                    guard (try? blobs.has(att.sha256)) == true else { continue }
-                    present.insert(att.sha256)
-                    if att.mediaKind == .image, thumbs[att.sha256] == nil {
-                        if let url = try? blobs.blobURL(for: att.sha256),
-                           let img = ImageThumbnailLoader.loadThumbnail(at: url, maxPixelSize: 1200)
-                        {
-                            thumbs[att.sha256] = img
-                        }
-                    }
-                }
-                return LoadedMediaThumbnails(thumbs: thumbs, present: present)
-            }.value
-            guard utf8Equal(selectedDate, date) else { return }
-            self.thumbnails = loaded.thumbs
-            self.localPresentShas = loaded.present
-        } catch {
-            store.logs.append("Load diary thumbnails error: \(error.localizedDescription)")
-        }
     }
 
     func switchDate(to newDate: String, store: AppStore, startInEdit: Bool? = nil) async {
@@ -395,51 +360,23 @@ final class DiaryViewModel: ObservableObject {
         }
     }
 
-    func attachPhoto(rawData: Data, store: AppStore) async {
-        await attachPhotos(rawDataList: [rawData], store: store)
-    }
-
-    func attachPhotos(rawDataList: [Data], store: AppStore) async {
-        guard !rawDataList.isEmpty else { return }
-        let targetDate = selectedDate
+    func attachPhotos(_ sources: [JournalPhotoSource], store: AppStore) async {
+        guard !isAttachingPhoto, !isSaving, !isLoading else { return }
         isAttachingPhoto = true
         defer { isAttachingPhoto = false }
-        var addedCount = 0
-        for rawData in rawDataList {
-            do {
-                let compressed = try await Task.detached(priority: .userInitiated) {
-                    try ImageCompressor.compressToJPEG(data: rawData)
-                }.value
-                let att: MediaAttachment = try await store.runOnStorage { c in
-                    try c.media.attachBytes(
-                        ownerType: "diary",
-                        ownerId: targetDate,
-                        data: compressed,
-                        mediaKind: .image,
-                        ext: "jpg",
-                        mimeType: "image/jpeg"
-                    )
-                }
-                addedCount += 1
-                store.logs.append("Attached image \(att.sha256.prefix(10))... (\(att.sizeBytes) B) to \(targetDate)")
-            } catch {
-                errorBanner = error.localizedDescription
-                store.logs.append("Attach photo error: \(error.localizedDescription)")
-            }
-        }
-        if addedCount > 0 {
-            await store.notifyLocalMutation(blobsChanged: true)
-            await load(store: store, forceResetDraft: false)
+        let date = selectedDate
+        if let error = await JournalMediaEditor.add(sources, ownerType: "diary", ownerId: date, size: 1200, store: store),
+           selectedDate == date {
+            errorBanner = error
         }
     }
 
-    func deleteMedia(id: String, store: AppStore) async {
+    func deleteMedia(_ item: MediaAttachment, store: AppStore) async {
+        guard !isAttachingPhoto, !isSaving, item.ownerId == selectedDate else { return }
+        isAttachingPhoto = true
+        defer { isAttachingPhoto = false }
         do {
-            try await store.runOnStorageVoid { c in
-                _ = try c.media.deleteMedia(id: id)
-            }
-            await store.notifyLocalMutation(blobsChanged: true)
-            await load(store: store, forceResetDraft: false)
+            try await JournalMediaEditor.remove(item, store: store)
         } catch {
             errorBanner = error.localizedDescription
         }

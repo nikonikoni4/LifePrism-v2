@@ -183,11 +183,7 @@ struct JournalPhotoCollageView: View {
                     }
                 )
                 .contentShape(shape)
-                .onTapGesture {
-                    if !allowDelete {
-                        onTapPhoto?(index)
-                    }
-                }
+                .onTapGesture { onTapPhoto?(index) }
 
             if allowDelete {
                 Button {
@@ -205,9 +201,10 @@ struct JournalPhotoCollageView: View {
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(.white)
                     }
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(8)
                 .accessibilityLabel("移除图片")
             }
         }
@@ -319,7 +316,7 @@ struct PhotoLightboxSheet: View {
 // MARK: - Native Camera Capture Sheet
 
 struct CameraImagePickerSheet: View {
-    let onCapture: (Data) -> Void
+    let onCapture: (UIImage) -> Void
     let onCancel: () -> Void
 
     @State private var unavailableReason: String?
@@ -386,7 +383,7 @@ struct CameraImagePickerSheet: View {
 }
 
 private struct CameraPickerRepresentable: UIViewControllerRepresentable {
-    let onCapture: (Data) -> Void
+    let onCapture: (UIImage) -> Void
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -405,10 +402,10 @@ private struct CameraPickerRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
 
     final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
-        let onCapture: (Data) -> Void
+        let onCapture: (UIImage) -> Void
         let onCancel: () -> Void
 
-        init(onCapture: @escaping (Data) -> Void, onCancel: @escaping () -> Void) {
+        init(onCapture: @escaping (UIImage) -> Void, onCancel: @escaping () -> Void) {
             self.onCapture = onCapture
             self.onCancel = onCancel
         }
@@ -421,10 +418,8 @@ private struct CameraPickerRepresentable: UIViewControllerRepresentable {
             _ picker: UIImagePickerController,
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
-            if let image = info[.originalImage] as? UIImage,
-               let data = image.jpegData(compressionQuality: 0.9)
-            {
-                onCapture(data)
+            if let image = info[.originalImage] as? UIImage {
+                onCapture(image)
             } else {
                 onCancel()
             }

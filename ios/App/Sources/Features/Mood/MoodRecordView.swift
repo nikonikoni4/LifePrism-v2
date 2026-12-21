@@ -222,7 +222,6 @@ struct MoodRecordView: View {
 
     private func entryRow(_ entry: MoodEntry) -> some View {
         let style = MoodColorScale.style(for: entry.score)
-        let photos = vm.entryAttachments[entry.id] ?? []
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Circle().fill(style.accent).frame(width: 7, height: 7)
@@ -255,19 +254,8 @@ struct MoodRecordView: View {
             if !entry.content.isEmpty {
                 Text(entry.content).font(.system(size: 16, design: .serif)).lineSpacing(5)
             }
-            if !photos.isEmpty {
-                JournalPhotoCollageView(
-                    attachments: photos, thumbnails: vm.entryThumbnails, localPresentShas: vm.entryLocalPresentShas,
-                    surfaceColor: accent.opacity(0.06), muteColor: mute, allowDelete: false,
-                    compact: true, maxVisibleCount: 4,
-                    onTapPhoto: { index in
-                        let items = vm.lightboxItems(for: entry.id)
-                        if !items.isEmpty {
-                            let start = vm.lightboxIndex(for: entry.id, imageAttachmentIndex: index)
-                            lightboxSelection = MoodLightboxSelection(items: items, startIndex: start)
-                        }
-                    }
-                )
+            MoodRecordPhotos(store: store, entryId: entry.id, accent: accent, mute: mute) {
+                lightboxSelection = $0
             }
             if !entry.factors.isEmpty {
                 ChipFlowLayout(spacing: 9) {
@@ -280,5 +268,47 @@ struct MoodRecordView: View {
             }
         }
         .padding(.bottom, 18)
+    }
+}
+
+/// The lazy timeline loads media for rows on screen, never as part of editing a draft.
+private struct MoodRecordPhotos: View {
+    @ObservedObject var store: AppStore
+    let entryId: String
+    let accent: Color
+    let mute: Color
+    let show: (MoodLightboxSelection) -> Void
+    @State private var gallery = MediaGallery<UIImage>()
+    @State private var activeRefresh: JournalMediaRefresh?
+
+    var body: some View {
+        JournalPhotoCollageView(
+            attachments: gallery.items, thumbnails: gallery.previews, localPresentShas: gallery.present,
+            surfaceColor: accent.opacity(0.06), muteColor: mute, allowDelete: false,
+            compact: true, maxVisibleCount: 4,
+            onTapPhoto: { index in
+                guard let start = gallery.lightboxIndex(index) else { return }
+                show(MoodLightboxSelection(items: gallery.lightboxItems, startIndex: start))
+            }
+        )
+        .task(id: "\(entryId)-\(store.dataVersion)-\(store.blobRefreshToken)") {
+            let refresh = JournalMediaRefresh()
+            activeRefresh = refresh
+            defer { if activeRefresh === refresh { activeRefresh = nil } }
+            do {
+                let result = try await MoodViewModel.loadGallery(ownerId: entryId, cached: gallery.previews, store: store)
+                guard !Task.isCancelled, activeRefresh === refresh else { return }
+                gallery = refresh.merging(result)
+            } catch is CancellationError {
+                return
+            } catch {
+                store.logs.append("Load timeline photos: \(error.localizedDescription)")
+            }
+        }
+        .onReceive(store.journalMediaChanges) { change in
+            guard change.item.ownerType == "mood_entry", change.item.ownerId == entryId else { return }
+            activeRefresh?.changes.append(change)
+            change.apply(to: &gallery)
+        }
     }
 }

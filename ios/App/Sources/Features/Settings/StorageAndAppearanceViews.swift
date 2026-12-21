@@ -43,7 +43,8 @@ struct StorageSettingsView: View {
         }
         .navigationTitle("存储与媒体")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: store.dataVersion) {
+        .task(id: "\(store.selectedTab)-\(store.dataVersion)-\(store.currentSyncSeq)") {
+            guard store.selectedTab == .settings else { return }
             do {
                 stats = try await store.loadStorageStats()
             } catch {

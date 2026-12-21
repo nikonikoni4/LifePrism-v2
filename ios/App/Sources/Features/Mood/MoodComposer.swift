@@ -1,5 +1,4 @@
 import LifePrismShared
-import PhotosUI
 import SwiftUI
 
 struct MoodComposer: View {
@@ -8,113 +7,59 @@ struct MoodComposer: View {
     let close: () -> Void
     let save: () -> Void
 
-    @State private var writing: Bool
     @State private var creatingWord = false
     @State private var creatingFactor = false
     @State private var newTag = ""
-    @State private var selected: [PhotosPickerItem] = []
-    @State private var importing = false
-    @State private var showingCamera = false
+    @State private var factorsExpanded = false
+    @State private var allLabels = false
+    @State private var choosingTime = false
+    @State private var pendingTime = Date()
+    @State private var lightboxIndex: Int?
     @FocusState private var typing: Bool
 
-    private let paper = Color(lpHex: "f8f6f0")
-    private let ink = Color(lpHex: "302b25")
-    private let mute = Color(lpHex: "736b60")
-    private var busy: Bool { importing || vm.isAttachingPhoto || vm.isSaving }
-
-    init(store: AppStore, vm: MoodViewModel, close: @escaping () -> Void, save: @escaping () -> Void) {
-        self.store = store
-        self.vm = vm
-        self.close = close
-        self.save = save
-        self._writing = State(initialValue: vm.editingEntry != nil || !vm.note.isEmpty || !vm.draftAttachments.isEmpty)
+    private let paper = Color(lpHex: "fbfaf6")
+    private let ink = Color(lpHex: "2d302c")
+    private let mute = Color(lpHex: "666b60")
+    private let accent = Color(lpHex: "496659")
+    private var busy: Bool { vm.isAttachingPhoto || vm.isSaving }
+    private var compactHeight: PresentationDetent {
+        if vm.writing { return .fraction(0.68) }
+        if factorsExpanded { return .fraction(0.82) }
+        return .height(390)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(writing ? (vm.editingEntry == nil ? "记录此刻" : "编辑心情") : "此刻的感受")
-                    .font(.system(size: 21, weight: .semibold, design: .serif))
-                Spacer()
-                Button {
-                    if writing { changeStep(false) } else { close() }
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 23))
-                        .foregroundColor(mute)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel(writing ? "返回标签" : "关闭")
-            }
-            .padding(.top, 15)
+            header.disabled(busy)
             if let error = vm.errorBanner {
-                Text(error).foregroundColor(.red).font(.footnote).padding(.vertical, 4)
+                Text(error).font(.footnote).foregroundColor(.red).padding(.vertical, 4)
             }
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
-                    scoreSummary
-                    if writing { noteBody } else { tagsBody }
-                }
-                .padding(.bottom, 8)
+            if vm.writing {
+                noteBody
+                JournalEditorToolbar(
+                    busy: vm.isAttachingPhoto, typing: typing, dismissInput: { typing = false },
+                    add: { await vm.attachDraftPhotos($0, store: store) }
+                ) { timeButton }
+                .disabled(vm.isSaving)
+            } else {
+                tagsBody.disabled(busy)
             }
-            .id(writing)
-            .scrollDismissesKeyboard(.interactively)
-
-            HStack(spacing: 10) {
-                Button {
-                    if writing { changeStep(false) } else { save() }
-                } label: {
-                    Text(writing ? "修改标签" : (vm.editingEntry == nil ? "直接保存" : "更新记录"))
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(ink.opacity(0.06), in: RoundedRectangle(cornerRadius: 13))
-                }
-                Button {
-                    if writing { typing = false; save() } else { changeStep(true) }
-                } label: {
-                    HStack {
-                        if vm.isSaving {
-                            ProgressView().tint(paper)
-                        } else if writing {
-                            Text(vm.editingEntry == nil ? "保存" : "更新记录")
-                        } else {
-                            Text("下一步")
-                            Image(systemName: "arrow.right")
-                        }
-                    }
-                    .foregroundColor(paper)
-                    .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(ink, in: RoundedRectangle(cornerRadius: 13))
-                }
-            }
-            .font(.system(size: 15, weight: .medium))
-            .padding(.vertical, 12)
         }
-        .disabled(busy)
         .interactiveDismissDisabled(busy)
         .buttonStyle(.plain)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
+        .padding(.top, 14)
         .foregroundColor(ink)
         .background(paper.ignoresSafeArea())
         .presentationDragIndicator(.visible)
-        .presentationDetents([.fraction(0.82), .large])
-        .sheet(isPresented: $showingCamera) {
-            CameraImagePickerSheet(onCapture: { data in
-                showingCamera = false
-                Task { await vm.attachDraftPhoto(rawData: data, store: store) }
-            }, onCancel: { showingCamera = false })
-        }
-        .onChange(of: selected) { picked in
-            guard !picked.isEmpty else { return }
-            selected = []
-            importing = true
-            Task {
-                defer { importing = false }
-                var data: [Data] = []
-                for item in picked {
-                    if let bytes = try? await item.loadTransferable(type: Data.self) { data.append(bytes) }
-                }
-                await vm.attachDraftPhotos(rawDataList: data, store: store)
-                if data.count < picked.count { vm.errorBanner = "部分照片未能读取，请重新选择。" }
+        .presentationDetents([compactHeight, .large])
+        .sheet(isPresented: $choosingTime) { timePicker }
+        .fullScreenCover(isPresented: Binding(
+            get: { lightboxIndex != nil },
+            set: { if !$0 { lightboxIndex = nil } }
+        )) {
+            PhotoLightboxSheet(items: vm.draftGallery.lightboxItems, initialIndex: lightboxIndex ?? 0) {
+                lightboxIndex = nil
             }
         }
         .alert("添加心情词", isPresented: $creatingWord) {
@@ -135,139 +80,253 @@ struct MoodComposer: View {
         }
     }
 
-    private var scoreSummary: some View {
-        HStack(spacing: 8) {
-            Circle().fill(MoodColorScale.style(for: vm.clampedScoreInt).accent).frame(width: 7, height: 7)
-            Text("\(vm.clampedScoreInt) · \(MoodScene.descriptor(vm.clampedScoreInt).label)")
-                .font(.system(size: 16, weight: .medium, design: .serif))
-            Spacer()
-            if writing {
-                Button("修改分数", action: close).frame(minHeight: 40)
-                    .accessibilityHint("保留备注与已选标签")
-            } else {
-                Text("可多选，也可跳过")
+    private var header: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                if vm.writing {
+                    Button {
+                        typing = false
+                        vm.writing = false
+                    } label: {
+                        Image(systemName: "chevron.left").font(.system(size: 19, weight: .medium))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .padding(.leading, -12)
+                    .accessibilityLabel("返回选词")
+                } else {
+                    scoreButton
+                }
+                Spacer()
+                Button {
+                    typing = false
+                    save()
+                } label: {
+                    Group {
+                        if vm.isSaving { ProgressView() }
+                        else if vm.writing { Text(vm.editingEntry == nil ? "保存" : "更新") }
+                        else { Text(vm.editingEntry == nil ? "直接保存" : "更新记录") }
+                    }
+                    .font(.system(size: vm.writing ? 15 : 14, weight: vm.writing ? .semibold : .regular))
+                    .foregroundColor(accent)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                    .contentShape(Rectangle())
+                }
             }
+            if vm.writing { scoreButton }
         }
-        .font(.footnote)
-        .foregroundColor(mute)
-        .padding(.top, 5)
+        .frame(height: 52)
+    }
+
+    private var scoreButton: some View {
+        Button {
+            typing = false
+            close()
+        } label: {
+            HStack(spacing: 5) {
+                if vm.writing {
+                    Circle().fill(MoodColorScale.style(for: vm.clampedScoreInt).accent).frame(width: 7, height: 7)
+                } else {
+                    Image(systemName: "chevron.left").font(.system(size: 16))
+                }
+                Text("\(vm.clampedScoreInt) · \(MoodScene.descriptor(vm.clampedScoreInt).label)")
+                if vm.writing { Image(systemName: "chevron.down").font(.system(size: 11)) }
+            }
+            .font(.system(size: 15, weight: .medium))
+            .foregroundColor(Color(lpHex: "514f45"))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityHint("回到画布修改分数，保留当前内容")
     }
 
     private var tagsBody: some View {
-        VStack(alignment: .leading, spacing: 17) {
-            chips("心情词", items: vm.words.map(\.name), selection: vm.selectedWords,
-                  toggle: vm.toggleWord, add: { newTag = ""; creatingWord = true })
-            chips("影响因素", items: vm.factors.map(\.name), selection: vm.selectedFactors,
-                  toggle: vm.toggleFactor, add: { newTag = ""; creatingFactor = true })
-            Button(action: close) {
-                Label("修改分数", systemImage: "chevron.left")
-                    .font(.footnote).foregroundColor(mute).frame(minHeight: 40)
+        VStack(spacing: 0) {
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("此刻的感受")
+                        .font(.system(size: 23, weight: .semibold, design: .serif))
+                        .padding(.top, 12).padding(.bottom, 20)
+                    chips(words: true)
+                    Button {
+                        factorsExpanded.toggle()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text("影响因素").fixedSize()
+                            Spacer(minLength: 0)
+                            if !factorsExpanded {
+                                Text(vm.selectedFactors.joined(separator: " · ")).lineLimit(1)
+                                    .font(.system(size: 13)).foregroundColor(accent)
+                            }
+                            Image(systemName: factorsExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 14))
+                        }
+                        .font(.system(size: 15))
+                        .foregroundColor(mute)
+                        .frame(height: 54)
+                        .contentShape(Rectangle())
+                    }
+                    .padding(.top, 16)
+                    .accessibilityValue(factorsExpanded ? "已展开" : "已收起")
+                    if factorsExpanded {
+                        chips(words: false).padding(.bottom, 8)
+                    }
+                }
+            }
+            Button { vm.writing = true } label: {
+                HStack(spacing: 9) {
+                    Text("下一步").tracking(1)
+                    Image(systemName: "arrow.right")
+                }
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(Color(lpHex: "2d3933"), in: RoundedRectangle(cornerRadius: 15))
+            }
+            .padding(.vertical, 12)
+        }
+    }
+
+    @ViewBuilder
+    private func chips(words: Bool) -> some View {
+        let names = words ? vm.words.map(\.name) : vm.factors.map(\.name)
+        let selection = words ? vm.selectedWords : vm.selectedFactors
+        // Keep historical labels even when they have since been removed from the lexicon.
+        let extras = selection.filter { value in !names.contains { utf8Equal($0, value) } }
+        let items = names + extras
+        let grid = words && items.allSatisfy { $0.count <= 3 }
+        if grid {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 44), spacing: 9), count: 4), spacing: 11) {
+                chipButtons(items, selection: selection, words: words, grid: true)
+            }
+        } else {
+            ChipFlowLayout(spacing: 8) {
+                chipButtons(items, selection: selection, words: words, grid: false)
             }
         }
     }
 
-    private func chips(
-        _ title: String, items: [String], selection: [String],
-        toggle: @escaping (String) -> Void, add: @escaping () -> Void
-    ) -> some View {
-        // A word removed from the lexicon can still belong to an old entry.
-        let existing = selection.filter { name in !items.contains { utf8Equal($0, name) } }
-        return VStack(alignment: .leading, spacing: 9) {
-            Text(title).font(.system(size: 14, weight: .semibold))
-            ChipFlowLayout(spacing: 7) {
-                ForEach(items + existing, id: \.self) { name in
-                    let chosen = selection.contains { utf8Equal($0, name) }
-                    Button { toggle(name) } label: {
-                        Text(name).lineLimit(2).multilineTextAlignment(.center)
-                            .padding(.horizontal, 14).frame(minHeight: 40)
-                            .foregroundColor(chosen ? paper : ink)
-                            .background(chosen ? ink : ink.opacity(0.055), in: Capsule())
-                            .overlay(Capsule().stroke(ink.opacity(0.10)))
-                    }
-                    .accessibilityAddTraits(chosen ? .isSelected : [])
-                }
-                Button(action: add) {
-                    Label("添加", systemImage: "plus").foregroundColor(mute)
-                        .padding(.horizontal, 12).frame(minHeight: 40)
-                        .overlay(Capsule().stroke(mute.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
-                }
-                .accessibilityLabel("添加\(title)")
+    @ViewBuilder
+    private func chipButtons(_ items: [String], selection: [String], words: Bool, grid: Bool) -> some View {
+        ForEach(items, id: \.self) { name in
+            let chosen = selection.contains { utf8Equal($0, name) }
+            Button {
+                if words { vm.toggleWord(name) } else { vm.toggleFactor(name) }
+            } label: {
+                Text(name)
+                    .font(.system(size: 15)).tracking(0.6).lineLimit(2)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, grid ? 5 : 14)
+                    .frame(minWidth: 44, maxWidth: grid ? .infinity : nil, minHeight: 44)
+                    .foregroundColor(chosen ? .white : ink)
+                    .background(chosen ? accent : Color(lpHex: "efeee8"), in: Capsule())
+                    .overlay(Capsule().strokeBorder(ink.opacity(0.08)))
+                    .contentShape(Capsule())
             }
-            .font(.system(size: 14))
+            .accessibilityAddTraits(chosen ? .isSelected : [])
         }
+        Button {
+            newTag = ""
+            if words { creatingWord = true } else { creatingFactor = true }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 16)).foregroundColor(mute)
+                .frame(minWidth: 44, maxWidth: grid ? .infinity : nil, minHeight: 44)
+                .overlay(Capsule().strokeBorder(mute.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                .contentShape(Capsule())
+        }
+        .accessibilityLabel(words ? "添加心情词" : "添加影响因素")
     }
 
     private var noteBody: some View {
-        let tags = vm.selectedWords + vm.selectedFactors
-        return VStack(alignment: .leading, spacing: 12) {
-            Button { changeStep(false) } label: {
-                Text(tags.isEmpty ? "添加心情词或影响因素" : tags.joined(separator: " · "))
-                    .font(.footnote).foregroundColor(Color(lpHex: "8a6734"))
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !vm.draftAttachments.isEmpty {
-                JournalPhotoCollageView(
-                    attachments: vm.draftAttachments, thumbnails: vm.draftThumbnails,
-                    localPresentShas: vm.draftLocalPresentShas, surfaceColor: ink.opacity(0.05),
-                    muteColor: mute, allowDelete: true, compact: true,
-                    onDelete: { att in Task { await vm.deleteDraftMedia(id: att.id, store: store) } }
-                )
-            }
-            ZStack(alignment: .topLeading) {
-                if vm.note.isEmpty {
-                    Text("记下此刻的感受或片段…")
-                        .foregroundColor(mute).padding(.top, 8).padding(.leading, 5)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: $vm.note).focused($typing)
-                    .scrollContentBackground(.hidden)
-                    .frame(minHeight: 116)
-                    .accessibilityLabel("心情备注")
-            }
-            .font(.system(size: 16))
-            .padding(10)
-            .background(ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 14))
-            DatePicker("发生时间", selection: Binding(
-                get: { vm.occurredAtDate },
-                set: { vm.occurredAtDate = $0; vm.occurredAtTouched = true }
-            ), displayedComponents: [.date, .hourAndMinute])
-            .environment(\.locale, Locale(identifier: "zh_CN"))
-            .font(.footnote)
-            .foregroundColor(mute)
-            .tint(ink)
-            HStack {
-                Spacer()
-                HStack(spacing: 0) {
-                    PhotosPicker(selection: $selected, maxSelectionCount: 9, matching: .images) {
-                        Label("相册", systemImage: "photo.on.rectangle.angled")
-                            .padding(.horizontal, 16).frame(height: 44)
+        let labels = vm.selectedWords + vm.selectedFactors
+        let gallery = vm.draftGallery
+        return GeometryReader { proxy in
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !labels.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text((allLabels ? labels : Array(labels.prefix(3))).joined(separator: "  ·  "))
+                            if labels.count > 3 {
+                                Button(allLabels ? "收起" : "+\(labels.count - 3)") { allLabels.toggle() }
+                                    .fixedSize()
+                            }
+                        }
+                        .font(.system(size: 14)).foregroundColor(accent).lineSpacing(5)
                     }
-                    Divider().frame(height: 18)
-                    Button {
-                        typing = false
-                        showingCamera = true
-                    } label: {
-                        Label("拍照", systemImage: "camera").padding(.horizontal, 16).frame(height: 44)
+                    if !gallery.items.isEmpty {
+                        JournalPhotoCollageView(
+                            attachments: gallery.items, thumbnails: gallery.previews, localPresentShas: gallery.present,
+                            surfaceColor: ink.opacity(0.05), muteColor: mute, allowDelete: true, compact: true,
+                            onTapPhoto: { lightboxIndex = gallery.lightboxIndex($0) },
+                            onDelete: { item in Task { await vm.deleteDraftMedia(item, store: store) } }
+                        )
+                        .disabled(busy)
                     }
-                }
-                .font(.system(size: 14, weight: .medium))
-                .background(.white.opacity(0.8), in: Capsule())
-                .overlay(Capsule().stroke(ink.opacity(0.12)))
-                if typing {
-                    Button { typing = false } label: {
-                        Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
+                    ZStack(alignment: .topLeading) {
+                        if vm.note.isEmpty {
+                            Text("写下此刻的感受…")
+                                .foregroundColor(mute.opacity(0.68))
+                                .padding(.top, 8).allowsHitTesting(false)
+                        }
+                        TextEditor(text: $vm.note)
+                            .focused($typing)
+                            .scrollContentBackground(.hidden)
+                            .padding(.horizontal, -5)
+                            .accessibilityLabel("心情备注")
+                            .disabled(vm.isSaving)
                     }
-                    .accessibilityLabel("收起键盘")
+                    .font(.system(size: 18, design: .serif))
+                    .lineSpacing(6)
+                    .frame(minHeight: gallery.items.isEmpty ? max(154, proxy.size.height - 76) : 164)
                 }
-                Spacer()
+                .padding(.top, 14)
             }
-            if importing || vm.isAttachingPhoto { ProgressView().frame(maxWidth: .infinity) }
+            .scrollDismissesKeyboard(.interactively)
         }
     }
 
-    private func changeStep(_ write: Bool) {
-        typing = false
-        writing = write
+    private var timeButton: some View {
+        let day = DateFormatters.localDateString(from: vm.occurredAtDate)
+        let title = day == todayLocalDateString() ? "今天" : DateFormatters.chineseShortDate(day).replacingOccurrences(of: " ", with: "")
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: vm.occurredAtDate)
+        let time = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        return Button {
+            typing = false
+            pendingTime = vm.occurredAtDate
+            choosingTime = true
+        } label: {
+            HStack(spacing: 7) {
+                Image(systemName: "clock")
+                Text("\(title) \(time)").monospacedDigit().lineLimit(1).minimumScaleFactor(0.85)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityHint("修改发生时间")
+    }
+
+    private var timePicker: some View {
+        let endOfToday = Calendar.current.dateInterval(of: .day, for: Date())?.end.addingTimeInterval(-1) ?? Date()
+        return NavigationStack {
+            DatePicker("发生时间", selection: $pendingTime, in: ...endOfToday, displayedComponents: [.date, .hourAndMinute])
+                .datePickerStyle(.wheel).labelsHidden()
+                .environment(\.locale, Locale(identifier: "zh_CN"))
+                .navigationTitle("发生时间")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { choosingTime = false }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完成") {
+                            if pendingTime != vm.occurredAtDate {
+                                vm.occurredAtDate = pendingTime
+                                vm.occurredAtTouched = true
+                            }
+                            choosingTime = false
+                        }
+                    }
+                }
+        }
+        .presentationDetents([.height(310), .large])
     }
 }

@@ -2,7 +2,6 @@ import DiaryContext
 import LifePrismShared
 import MediaContext
 import MoodContext
-import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -13,14 +12,11 @@ struct DiaryView: View {
     @StateObject private var editor = DiaryEditorController()
     @State private var isEditorFocused = false
     @State private var readingPhase: DayPhase?
-    @State private var importingPhotos = false
     @State private var showingMore = false
     @State private var deferredAction: (() -> Void)?
 
     @State private var showingCalendarSheet = false
     @State private var showingConflictsSheet = false
-    @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var showingCameraPicker = false
     @State private var showingFormatStrip = false
     @State private var showingDeleteConfirm = false
     @State private var pendingDateSwitch: String?
@@ -74,44 +70,12 @@ struct DiaryView: View {
         .onDisappear {
             endEditingFocus()
         }
-        .onChange(of: selectedPhotoItems) { newItems in
-            guard !newItems.isEmpty else { return }
-            importingPhotos = true
-            let picked = newItems
-            selectedPhotoItems = []
-            Task { @MainActor in
-                defer { importingPhotos = false }
-                var payloads: [Data] = []
-                for item in picked {
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        payloads.append(data)
-                    }
-                }
-                if !payloads.isEmpty {
-                    await vm.attachPhotos(rawDataList: payloads, store: store)
-                }
-                if payloads.count < picked.count {
-                    vm.errorBanner = "部分照片未能读取，请重新选择。"
-                }
-            }
-        }
-        .sheet(isPresented: $showingCameraPicker) {
-            CameraImagePickerSheet(
-                onCapture: { data in
-                    showingCameraPicker = false
-                    Task { await vm.attachPhoto(rawData: data, store: store) }
-                },
-                onCancel: {
-                    showingCameraPicker = false
-                }
-            )
-        }
         .fullScreenCover(isPresented: Binding(
             get: { lightboxStartIndex != nil },
             set: { if !$0 { lightboxStartIndex = nil } }
         )) {
             PhotoLightboxSheet(
-                items: vm.imageLightboxItems,
+                items: vm.gallery.lightboxItems,
                 initialIndex: lightboxStartIndex ?? 0,
                 onClose: { lightboxStartIndex = nil }
             )
@@ -216,7 +180,7 @@ struct DiaryView: View {
     }
 
     private var busy: Bool {
-        vm.isSaving || vm.isLoading || vm.isAttachingPhoto || importingPhotos
+        vm.isSaving || vm.isLoading || vm.isAttachingPhoto
     }
 
     private var navigationRow: some View {
@@ -409,26 +373,23 @@ struct DiaryView: View {
         let hasAttachments = !vm.attachments.isEmpty
 
         return ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                dayMoodSummary
                 if hasAttachments {
                     JournalPhotoCollageView(
                         attachments: vm.attachments,
-                        thumbnails: vm.thumbnails,
-                        localPresentShas: vm.localPresentShas,
+                        thumbnails: vm.gallery.previews,
+                        localPresentShas: vm.gallery.present,
                         surfaceColor: palette.diarySurfaceMuted,
                         muteColor: palette.diaryMute,
                         allowDelete: false,
-                        onTapPhoto: { imageIdx in
-                            let items = vm.imageLightboxItems
-                            if !items.isEmpty {
-                                lightboxStartIndex = vm.lightboxIndex(forImageAttachmentIndex: imageIdx)
-                            }
-                        }
+                        onTapPhoto: { lightboxStartIndex = vm.gallery.lightboxIndex($0) }
                     )
                 }
 
                 if hasText {
                     editorialMarkdownContent(vm.contentText)
+                        .padding(.top, hasAttachments ? 17 : 0)
                 } else if !hasAttachments {
                     VStack(spacing: 14) {
                         Spacer(minLength: 42)
@@ -456,11 +417,8 @@ struct DiaryView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                dayMoodSummary
-                    .padding(.top, 8)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 10)
             .padding(.bottom, 36)
         }
         .id(vm.selectedDate)
@@ -556,15 +514,17 @@ struct DiaryView: View {
                     if !vm.attachments.isEmpty {
                         JournalPhotoCollageView(
                             attachments: vm.attachments,
-                            thumbnails: vm.thumbnails,
-                            localPresentShas: vm.localPresentShas,
+                            thumbnails: vm.gallery.previews,
+                            localPresentShas: vm.gallery.present,
                             surfaceColor: palette.diarySurfaceMuted,
                             muteColor: palette.diaryMute,
                             allowDelete: true,
-                            onDelete: { att in
-                                Task { await vm.deleteMedia(id: att.id, store: store) }
+                            onTapPhoto: { lightboxStartIndex = vm.gallery.lightboxIndex($0) },
+                            onDelete: { item in
+                                Task { await vm.deleteMedia(item, store: store) }
                             }
                         )
+                        .disabled(vm.isAttachingPhoto)
                     }
 
                     ZStack(alignment: .topLeading) {
@@ -583,7 +543,7 @@ struct DiaryView: View {
                         .frame(minHeight: 280)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 20)
                 .padding(.top, 14)
                 .padding(.bottom, 24)
             }
@@ -595,8 +555,24 @@ struct DiaryView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
-            // Apple Journal-style floating bottom action pill (Gallery + Camera + Format + Dismiss Keyboard)
-            floatingEditActionBar
+            JournalEditorToolbar(
+                busy: vm.isAttachingPhoto, typing: isEditorFocused, dismissInput: endEditingFocus,
+                add: { await vm.attachPhotos($0, store: store) }
+            ) {
+                Button { showingFormatStrip.toggle() } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "textformat").font(.system(size: 17, weight: .medium))
+                        Text("格式")
+                    }
+                    .foregroundColor(showingFormatStrip ? palette.diaryAccent : palette.diaryInk)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("切换文字格式栏")
+                .accessibilityAddTraits(showingFormatStrip ? .isSelected : [])
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 4)
         }
         .disabled(vm.isSaving)
         .animation(.easeOut(duration: 0.18), value: showingFormatStrip)
@@ -617,122 +593,6 @@ struct DiaryView: View {
         }
         .background(palette.diarySurfaceMuted.opacity(0.85))
         .overlay(Divider().background(palette.diaryBorder), alignment: .top)
-    }
-
-    private var floatingEditActionBar: some View {
-        let attachingPhoto = busy
-        let accent = palette.diaryAccent
-        let ink = palette.diaryInk
-
-        return HStack(spacing: 12) {
-            // Main floating media & format pill (mirrors Apple Journal bottom capsule)
-            HStack(spacing: 4) {
-                PhotosPicker(
-                    selection: $selectedPhotoItems,
-                    maxSelectionCount: 9,
-                    matching: .images
-                ) {
-                    HStack(spacing: 5) {
-                        if attachingPhoto {
-                            ProgressView()
-                                .scaleEffect(0.75)
-                        } else {
-                            Image(systemName: "photo.on.rectangle.angled")
-                                .font(.system(size: 17, weight: .medium))
-                        }
-                        Text("相册")
-                            .font(.system(size: 13.5, weight: .medium))
-                    }
-                    .foregroundColor(ink)
-                    .padding(.horizontal, isEditorFocused ? 9 : 13)
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
-                }
-                .disabled(attachingPhoto)
-                .accessibilityLabel("从相册添加图片")
-
-                Rectangle()
-                    .fill(palette.diaryBorder)
-                    .frame(width: 0.8, height: 18)
-
-                Button {
-                    endEditingFocus()
-                    showingCameraPicker = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "camera")
-                            .font(.system(size: 16.5, weight: .medium))
-                        Text("拍照")
-                            .font(.system(size: 13.5, weight: .medium))
-                    }
-                    .foregroundColor(ink)
-                    .padding(.horizontal, isEditorFocused ? 9 : 13)
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(attachingPhoto)
-                .accessibilityLabel("拍照添加图片")
-
-                Rectangle()
-                    .fill(palette.diaryBorder)
-                    .frame(width: 0.8, height: 18)
-
-                Button {
-                    showingFormatStrip.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "textformat")
-                            .font(.system(size: 15.5, weight: .medium))
-                        Text("格式")
-                            .font(.system(size: 13.5, weight: .medium))
-                    }
-                    .foregroundColor(showingFormatStrip ? accent : ink)
-                    .padding(.horizontal, isEditorFocused ? 9 : 13)
-                    .frame(height: 44)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("切换文字格式栏")
-            }
-            .background(
-                Capsule(style: .continuous)
-                    .fill(palette.diarySurface)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(palette.diaryBorder, lineWidth: 0.9)
-                    )
-                    .shadow(color: palette.cardShadow, radius: 10, x: 0, y: 3)
-            )
-
-            if isEditorFocused {
-                Button {
-                    endEditingFocus()
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(palette.diarySurface)
-                            .frame(width: 40, height: 40)
-                            .overlay(
-                                Circle()
-                                    .stroke(palette.diaryBorder, lineWidth: 0.9)
-                            )
-                            .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundColor(ink)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("收起键盘")
-                .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(palette.diaryCanvas)
-        .animation(.easeOut(duration: 0.16), value: isEditorFocused)
     }
 
     private func formatButton(title: String, action: @escaping () -> Void) -> some View {
@@ -759,31 +619,26 @@ struct DiaryView: View {
         return Button {
             store.push(.mood(mode: latest == nil ? .present : .record, initialDay: vm.selectedDate))
         } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "face.smiling")
-                    .font(.system(size: 17))
-                    .foregroundColor(palette.diaryAccent)
+            HStack(spacing: 6) {
                 if let latest {
                     let style = MoodColorScale.style(for: latest.score)
-                    Text(vm.dayMoods.count > 1 ? "当日心情 · \(vm.dayMoods.count)" : "当日心情")
-                        .fixedSize()
-                    Spacer()
                     Circle().fill(style.accent).frame(width: 7, height: 7)
                     Text(latest.moodWords.isEmpty ? style.label : latest.moodWords.prefix(2).joined(separator: " · "))
+                        .font(.system(size: 14))
                         .foregroundColor(palette.diaryInk)
                         .lineLimit(1)
-                    Image(systemName: "chevron.right")
+                    Spacer(minLength: 4)
+                    Text("当日心情 · \(vm.dayMoods.count) 次").fixedSize()
+                    Image(systemName: "chevron.right").font(.system(size: 12))
                 } else {
+                    Image(systemName: "plus")
                     Text("记一笔心情")
                     Spacer()
-                    Image(systemName: "plus")
                 }
             }
-            .font(.system(size: 13.5))
+            .font(.system(size: 13))
             .foregroundColor(palette.diaryMute)
-            .frame(minHeight: 50)
-            .padding(.top, 4)
-            .overlay(Rectangle().fill(palette.diaryBorder).frame(height: 0.5), alignment: .top)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
