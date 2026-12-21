@@ -81,7 +81,14 @@ it('keeps private sessions out of IPC and resumes the same streamed chat after a
       models: ['demo'],
     });
     expect(JSON.stringify(report)).not.toMatch(/提问|摘要|接着说|你好/);
-    expect(requests[2]).toBe(requests[1]);
+    // This test restarts a real backend process. Only its local clock can change between requests.
+    const clock = /本机当前时间 \d{4}-\d\d-\d\dT\d\d:\d\d(?=[+-]\d\d:\d\d)/u;
+    const retryPayload = (raw: string) => {
+      const prompt: string = JSON.parse(raw).messages[0].content;
+      expect(prompt).toMatch(clock);
+      return raw.replace(clock, '本机当前时间 <minute>');
+    };
+    expect(retryPayload(requests[2]!)).toBe(retryPayload(requests[1]!));
     expect(JSON.parse(requests[2]!).messages[1].content).toContain('摘要');
     expect(await api.chat({ ...context, generation, kind: 'history' }, ignore)).toMatchObject({
       bot_name: '小屿',
