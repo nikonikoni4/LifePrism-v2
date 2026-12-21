@@ -143,15 +143,15 @@ struct ReviewPlaceholderView: View {
             }
             Divider().padding(.leading, 54)
             drillRow(
-                icon: "desktopcomputer",
-                title: "电脑活动时间线",
+                icon: "clock",
+                title: "时间线",
                 subtitle: dailyReport.map {
                     $0.computerActivitySeconds > 0
                         ? DateFormatters.formatDuration(seconds: $0.computerActivitySeconds)
-                        : "暂无同步记录（只读）"
-                } ?? "只读"
+                        : "查看当日时段记录与活动"
+                } ?? "查看当日时段记录"
             ) {
-                store.push(.activityTimelinePlaceholder(date: anchorDate), in: .review)
+                store.push(.timeTimeline(date: anchorDate), in: .review)
             }
         }
         .background(

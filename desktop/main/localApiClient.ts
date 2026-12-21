@@ -315,6 +315,59 @@ export class LocalApiClient {
     return result.data;
   }
 
+  async timeBlocks(
+    cmd: import('@bridge/timeBlocks').TimeBlocksCommand,
+  ): Promise<{ data: unknown; connectionGen: number; instanceId: string }> {
+    const conn = this.requireConnection();
+    let method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+    let path: string;
+    let body: unknown;
+    if (cmd.kind === 'list') {
+      method = 'GET';
+      const qs = new URLSearchParams({
+        start: String(cmd.data.start),
+        end: String(cmd.data.end),
+      }).toString();
+      path = `/api/v1/time-blocks?${qs}`;
+    } else if (cmd.kind === 'create') {
+      method = 'POST';
+      path = '/api/v1/time-blocks';
+      body = cmd.data;
+    } else if (cmd.kind === 'update') {
+      method = 'PATCH';
+      const { id, ...rest } = cmd.data;
+      path = `/api/v1/time-blocks/${encodeURIComponent(id)}`;
+      body = rest;
+    } else {
+      method = 'DELETE';
+      const params = new URLSearchParams();
+      if (cmd.data.expected_state !== undefined) params.set('expected_state', cmd.data.expected_state);
+      if (cmd.data.expected_sync_seq !== undefined) {
+        params.set('expected_sync_seq', String(cmd.data.expected_sync_seq));
+      }
+      if (cmd.data.expected_instance_id !== undefined) {
+        params.set('expected_instance_id', cmd.data.expected_instance_id);
+      }
+      const qs = params.toString();
+      path = `/api/v1/time-blocks/${encodeURIComponent(cmd.data.id)}${qs ? `?${qs}` : ''}`;
+    }
+    const result = await this.requestJson<unknown>(conn, method, path, body, 15000);
+    this.verifyStillSameConnection(conn);
+    if (result.status < 200 || result.status >= 300) {
+      const parsed = z.object({ detail: z.string() }).safeParse(result.data);
+      throw new LocalApiError(
+        'TIME_BLOCKS_ERROR',
+        parsed.success ? parsed.data.detail : '时段记录请求失败',
+        result.status,
+      );
+    }
+    return {
+      data: cmd.kind === 'remove' ? null : result.data,
+      connectionGen: conn.connectionGen,
+      instanceId: conn.instanceId,
+    };
+  }
+
   async settings(
     cmd: Exclude<
       import('@bridge/settings').SettingsCommand,

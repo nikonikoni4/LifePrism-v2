@@ -63,6 +63,11 @@ from lifeprism.contexts.sync.domain import (
     MAX_PUSH_PAGES_PER_ROUND,
 )
 from lifeprism.contexts.sync.infra import SqlitePairedPeerRepository, SqliteSyncStore
+from lifeprism.contexts.time_blocks.application import TimeBlockService
+from lifeprism.contexts.time_blocks.infra import (
+    SqliteTimeBlockRepository,
+    TimeBlockSyncAdapter,
+)
 from lifeprism.contexts.values.application import ValuesService
 from lifeprism.contexts.values.infra import (
     CoreValueSyncAdapter,
@@ -139,6 +144,7 @@ class AppContainer:
     mood_service: MoodService
     values_service: ValuesService
     commitment_service: CommitmentService
+    time_block_service: TimeBlockService
     records_service: RecordsService
     activity_repository: ActivityRepository
     classification: ClassificationWorker
@@ -278,6 +284,13 @@ class AppContainer:
                 clock=db.clock,
                 instance_id=db.instance_id,
             )
+            time_block_repo = SqliteTimeBlockRepository(db)
+            time_block_service = TimeBlockService(
+                repo=time_block_repo,
+                uow=db,
+                clock=db.clock,
+                instance_id=db.instance_id,
+            )
 
             # OCP table plugin wiring: each bounded context owns its explicit-SQL sync adapter.
             media_sync_adapter = MediaSyncAdapter()
@@ -306,6 +319,7 @@ class AppContainer:
                     ActivitySyncAdapter(),
                     ClassificationSyncAdapter("activity_categories"),
                     ClassificationSyncAdapter("activity_labels"),
+                    TimeBlockSyncAdapter(),
                     media_sync_adapter,
                     session_adapter,
                 ),
@@ -348,6 +362,7 @@ class AppContainer:
                 mood_service=mood_service,
                 values_service=values_service,
                 commitment_service=commitment_service,
+                time_block_service=time_block_service,
                 activity_repository=ActivityRepository(db),
                 preferences=preferences,
                 models=models,

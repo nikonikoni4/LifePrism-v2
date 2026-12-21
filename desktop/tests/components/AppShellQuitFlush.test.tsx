@@ -60,6 +60,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
       activity: vi.fn().mockImplementation(async (cmd) =>
         cmd.kind === 'categories' ? [] : { items: [], total: 0 },
       ),
+      timeBlocks: vi.fn().mockResolvedValue({ items: [], total: 0 }),
       settings: vi.fn(),
       chat: {
         history: vi.fn(),

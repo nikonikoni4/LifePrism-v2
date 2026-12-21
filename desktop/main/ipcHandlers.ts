@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { activityCommand } from '@bridge/activity';
+import { timeBlocksCommand } from '@bridge/timeBlocks';
 import { chatCommand } from '@bridge/chat';
 import { settingsCommand, type Results } from '@bridge/settings';
 import type { ShellPreferences } from './shellPreferences';
@@ -133,6 +134,17 @@ export function registerIpcHandlers(deps: {
     const parsed = activityCommand.safeParse(raw);
     if (!parsed.success) throw new Error('请检查活动筛选条件或分类信息');
     return apiClient.activity(parsed.data);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.TIME_BLOCKS, async (event, raw: unknown) => {
+    authorizeSender(event, ['main']);
+    const parsed = timeBlocksCommand.safeParse(raw);
+    if (!parsed.success) throw new Error('请检查时段记录的内容、时间范围或颜色');
+    const res = await apiClient.timeBlocks(parsed.data);
+    if (parsed.data.kind !== 'list') {
+      emitScopedChange(res.connectionGen, res.instanceId, 'time_blocks');
+    }
+    return res.data;
   });
 
   ipcMain.handle(IPC_CHANNELS.CHAT, async (event, raw: unknown) => {

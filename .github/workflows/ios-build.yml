@@ -45,7 +45,7 @@ jobs:
           fi
           swift --version
 
-      - name: Run LifePrismCore tests (16-Table Contracts + Sync Engine)
+      - name: Run LifePrismCore tests (17-Table Contracts + Sync Engine)
         working-directory: ios/Packages/LifePrismCore
         run: swift test --verbose
 

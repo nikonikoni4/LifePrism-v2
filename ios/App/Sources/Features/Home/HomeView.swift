@@ -259,7 +259,7 @@ struct HomeView: View {
                 summary: snapshot.activitySummary,
                 palette: palette,
                 onTap: {
-                    store.push(.activityStatsPlaceholder(date: snapshot.todayKey), in: .home)
+                    store.push(.timeOverview(date: snapshot.todayKey), in: .home)
                 }
             )
         case .commitments:

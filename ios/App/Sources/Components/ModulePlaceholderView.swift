@@ -12,7 +12,7 @@ struct ModulePlaceholderView: View {
     init(
         title: String,
         systemImage: String,
-        subtitle: String = "该模块后端存储与 16 表双向同步已就绪，移动端界面设计将在后续阶段补齐。",
+        subtitle: String = "该模块后端存储与 17 表双向同步已就绪，移动端界面设计将在后续阶段补齐。",
         summaryBadge: String? = nil,
         palette: LifePrismPalette
     ) {

@@ -287,7 +287,16 @@ export interface MoodUpdateFactorInputDto {
 export interface DataChangeEventDto {
   connectionGen: number;
   instanceId: string;
-  scope: 'diary' | 'media' | 'conflicts' | 'mirror' | 'mood' | 'values' | 'commitments' | 'records';
+  scope:
+    | 'diary'
+    | 'media'
+    | 'conflicts'
+    | 'mirror'
+    | 'mood'
+    | 'values'
+    | 'commitments'
+    | 'records'
+    | 'time_blocks';
   dates?: string[];
   ownerType?: string;
   ownerId?: string;
@@ -444,6 +453,7 @@ export interface UpdateCommitmentInputDto {
 export interface DesktopBridgeApi {
   home(command: import('./home').HomeCommand): Promise<import('./home').HomeLayout | null>;
   activity: import('./activity').ActivityRequest;
+  timeBlocks: import('./timeBlocks').TimeBlocksRequest;
   settings: import('./settings').SettingsRequest;
   chat: import('./chat').ChatBridge;
   backend: {

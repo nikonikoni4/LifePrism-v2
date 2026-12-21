@@ -33,7 +33,7 @@ openapi-sync:
     uv --directory backend run python ../scripts/export_sync_contracts.py
     pnpm --dir desktop run gen:api
 
-# Verify cross-platform Sync v2 contracts (OpenAPI, 16-table schema, presets, golden fixtures)
+# Verify cross-platform Sync v2 contracts (OpenAPI, 17-table schema, presets, golden fixtures)
 sync-contracts-check:
     uv --directory backend run python ../scripts/export_sync_contracts.py --check
 

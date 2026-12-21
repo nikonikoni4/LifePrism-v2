@@ -37,12 +37,12 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
               <div
                 className="activity-logo w-10 h-10 overflow-hidden shrink-0"
                 role="img"
-                aria-label="电脑监控标志"
+                aria-label="时间标志"
               />
               <span
                 className={`hidden ${isCollapsed ? '' : 'lg:block'} font-bold text-xl tracking-tight text-slate-800 whitespace-nowrap`}
               >
-                电脑监控
+                时间
               </span>
             </div>
 
@@ -59,7 +59,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
 
         {/* Navigation */}
         <nav
-          aria-label="电脑活动导航"
+          aria-label="时间导航"
           className={`flex-1 space-y-1.5 ${isCollapsed ? 'px-2' : 'px-2 lg:px-6'}`}
         >
           {nav.canGoBack && (

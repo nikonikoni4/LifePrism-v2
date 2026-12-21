@@ -1,5 +1,5 @@
 {
-  "all_16_tables_canonical_cases": [
+  "all_tables_canonical_cases": [
     {
       "expected_canonical_hash": "e0278a7a4668de65d1ff62893fb9d3ebb287e3f8a851cb15b08c5ce69a629bfd",
       "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#5B8FF9\",\"name\":\"工作\",\"parent_id\":null},\"pk\":\"cat-work\",\"table\":\"activity_categories\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"win#000000000001\"}",
@@ -267,6 +267,25 @@
         "updated_by": "ios#000000000001"
       },
       "table": "mood_words"
+    },
+    {
+      "expected_canonical_hash": "375f1788ccbc8beef0b181c715724f9396bfc8e7bad292bad4138df7822c0be5",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"color\":\"#a5f3fc\",\"content\":\"咖啡馆精读《ACT就是这么简单》\",\"ended_at\":\"2026-12-20T03:30:00.000000Z\",\"started_at\":\"2026-12-20T01:15:00.000000Z\"},\"pk\":\"01950000-0000-7000-8000-000000000007\",\"table\":\"time_blocks\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "color": "#a5f3fc",
+          "content": "咖啡馆精读《ACT就是这么简单》",
+          "ended_at": "2026-12-20T03:30:00.000000Z",
+          "started_at": "2026-12-20T01:15:00.000000Z"
+        },
+        "pk": "01950000-0000-7000-8000-000000000007",
+        "table": "time_blocks",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "time_blocks"
     },
     {
       "expected_canonical_hash": "326e07b0d60abed1ac298be71a55907e94a35bb828ac5f5ff7e235b06892e707",

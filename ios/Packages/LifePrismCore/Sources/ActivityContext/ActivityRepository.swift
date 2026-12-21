@@ -33,6 +33,13 @@ public final class SqliteActivityRepository: @unchecked Sendable {
         ) { try Self.mapWindowActivity($0) }
     }
 
+    public func hasAnyWindowActivity() throws -> Bool {
+        let marker: Int64? = try db.queryOne(
+            "SELECT 1 FROM window_activity WHERE deleted_at IS NULL LIMIT 1"
+        ) { $0.int64(0) }
+        return marker != nil
+    }
+
     public func upsertWindowActivity(_ item: WindowActivity) throws {
         try db.execute(
             """

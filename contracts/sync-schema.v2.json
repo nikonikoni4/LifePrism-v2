@@ -83,6 +83,7 @@
     "mood_entries",
     "mood_factors",
     "mood_words",
+    "time_blocks",
     "value_filaments",
     "value_scenarios",
     "window_activity"
@@ -132,7 +133,7 @@
       "wire_type": "string"
     }
   },
-  "table_count": 16,
+  "table_count": 17,
   "tables": {
     "activity_categories": {
       "apply_order": 50,
@@ -849,6 +850,50 @@
       "pk_column": "id",
       "pk_format": "preset-word-* | uuidv7",
       "preset_seeding": "shared_deterministic",
+      "write_authority": "bidirectional"
+    },
+    "time_blocks": {
+      "apply_order": 52,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Standalone bidirectional time blocks (时段记录), completely decoupled from Windows window_activity and activity_categories.",
+        "Never mixed into Windows computer activity overview statistics."
+      ],
+      "payload_columns": {
+        "color": {
+          "constraints": "^#[0-9a-f]{6}$ (strictly lowercase hex)",
+          "format": "hex_color_lowercase",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "content": {
+          "constraints": "LF only (no CR), trimmed, 1..200 chars",
+          "format": "trimmed_text",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "ended_at": {
+          "constraints": "Half-open interval end > started_at",
+          "format": "canonical_utc_us_27",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "started_at": {
+          "constraints": "Half-open interval start < ended_at",
+          "format": "canonical_utc_us_27",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "uuidv7",
+      "preset_seeding": "none",
       "write_authority": "bidirectional"
     },
     "value_filaments": {

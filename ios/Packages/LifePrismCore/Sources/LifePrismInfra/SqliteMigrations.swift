@@ -6,7 +6,7 @@ public struct SqliteMigration: Sendable {
     public let sql: String
 }
 
-/// Complete checksummed SQLite migrations covering all 16 syncable tables (zero SQLite FOREIGN KEYs)
+/// Complete checksummed SQLite migrations covering all 17 syncable tables (zero SQLite FOREIGN KEYs)
 /// plus iOS local-only projection and preference tables, aligned 1:1 with `contracts/sync-schema.v2.json`.
 public enum SqliteMigrations {
     public static let schemaMigrationsTableSQL = """
@@ -518,6 +518,44 @@ public enum SqliteMigrations {
                 value      TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
+            """
+        ),
+        SqliteMigration(
+            version: 10,
+            name: "0010_time_blocks",
+            sql: """
+            CREATE TABLE IF NOT EXISTS time_blocks (
+                id                 TEXT PRIMARY KEY NOT NULL CHECK (length(trim(id)) > 0 AND id = trim(id)),
+                content            TEXT NOT NULL CHECK (
+                    length(trim(content)) >= 1
+                    AND content = trim(content)
+                    AND length(content) <= 200
+                ),
+                started_at         TEXT NOT NULL CHECK (started_at GLOB '????-??-??T??:??:??.??????Z'),
+                ended_at           TEXT NOT NULL CHECK (
+                    ended_at GLOB '????-??-??T??:??:??.??????Z'
+                    AND ended_at > started_at
+                ),
+                color              TEXT NOT NULL CHECK (
+                    length(color) = 7
+                    AND substr(color, 1, 1) = '#'
+                    AND substr(color, 2) NOT GLOB '*[^0-9a-f]*'
+                ),
+                created_at         TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.??????Z'),
+                updated_at         TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.??????Z'),
+                updated_by         TEXT NOT NULL CHECK (length(trim(updated_by)) > 0 AND updated_by = trim(updated_by)),
+                deleted_at         TEXT DEFAULT NULL CHECK (
+                    deleted_at IS NULL OR deleted_at GLOB '????-??-??T??:??:??.??????Z'
+                ),
+                received_from_peer TEXT DEFAULT NULL CHECK (
+                    received_from_peer IS NULL
+                    OR (length(trim(received_from_peer)) > 0 AND received_from_peer = trim(received_from_peer))
+                ),
+                sync_seq           INTEGER NOT NULL CHECK (sync_seq >= 0)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_time_blocks_range ON time_blocks(started_at, ended_at);
+            CREATE INDEX IF NOT EXISTS idx_time_blocks_sync_seq ON time_blocks(sync_seq);
             """
         ),
     ]

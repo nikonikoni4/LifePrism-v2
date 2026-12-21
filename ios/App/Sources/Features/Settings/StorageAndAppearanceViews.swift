@@ -28,6 +28,7 @@ struct StorageSettingsView: View {
                     LabeledContent("心情记录", value: "\(s.moodCount) 条")
                     LabeledContent("自定义记录", value: "\(s.recordCount) 条")
                     LabeledContent("承诺", value: "\(s.commitmentCount) 项")
+                    LabeledContent("时段记录", value: "\(s.timeBlockCount) 条")
                     LabeledContent("电脑活动片段（只读）", value: "\(s.activityCount) 条")
                     LabeledContent("聊天会话", value: "\(s.chatSessionCount) 个")
                 }

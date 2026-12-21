@@ -21,18 +21,19 @@ Native iOS client (`SwiftUI` + local `SQLite`). Open this directory directly in 
 
 ## Architecture & Module Boundaries
 
-`ios/Packages/LifePrismCore/` mirrors the Windows Modular Monolith + Hexagonal Architecture (`backend/src/lifeprism/`) with **SwiftPM multi-target compile-time dependency boundaries** (13 library targets + 1 test target):
+`ios/Packages/LifePrismCore/` mirrors the Windows Modular Monolith + Hexagonal Architecture (`backend/src/lifeprism/`) with **SwiftPM multi-target compile-time dependency boundaries** (14 library targets + 1 test target):
 
 - `LifePrismShared`: Pure primitives (`Types`, UTC/HLC, UUIDv7, `VersionVector`, RFC 8785 `CanonicalJSON`, `SyncRow`, `mergeLwwRow`, table-agnostic OCC types, shared protocols, `SyncCoreError`). Zero dependencies on `SQLite3`, `Network`, `Security`, `SwiftUI`, `UIKit`.
-- `LifePrismInfra`: Explicit-SQL `SqliteDatabase` (WAL + nested SAVEPOINTs), migrations v1–v9 (16 synced tables with zero SQLite `FOREIGN KEY`s + local-only chat/preference/cursor tables), `SqliteSyncTableAdapterProtocol` / `SqliteBlobReferenceProviderProtocol` / `SqliteSyncPostHookProtocol`, `LocalBlobStore`, `LifePrismDataPaths` (`isExcludedFromBackup = true`).
+- `LifePrismInfra`: Explicit-SQL `SqliteDatabase` (WAL + nested SAVEPOINTs), migrations v1–v10 (17 synced tables with zero SQLite `FOREIGN KEY`s + local-only chat/preference/cursor tables), `SqliteSyncTableAdapterProtocol` / `SqliteBlobReferenceProviderProtocol` / `SqliteSyncPostHookProtocol`, `LocalBlobStore`, `LifePrismDataPaths` (`isExcludedFromBackup = true`).
 - `SyncContext`: OCP `SqliteSyncStore` + `SyncEngine` (k-way bounded pagination, atomic batch apply, post-commit hooks, dual-partition blob sync). Depends ONLY on `LifePrismShared` and `LifePrismInfra` — **never imports any business context**.
-- **8 Mutually Isolated Business Contexts** (each depends ONLY on `LifePrismShared` + `LifePrismInfra`):
+- **9 Mutually Isolated Business Contexts** (each depends ONLY on `LifePrismShared` + `LifePrismInfra`):
   - `DiaryContext` (`diary`, `diary_conflict_copies`)
   - `MediaContext` (`media_attachments`)
   - `MoodContext` (`mood_entries`, `mood_words`, `mood_factors`)
   - `ValuesContext` (`core_values`, `value_scenarios`, `value_filaments`, `commitments`)
   - `RecordsContext` (`custom_record_types`, `custom_records`, read-only schema + deleted-type fallback)
   - `ActivityContext` (`window_activity`, `activity_categories`, `activity_labels`, strictly read-only from Windows)
+  - `TimeBlocksContext` (`time_blocks`, standalone bidirectional manual time blocks decoupled from PC activity)
   - `ChatContext` (`chat_session_files`, bidirectional `myagent` JSONL v1 journal, `SessionFilesManager`, `ChatService`)
   - `ReportContext` (pure read-only cross-table aggregation)
 - `LifePrismAdapters`: TLS leaf DER SHA-256 pinning (`PinnedTlsSession`), `NWBrowser` Bonjour discovery, Keychain stores (pairing + BYOK LLM API keys), `ByokLlmClient` (OpenAI + Anthropic SSE), `AudioVoiceRecorder` (recording + RMS metering), `ImageUtilities`.
@@ -48,7 +49,7 @@ Native iOS client (`SwiftUI` + local `SQLite`). Open this directory directly in 
 
 ## Layout
 
-- `Packages/LifePrismCore/`: Multi-target Swift package implementing all 16 synced tables, 8 contexts, adapters, bootstrap, and cross-platform contract XCTests.
+- `Packages/LifePrismCore/`: Multi-target Swift package implementing all 17 synced tables, 9 contexts, adapters, bootstrap, and cross-platform contract XCTests.
 - `App/`: SwiftUI iOS 16+ client wired to `AppContainer`.
 - `project.yml`: XcodeGen specification (generates `LifePrism.xcodeproj` on macOS).
 

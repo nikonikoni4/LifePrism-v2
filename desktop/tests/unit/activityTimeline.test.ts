@@ -5,6 +5,8 @@ import { overviewData, timeBars } from '@renderer/features/activity/overviewData
 import { expect, it } from 'vitest';
 import { asLog, blocks, groupLogsByHour, hourAt } from '@renderer/features/activity/timelineModel';
 import { activityCommand } from '@bridge/activity';
+import { timeBlocksCommand } from '@bridge/timeBlocks';
+import { layoutTimeBlocksForDay } from '@renderer/features/activity/timeBlockModel';
 
 it('counts only the visible part of a cross-midnight record, once per hour', () => {
   const day = '2026-12-16';
@@ -140,4 +142,106 @@ it('uses the original 30-day window, daily ranking denominator and two-hour char
   expect(bars[0]?.g0).toBe(120);
   expect(bars[1]?.g0).toBe(60);
   expect(bars[1]?.g1).toBe(60);
+});
+
+it('validates timeBlocks IPC commands and packs overlapping blocks into non-colliding lanes', () => {
+  expect(
+    timeBlocksCommand.safeParse({
+      kind: 'create',
+      data: {
+        content: '午饭与散步',
+        started_at: '2026-12-21T04:00:00.000Z',
+        ended_at: '2026-12-21T05:00:00.000Z',
+        color: '#93c5fd',
+      },
+    }).success,
+  ).toBe(true);
+  expect(
+    timeBlocksCommand.safeParse({
+      kind: 'create',
+      data: {
+        content: '   ',
+        started_at: '2026-12-21T04:00:00.000Z',
+        ended_at: '2026-12-21T05:00:00.000Z',
+        color: '#93c5fd',
+      },
+    }).success,
+  ).toBe(false);
+  expect(
+    timeBlocksCommand.safeParse({
+      kind: 'create',
+      data: {
+        content: '坏颜色',
+        started_at: '2026-12-21T04:00:00.000Z',
+        ended_at: '2026-12-21T05:00:00.000Z',
+        color: 'blue',
+      },
+    }).success,
+  ).toBe(false);
+  expect(
+    timeBlocksCommand.safeParse({
+      kind: 'update',
+      data: { id: 'tb-1', color: '#86efac' },
+    }).success,
+  ).toBe(true);
+
+  const day = '2026-12-16';
+  const iso = (hour: number) => new Date(hourAt(day, hour)).toISOString();
+  const layouts = layoutTimeBlocksForDay(
+    [
+      {
+        id: 'tb-a',
+        content: '跨午夜块',
+        started_at: iso(-1),
+        ended_at: iso(3),
+        color: '#93c5fd',
+        created_at: iso(-1),
+        updated_at: iso(-1),
+        instance_id: 'win',
+        sync_seq: 1,
+      },
+      {
+        id: 'tb-b',
+        content: '重叠块',
+        started_at: iso(1),
+        ended_at: iso(4),
+        color: '#fdba74',
+        created_at: iso(1),
+        updated_at: iso(1),
+        instance_id: 'win',
+        sync_seq: 2,
+      },
+      {
+        id: 'tb-c',
+        content: '独立块',
+        started_at: iso(6),
+        ended_at: iso(7),
+        color: '#86efac',
+        created_at: iso(6),
+        updated_at: iso(6),
+        instance_id: 'win',
+        sync_seq: 3,
+      },
+    ],
+    day,
+  );
+  expect(layouts).toHaveLength(3);
+  expect(layouts[0]).toMatchObject({
+    startHour: 0,
+    endHour: 3,
+    lane: 0,
+    laneCount: 2,
+  });
+  expect(layouts[1]).toMatchObject({
+    startHour: 1,
+    endHour: 4,
+    lane: 1,
+    laneCount: 2,
+  });
+  expect(layouts[2]).toMatchObject({
+    startHour: 6,
+    endHour: 7,
+    lane: 0,
+    laneCount: 1,
+  });
 });

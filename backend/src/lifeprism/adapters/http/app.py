@@ -20,6 +20,7 @@ from lifeprism.adapters.http.routes_mood import router as mood_router
 from lifeprism.adapters.http.routes_records import router as records_router
 from lifeprism.adapters.http.routes_settings import router as settings_router
 from lifeprism.adapters.http.routes_sync_admin import router as sync_admin_router
+from lifeprism.adapters.http.routes_time_blocks import router as time_blocks_router
 from lifeprism.adapters.http.routes_values import router as values_router
 from lifeprism.adapters.http.schemas import HealthResponse, SyncHostRuntimeInfo
 from lifeprism.bootstrap import AppContainer
@@ -236,6 +237,7 @@ def create_http_app(
     app.include_router(records_router)
     app.include_router(sync_admin_router)
     app.include_router(activity_router)
+    app.include_router(time_blocks_router)
     app.include_router(settings_router)
     app.include_router(chat_router)
     return app

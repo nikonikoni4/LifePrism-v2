@@ -10,8 +10,11 @@ import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { dateKey } from '@renderer/features/activity/data';
 import { loadTrend, shiftDay } from '@renderer/features/activity/dashboardData';
 import { requestActivity } from '@renderer/platform/activityAdapter';
+import { requestTimeBlocks } from '@renderer/platform/timeBlocksAdapter';
+import type { TimeBlockDto, TimeBlocksCommand } from '@bridge/timeBlocks';
 
 vi.mock('@renderer/platform/activityAdapter', () => ({ requestActivity: vi.fn() }));
+vi.mock('@renderer/platform/timeBlocksAdapter', () => ({ requestTimeBlocks: vi.fn() }));
 const initial = useBackendStatusStore.getState().status;
 afterEach(() => {
   cleanup();
@@ -19,7 +22,12 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
-const ready = () => useBackendStatusStore.setState({ status: { ...initial, state: 'ready' } });
+const ready = () => {
+  vi.mocked(requestTimeBlocks).mockImplementation(async (cmd: TimeBlocksCommand) =>
+    cmd.kind === 'list' ? { items: [], total: 0 } : null,
+  );
+  useBackendStatusStore.setState({ status: { ...initial, state: 'ready' } });
+};
 const show = () =>
   render(
     <QueryClientProvider client={createAppQueryClient()}>
@@ -340,5 +348,81 @@ describe('Computer activity', () => {
         sync: { start: null, end: null },
       },
     });
+  });
+
+  it('uses 时间 as space heading and supports creating, editing, and deleting 时段记录 on the timeline', async () => {
+    ready();
+    vi.mocked(requestActivity).mockImplementation(async (cmd) =>
+      cmd.kind === 'categories' ? [] : { items: [], total: 0 },
+    );
+    let stored: TimeBlockDto[] = [];
+    vi.mocked(requestTimeBlocks).mockImplementation(async (cmd: TimeBlocksCommand) => {
+      if (cmd.kind === 'list') return { items: stored, total: stored.length };
+      if (cmd.kind === 'create') {
+        const created: TimeBlockDto = {
+          id: 'tb-1',
+          content: cmd.data.content,
+          started_at: cmd.data.started_at,
+          ended_at: cmd.data.ended_at,
+          color: cmd.data.color.toLowerCase(),
+          created_at: '2026-12-21T01:00:00.000000Z',
+          updated_at: '2026-12-21T01:00:00.000000Z',
+          sync_seq: 1,
+          instance_id: 'win#test',
+        };
+        stored = [created];
+        return created;
+      }
+      if (cmd.kind === 'update') {
+        const prev = stored[0]!;
+        const next: TimeBlockDto = {
+          ...prev,
+          content: cmd.data.content ?? prev.content,
+          color: cmd.data.color?.toLowerCase() ?? prev.color,
+          sync_seq: prev.sync_seq + 1,
+        };
+        stored = [next];
+        return next;
+      }
+      stored = [];
+      return null;
+    });
+
+    show();
+    expect(screen.getByText('时间')).toBeInTheDocument();
+    expect(screen.queryByText('电脑监控')).toBeNull();
+
+    // Create a 时段记录 via the top button (3 simplified fields: content, time, color)
+    fireEvent.click(await screen.findByRole('button', { name: '新建时段记录' }));
+    const createDialog = await screen.findByRole('dialog', { name: '新建时段记录' });
+    expect(within(createDialog).queryByText('绑定待办')).toBeNull();
+    expect(within(createDialog).queryByText('子分类')).toBeNull();
+    fireEvent.change(within(createDialog).getByPlaceholderText('输入这段时间在做什么…'), {
+      target: { value: '咖啡馆阅读' },
+    });
+    fireEvent.click(within(createDialog).getByRole('button', { name: '颜色 晴空青' }));
+    fireEvent.click(within(createDialog).getByRole('button', { name: '保存' }));
+
+    const blockBtn = await screen.findByRole('button', { name: '时段记录 咖啡馆阅读' });
+    expect(blockBtn).toBeInTheDocument();
+
+    // Edit existing 时段记录
+    fireEvent.click(blockBtn);
+    const editDialog = await screen.findByRole('dialog', { name: '编辑时段记录' });
+    fireEvent.change(within(editDialog).getByPlaceholderText('输入这段时间在做什么…'), {
+      target: { value: '咖啡馆精读 ACT' },
+    });
+    fireEvent.click(within(editDialog).getByRole('button', { name: '保存' }));
+    const editedBtn = await screen.findByRole('button', { name: '时段记录 咖啡馆精读 ACT' });
+    expect(editedBtn).toBeInTheDocument();
+
+    // Delete with two-step confirm
+    fireEvent.click(editedBtn);
+    const delDialog = await screen.findByRole('dialog', { name: '编辑时段记录' });
+    fireEvent.click(within(delDialog).getByRole('button', { name: '删除' }));
+    fireEvent.click(within(delDialog).getByRole('button', { name: '确认删除' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: '时段记录 咖啡馆精读 ACT' })).toBeNull(),
+    );
   });
 });

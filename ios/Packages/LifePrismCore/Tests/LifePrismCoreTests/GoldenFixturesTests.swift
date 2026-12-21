@@ -327,14 +327,14 @@ private struct MinimalTurnFixtureSpec: Decodable {
 private struct SyncTablesV2Fixture: Decodable {
     let schemaVersion: Int
     let protocolVersion: Int64
-    let all16TablesCanonicalCases: [SyncTableCaseSpec]
+    let allTablesCanonicalCases: [SyncTableCaseSpec]
     let nestedJsonJcsCase: NestedJsonJcsCaseSpec
     let chatSessionIosMinimalTurnV1: MinimalTurnFixtureSpec
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case protocolVersion = "protocol_version"
-        case all16TablesCanonicalCases = "all_16_tables_canonical_cases"
+        case allTablesCanonicalCases = "all_tables_canonical_cases"
         case nestedJsonJcsCase = "nested_json_jcs_case"
         case chatSessionIosMinimalTurnV1 = "chat_session_ios_minimal_turn_v1"
     }
@@ -587,20 +587,20 @@ final class GoldenFixturesTests: XCTestCase {
         XCTAssertTrue(try container.activity.listCategories().isEmpty)
     }
 
-    func testAll16TablesContractFixtureAndNestedJcsAndPortableChatFixture() throws {
+    func testAll17TablesContractFixtureAndNestedJcsAndPortableChatFixture() throws {
         let schemaData = try Data(contentsOf: repoRootURL().appendingPathComponent("contracts/sync-schema.v2.json"))
         let schema = try JSONDecoder().decode(SyncSchemaV2Summary.self, from: schemaData)
 
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lifeprism-16tables-fixture-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("lifeprism-17tables-fixture-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let container = try AppContainer(paths: try LifePrismDataPaths(rootURL: dir, excludeFromBackup: false), runRecovery: false)
         defer { container.close() }
 
         XCTAssertEqual(container.syncStore.registeredTables, schema.registeredTables)
-        XCTAssertEqual(container.syncStore.registeredTables.count, 16)
+        XCTAssertEqual(container.syncStore.registeredTables.count, 17)
 
-        // Architecture invariant: ZERO SQLite FOREIGN KEYs on ALL 16 syncable tables!
+        // Architecture invariant: ZERO SQLite FOREIGN KEYs on ALL 17 syncable tables!
         for table in schema.registeredTables {
             let fks = try container.db.foreignKeyTargets(table: table)
             XCTAssertTrue(fks.isEmpty, "Syncable table '\(table)' must not declare FOREIGN KEY constraints, found \(fks)")
@@ -608,20 +608,20 @@ final class GoldenFixturesTests: XCTestCase {
 
         let tablesData = try Data(contentsOf: fixturesDirURL().appendingPathComponent("sync_tables_v2.json"))
         let tablesFixture = try JSONDecoder().decode(SyncTablesV2Fixture.self, from: tablesData)
-        XCTAssertEqual(tablesFixture.all16TablesCanonicalCases.count, 16)
+        XCTAssertEqual(tablesFixture.allTablesCanonicalCases.count, 17)
 
         var batchTables: [String: [SyncRow]] = [:]
-        for item in tablesFixture.all16TablesCanonicalCases {
+        for item in tablesFixture.allTablesCanonicalCases {
             let row = try item.row.toSyncRow()
             XCTAssertTrue(utf8Equal(row.canonicalJSON(), item.expectedCanonicalJson), "[\(item.table)] canonical_json")
             XCTAssertEqual(row.canonicalHash(), item.expectedCanonicalHash, "[\(item.table)] canonical_hash")
             batchTables[item.table, default: []].append(try row.with(syncSeq: 1))
         }
 
-        // Apply all 16 fixture rows into real iOS AppContainer via OCP SqliteSyncStore!
+        // Apply all 17 fixture rows into real iOS AppContainer via OCP SqliteSyncStore!
         let batch = try SyncChangesBatch(fromInstanceId: "win#000000000001", maxSeq: 1, tables: batchTables)
         let applyRes = try container.syncStore.applyBatch(batch, advancePullCursor: true)
-        XCTAssertEqual(applyRes.mutated, 16)
+        XCTAssertEqual(applyRes.mutated, 17)
 
         // Verify nested JCS fields_json formatting (`-0.0 -> 0`, `1.0 -> 1`, `1e-7 -> 1e-7`, `/` unescaped)
         let nestedCase = tablesFixture.nestedJsonJcsCase

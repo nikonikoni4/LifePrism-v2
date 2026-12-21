@@ -1017,6 +1017,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/time-blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Time Blocks */
+        get: operations["list_time_blocks_api_v1_time_blocks_get"];
+        put?: never;
+        /** Create Time Block */
+        post: operations["create_time_block_api_v1_time_blocks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/time-blocks/{block_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Time Block */
+        delete: operations["delete_time_block_api_v1_time_blocks__block_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Time Block */
+        patch: operations["update_time_block_api_v1_time_blocks__block_id__patch"];
+        trace?: never;
+    };
     "/api/v1/values": {
         parameters: {
             query?: never;
@@ -1699,6 +1735,25 @@ export interface components {
             practice: string;
             /** Quadrant */
             quadrant?: number | null;
+        };
+        /** CreateTimeBlockRequest */
+        CreateTimeBlockRequest: {
+            /** Color */
+            color: string;
+            /** Content */
+            content: string;
+            /**
+             * Ended At
+             * Format: date-time
+             * @description Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.
+             */
+            ended_at: string;
+            /**
+             * Started At
+             * Format: date-time
+             * @description Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.
+             */
+            started_at: string;
         };
         /** CredentialChange */
         CredentialChange: {
@@ -2811,6 +2866,50 @@ export interface components {
             /** Start */
             start?: number | null;
         };
+        /** TimeBlockDTO */
+        TimeBlockDTO: {
+            /** Color */
+            color: string;
+            /** Content */
+            content: string;
+            /**
+             * Created At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            created_at: string;
+            /**
+             * Ended At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            ended_at: string;
+            /** Id */
+            id: string;
+            /** Instance Id */
+            instance_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            started_at: string;
+            /** Sync Seq */
+            sync_seq: number;
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            updated_at: string;
+        };
+        /** TimeBlockListResponse */
+        TimeBlockListResponse: {
+            /** Items */
+            items: components["schemas"]["TimeBlockDTO"][];
+            /** Total */
+            total: number;
+        };
         /** ToolTotals */
         ToolTotals: {
             /** Average Ms */
@@ -2920,6 +3019,23 @@ export interface components {
         UpdateSortOrderRequest: {
             /** Sort Order */
             sort_order: number;
+        };
+        /** UpdateTimeBlockRequest */
+        UpdateTimeBlockRequest: {
+            /** Color */
+            color?: string | null;
+            /** Content */
+            content?: string | null;
+            /** Ended At */
+            ended_at?: string | null;
+            /** Expected Instance Id */
+            expected_instance_id?: string | null;
+            /** Expected State */
+            expected_state?: ("absent" | "active" | "deleted") | null;
+            /** Expected Sync Seq */
+            expected_sync_seq?: number | null;
+            /** Started At */
+            started_at?: string | null;
         };
         /** UpdateTranscriptRequest */
         UpdateTranscriptRequest: {
@@ -5422,6 +5538,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncHostInfoResponse"];
+                };
+            };
+        };
+    };
+    list_time_blocks_api_v1_time_blocks_get: {
+        parameters: {
+            query: {
+                /** @description Range start in UTC epoch ms. */
+                start: number;
+                /** @description Range end in UTC epoch ms (exclusive). */
+                end: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeBlockListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_time_block_api_v1_time_blocks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTimeBlockRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeBlockDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_time_block_api_v1_time_blocks__block_id__delete: {
+        parameters: {
+            query?: {
+                expected_state?: ("absent" | "active" | "deleted") | null;
+                expected_sync_seq?: number | null;
+                expected_instance_id?: string | null;
+            };
+            header?: never;
+            path: {
+                block_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_time_block_api_v1_time_blocks__block_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                block_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateTimeBlockRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeBlockDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

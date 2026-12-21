@@ -36,8 +36,8 @@ export const DEFAULT_DOCK_ENTRIES: readonly DockEntryDeclaration[] = [
   },
   {
     spaceId: 'activity',
-    label: '电脑活动',
-    shortDescription: '窗口时间线与分类管理',
+    label: '时间',
+    shortDescription: '时间线、时段记录与电脑活动',
     defaultTarget: { targetId: 'activity.home', params: {} },
     accentColor: '#4F46E5',
   },

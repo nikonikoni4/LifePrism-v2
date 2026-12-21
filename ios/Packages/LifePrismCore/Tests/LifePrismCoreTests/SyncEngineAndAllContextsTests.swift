@@ -11,6 +11,7 @@ import MoodContext
 import RecordsContext
 import ReportContext
 import SyncContext
+import TimeBlocksContext
 import ValuesContext
 import XCTest
 
@@ -266,7 +267,7 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         return (dir, container)
     }
 
-    func testAll16TablesBidirectionalSyncIncludingChatAndOutOfOrderActivity() async throws {
+    func testAll17TablesBidirectionalSyncIncludingChatAndOutOfOrderActivity() async throws {
         let clock = try MutableClock(startIso: "2026-12-20T08:00:00.000000Z")
         let (winDir, win) = try makeNode(prefix: "win", clock: clock, blobChunkBytes: 64)
         let (iosDir, ios) = try makeNode(prefix: "ios", clock: clock, blobChunkBytes: 64)
@@ -290,11 +291,23 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         let customWord = try ios.mood.createWord(name: "笃定", icon: "Compass", color: "#2b4c6f", suggestedScore: 80)
         _ = try ios.mood.createEntry(score: 85, moodWords: ["宁静", customWord.name], factors: ["健康", "工作"], content: "专注而轻松")
 
-        // 3. Values + Commitments on iOS
+        // 3. Values + Commitments + TimeBlocks on iOS
         _ = try ios.values.getUniverse(seedDefaults: true)
         let newVal = try ios.values.createValue(keyword: "好奇", english: "Curiosity", essence: "保持追问", accent: "#2B4C6F")
         _ = try ios.values.createScenario(valueId: newVal.id, kind: .situation, context: "遇到陌生领域", commitment: "先做一个小实验")
         _ = try ios.commitments.createCommitment(content: "23点前放下手机", valueLabel: "健康")
+        let iosBlock = try ios.timeBlocks.createBlock(
+            content: "晨跑与早餐",
+            startedAt: "2026-12-20T06:00:00.000000Z",
+            endedAt: "2026-12-20T06:45:00.000000Z",
+            color: "#A7F3D0"
+        )
+        let winBlock = try win.timeBlocks.createBlock(
+            content: "深度开发",
+            startedAt: "2026-12-20T08:00:00.000000Z",
+            endedAt: "2026-12-20T09:30:00.000000Z",
+            color: "#bfdbfe"
+        )
 
         // 4. Windows-only Custom Record Type + Activity (labels inserted BEFORE window_activity/categories to verify zero FKs!)
         let ts = formatUtcMicros(clock.nowUtcMicros())
@@ -366,6 +379,14 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         let actSummary = try ios.activity.dailySummary(dateString: "2026-12-20", timeZone: TimeZone(secondsFromGMT: 0)!)
         XCTAssertEqual(actSummary.totalSeconds, 2700.0, accuracy: 0.01)
         XCTAssertEqual(actSummary.categories.first?.name, "工作")
+
+        // Verify TimeBlocks synced bidirectionally AND are strictly excluded from ActivityDailySummary
+        let utc = TimeZone(secondsFromGMT: 0)!
+        let iosDayBlocks = try ios.timeBlocks.listBlocks(dateString: "2026-12-20", timeZone: utc)
+        let winDayBlocks = try win.timeBlocks.listBlocks(dateString: "2026-12-20", timeZone: utc)
+        XCTAssertEqual(Set(iosDayBlocks.map(\.id)), Set([iosBlock.id, winBlock.id]))
+        XCTAssertEqual(Set(winDayBlocks.map(\.id)), Set([iosBlock.id, winBlock.id]))
+        XCTAssertEqual(iosDayBlocks.first(where: { $0.id == iosBlock.id })?.color, "#a7f3d0")
 
         let iosHistory1 = try ios.chat.getHistory(sessionId: defaultChatSessionId)
         XCTAssertEqual(iosHistory1.count, 1)
@@ -564,5 +585,111 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         let customLayout = HomeLayoutConfig(enabledModules: [.recentDiary, .moodOverview], lastBrowseModuleId: "mood")
         try ios.homeLayout.saveLayout(customLayout)
         XCTAssertEqual(try ios.homeLayout.loadLayout(), customLayout)
+    }
+
+    func testTimeBlocksLifecycleOccActiveDatesAndActivityTrend() throws {
+        let clock = try MutableClock(startIso: "2026-12-20T10:00:00.000000Z")
+        let (dir, node) = try makeNode(prefix: "ios", clock: clock)
+        defer {
+            node.close()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let utc = TimeZone(secondsFromGMT: 0)!
+
+        // Validation guards
+        XCTAssertThrowsError(try node.timeBlocks.createBlock(
+            content: "   ",
+            startedAt: "2026-12-20T09:00:00.000000Z",
+            endedAt: "2026-12-20T10:00:00.000000Z",
+            color: "#bfdbfe"
+        ))
+        XCTAssertThrowsError(try node.timeBlocks.createBlock(
+            content: "无效范围",
+            startedAt: "2026-12-20T10:00:00.000000Z",
+            endedAt: "2026-12-20T10:00:00.000000Z",
+            color: "#bfdbfe"
+        ))
+        XCTAssertThrowsError(try node.timeBlocks.createBlock(
+            content: "坏颜色",
+            startedAt: "2026-12-20T09:00:00.000000Z",
+            endedAt: "2026-12-20T10:00:00.000000Z",
+            color: "red"
+        ))
+
+        // Cross-midnight creation + active calendar dates
+        let created = try node.timeBlocks.createBlock(
+            content: "  跨午夜阅读\r\n第二行  ",
+            startedAt: "2026-12-20T23:00:00.000000Z",
+            endedAt: "2026-12-21T01:30:00.000000Z",
+            color: "#BFDBFE"
+        )
+        XCTAssertEqual(created.content, "跨午夜阅读\n第二行")
+        XCTAssertEqual(created.color, "#bfdbfe")
+
+        let decDates = try node.timeBlocks.listActiveDateKeys(year: 2026, month: 12, timeZone: utc)
+        XCTAssertEqual(decDates, Set(["2026-12-20", "2026-12-21"]))
+
+        // Update with OCC success + stale OCC failure
+        let snap1 = try node.timeBlocks.getBlockSnapshot(id: created.id)
+        let updated = try node.timeBlocks.updateBlock(
+            id: created.id,
+            content: "更新后的阅读",
+            color: "#fecdd3",
+            expected: try snap1.toExpectedVersion()
+        )
+        XCTAssertEqual(updated.content, "更新后的阅读")
+        XCTAssertEqual(updated.color, "#fecdd3")
+        XCTAssertGreaterThan(updated.syncSeq, created.syncSeq)
+
+        do {
+            _ = try node.timeBlocks.updateBlock(
+                id: created.id,
+                content: "过期写入",
+                expected: try snap1.toExpectedVersion()
+            )
+            XCTFail("Expected STALE_VERSION")
+        } catch let SyncCoreError.staleVersion(ctx) {
+            XCTAssertEqual(ctx.code, .staleVersion)
+            XCTAssertEqual(ctx.latestTimeBlock?.content, "更新后的阅读")
+        }
+
+        // Delete with OCC
+        let snap2 = try node.timeBlocks.getBlockSnapshot(id: created.id)
+        let del = try node.timeBlocks.deleteBlock(id: created.id, expected: try snap2.toExpectedVersion())
+        XCTAssertTrue(del.deleted)
+        XCTAssertNil(try node.timeBlocks.getBlock(id: created.id))
+        XCTAssertEqual(try node.timeBlocks.countActive(), 0)
+
+        // ActivityQueryService trend totals + active dates across midnight boundary
+        XCTAssertFalse(try node.activity.hasAnyActivity())
+        let ts = formatUtcMicros(clock.nowUtcMicros())
+        try node.db.inTransaction {
+            let repo = SqliteActivityRepository(db: node.db)
+            try repo.upsertCategory(try ActivityCategory(
+                id: "cat-work", parentId: nil, name: "工作", color: "#5B8FF9",
+                createdAt: ts, updatedAt: ts, updatedBy: "win#1", syncSeq: try node.db.nextSyncSeq()
+            ))
+            try repo.upsertCategory(try ActivityCategory(
+                id: "sub-dev", parentId: "cat-work", name: "编程", color: "#5B8FF9",
+                createdAt: ts, updatedAt: ts, updatedBy: "win#1", syncSeq: try node.db.nextSyncSeq()
+            ))
+            try repo.upsertLabel(try ActivityLabel(
+                id: "a-cross", categoryId: "cat-work", subcategoryId: "sub-dev", source: .model,
+                createdAt: ts, updatedAt: ts, updatedBy: "win#1", syncSeq: try node.db.nextSyncSeq()
+            ))
+            try repo.upsertWindowActivity(try WindowActivity(
+                id: "a-cross", app: "Code.exe", title: "LifePrism",
+                startedAt: "2026-12-20T23:30:00.000000Z", endedAt: "2026-12-21T01:00:00.000000Z",
+                createdAt: ts, updatedAt: ts, updatedBy: "win#1", syncSeq: try node.db.nextSyncSeq()
+            ))
+        }
+        XCTAssertTrue(try node.activity.hasAnyActivity())
+        let trend = try node.activity.dailyTrendTotals(startDate: "2026-12-19", endDate: "2026-12-22", timeZone: utc)
+        XCTAssertEqual(trend["2026-12-20"]?["total"] ?? 0, 1800.0, accuracy: 0.01)
+        XCTAssertEqual(trend["2026-12-20"]?["cat-work"] ?? 0, 1800.0, accuracy: 0.01)
+        XCTAssertEqual(trend["2026-12-20"]?["sub-dev"] ?? 0, 1800.0, accuracy: 0.01)
+        XCTAssertEqual(trend["2026-12-21"]?["total"] ?? 0, 3600.0, accuracy: 0.01)
+        let actDates = try node.activity.listActiveDateKeys(year: 2026, month: 12, timeZone: utc)
+        XCTAssertEqual(actDates, Set(["2026-12-20", "2026-12-21"]))
     }
 }

@@ -35,9 +35,9 @@ struct BrowseView: View {
                 PortalItem(id: "records-all", title: "全部记录", systemImage: "square.stack.3d.up", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .recordsPlaceholder(typeId: nil, title: "全部记录")),
                 PortalItem(id: "records-ext", title: "外部导入", systemImage: "tray.and.arrow.down", accent: Color(lpHex: "#7d74ad"), badge: "只读", destination: .recordsPlaceholder(typeId: "__external__", title: "外部导入")),
             ]),
-            PortalSection(id: "activity", title: "电脑活动", items: [
-                PortalItem(id: "act-timeline", title: "时间线", systemImage: "clock", accent: Color(lpHex: "#538574"), badge: "只读", destination: .activityTimelinePlaceholder(date: today)),
-                PortalItem(id: "act-stats", title: "使用统计", systemImage: "chart.pie", accent: Color(lpHex: "#517c9a"), badge: "只读", destination: .activityStatsPlaceholder(date: today)),
+            PortalSection(id: "time", title: "时间", items: [
+                PortalItem(id: "time-timeline", title: "时间线", systemImage: "clock", accent: Color(lpHex: "#538574"), badge: nil, destination: .timeTimeline(date: today)),
+                PortalItem(id: "time-overview", title: "概览", systemImage: "chart.pie", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .timeOverview(date: today)),
             ]),
             PortalSection(id: "chat", title: "聊天", items: [
                 PortalItem(id: "chat-sessions", title: "会话列表", systemImage: "bubble.left.and.bubble.right", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .chatSessionsPlaceholder),

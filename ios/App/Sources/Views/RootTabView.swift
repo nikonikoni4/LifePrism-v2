@@ -129,10 +129,10 @@ struct RootTabView: View {
             CommitmentsPlaceholderView(store: store)
         case .recordsPlaceholder(let typeId, let title):
             RecordsPlaceholderView(store: store, typeId: typeId, title: title)
-        case .activityTimelinePlaceholder(let date):
-            ActivityPlaceholderView(store: store, title: "电脑活动 · 时间线", systemImage: "clock", date: date)
-        case .activityStatsPlaceholder(let date):
-            ActivityPlaceholderView(store: store, title: "电脑活动 · 使用统计", systemImage: "chart.pie", date: date)
+        case .timeTimeline(let date):
+            TimeTimelineView(store: store, initialDate: date)
+        case .timeOverview(let date):
+            TimeOverviewView(store: store, initialDate: date)
         case .chatSessionsPlaceholder:
             ChatSessionsPlaceholderView(store: store)
         case .settingsSync:

@@ -10,10 +10,11 @@ import MoodContext
 import RecordsContext
 import ReportContext
 import SyncContext
+import TimeBlocksContext
 import ValuesContext
 
 /// Single explicit composition root for the iOS client mirroring Windows `backend/src/lifeprism/bootstrap.py`.
-/// Wires all 16 sync adapters, dual-partition `RoutedSyncBlobStore`, `SyncEngine`, and all 8 context services.
+/// Wires all 17 sync adapters, dual-partition `RoutedSyncBlobStore`, `SyncEngine`, and all 9 context services.
 public final class AppContainer: @unchecked Sendable {
     public let paths: LifePrismDataPaths
     public let db: SqliteDatabase
@@ -31,6 +32,7 @@ public final class AppContainer: @unchecked Sendable {
     public let commitments: CommitmentService
     public let records: RecordsService
     public let activity: ActivityQueryService
+    public let timeBlocks: TimeBlockService
     public let chat: ChatService
     public let report: ReportService
     public let homeLayout: HomeLayoutStore
@@ -97,6 +99,7 @@ public final class AppContainer: @unchecked Sendable {
             CommitmentSyncAdapter(),
             CustomRecordTypeSyncAdapter(),
             CustomRecordSyncAdapter(),
+            TimeBlockSyncAdapter(),
             WindowActivitySyncAdapter(),
             ActivityCategorySyncAdapter(),
             mediaAdapter,
@@ -131,6 +134,7 @@ public final class AppContainer: @unchecked Sendable {
         self.commitments = CommitmentService(db: db)
         self.records = RecordsService(db: db)
         self.activity = ActivityQueryService(db: db)
+        self.timeBlocks = TimeBlockService(db: db)
         self.chat = ChatService(db: db, files: sessionFiles)
         self.report = ReportService(db: db)
         self.homeLayout = HomeLayoutStore(db: db)

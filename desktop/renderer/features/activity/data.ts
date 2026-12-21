@@ -1,7 +1,9 @@
 import { useMemo } from 'react';
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query';
 import type { ActivityCommand, Category, ActivityEntry } from '@bridge/activity';
+import type { TimeBlockDto, TimeBlocksCommand } from '@bridge/timeBlocks';
 import { requestActivity } from '@renderer/platform/activityAdapter';
+import { requestTimeBlocks } from '@renderer/platform/timeBlocksAdapter';
 import { formatLocalClock, formatLocalDateKey, useToday } from '@renderer/shared/time';
 
 import { categoryColor, childColor } from './colors';
@@ -95,6 +97,29 @@ export function useDay(day: string) {
     },
   });
 }
+export function useDayTimeBlocks(day: string) {
+  return useQuery({
+    queryKey: ['timeBlocks', 'day', day],
+    queryFn: async () => {
+      const range = bounds(day);
+      const res = await requestTimeBlocks({ kind: 'list', data: range });
+      return res.items;
+    },
+  });
+}
+
+export function useTimeBlockMutation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (
+      command: Exclude<TimeBlocksCommand, { kind: 'list' }>,
+    ): Promise<TimeBlockDto | null> => requestTimeBlocks(command),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ['timeBlocks'] });
+    },
+  });
+}
+
 export const clock = (iso: string) => formatLocalClock(iso, { seconds: true });
 export const duration = (log: ActivityEntry) =>
   (Date.parse(log.ended_at) - Date.parse(log.started_at)) / 1000;

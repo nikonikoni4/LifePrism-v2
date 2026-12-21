@@ -13,10 +13,21 @@ import {
   Save,
   Undo2,
   Trash2,
+  Plus,
 } from 'lucide-react';
 
+import type { TimeBlockDto } from '@bridge/timeBlocks';
 import { useFollowTodayDate } from '@renderer/shared/time';
 import { Dialog } from './Dialog';
+import { TimeBlockModal, type TimeBlockDraftValue } from './TimeBlockModal';
+import {
+  TIME_BLOCK_PALETTE,
+  dayClockToUtcIso,
+  layoutTimeBlocksForDay,
+  minutesToClock,
+  resolveTimeBlockSwatch,
+  utcIsoToDayClock,
+} from './timeBlockModel';
 import { lazy, Suspense } from 'react';
 import {
   bounds,
@@ -25,6 +36,8 @@ import {
   clock,
   formatDuration,
   useDay,
+  useDayTimeBlocks,
+  useTimeBlockMutation,
   useEdit,
   useCategories,
   message,
@@ -84,6 +97,23 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
 
   const { categories, query: categoryQuery } = useCategories();
   const query = useDay(currentDate);
+  const timeBlocksQuery = useDayTimeBlocks(currentDate);
+  const timeBlockMutation = useTimeBlockMutation();
+  const timeBlocks = useMemo(() => timeBlocksQuery.data ?? [], [timeBlocksQuery.data]);
+  const positionedBlocks = useMemo(
+    () => layoutTimeBlocksForDay(timeBlocks, currentDate),
+    [timeBlocks, currentDate],
+  );
+  const [blockModal, setBlockModal] = useState<
+    | { mode: 'create'; initial: TimeBlockDraftValue }
+    | { mode: 'edit'; block: TimeBlockDto; initial: TimeBlockDraftValue }
+    | null
+  >(null);
+  const [dragSelection, setDragSelection] = useState<{ startMin: number; currentMin: number } | null>(
+    null,
+  );
+  const gridRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ startMin: number; currentMin: number; moved: boolean } | null>(null);
   const activityLogs = useMemo(() => query.data?.map(asLog) ?? [], [query.data]);
   const thumbnailData = useMemo(
     () =>
@@ -119,23 +149,162 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     setSelectedTimeRange(null);
     setHoveredEventId(null);
   }, [currentDate, thumbnailConfig.hourGranularity]);
+  const openCreateBlockModal = useCallback((startMin: number, endMin: number) => {
+    timeBlockMutation.reset();
+    const clampedStart = Math.max(0, Math.min(23 * 60 + 45, startMin));
+    const clampedEnd = Math.max(clampedStart + 15, Math.min(23 * 60 + 59, endMin));
+    setBlockModal({
+      mode: 'create',
+      initial: {
+        content: '',
+        startClock: minutesToClock(clampedStart),
+        endClock: minutesToClock(clampedEnd),
+        color: TIME_BLOCK_PALETTE[0]!.fill,
+      },
+    });
+  }, [timeBlockMutation]);
+
+  const openEditBlockModal = useCallback(
+    (block: TimeBlockDto) => {
+      timeBlockMutation.reset();
+      const endRaw = utcIsoToDayClock(block.ended_at, currentDate, true);
+      setBlockModal({
+        mode: 'edit',
+        block,
+        initial: {
+          content: block.content,
+          startClock: utcIsoToDayClock(block.started_at, currentDate, false),
+          endClock: endRaw === '24:00' ? '23:59' : endRaw,
+          color: block.color,
+        },
+      });
+    },
+    [currentDate, timeBlockMutation],
+  );
+
+  const yToSnappedMinutes = useCallback(
+    (clientY: number) => {
+      const grid = gridRef.current;
+      if (!grid) return 540;
+      const rect = grid.getBoundingClientRect();
+      const relY = Math.max(0, Math.min(rect.height, clientY - rect.top));
+      const rawMins = (relY / hourHeight) * 60;
+      return Math.max(0, Math.min(24 * 60, Math.round(rawMins / 15) * 15));
+    },
+    [hourHeight],
+  );
+
+  const handleRailPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const startMin = yToSnappedMinutes(e.clientY);
+    dragRef.current = { startMin, currentMin: Math.min(1440, startMin + 60), moved: false };
+    setDragSelection({ startMin, currentMin: startMin });
+  };
+
+  const handleRailPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active) return;
+    const nextMin = yToSnappedMinutes(e.clientY);
+    if (Math.abs(nextMin - active.startMin) >= 15) {
+      active.moved = true;
+    }
+    active.currentMin = nextMin;
+    setDragSelection({ startMin: active.startMin, currentMin: nextMin });
+  };
+
+  const handleRailPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active) return;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    dragRef.current = null;
+    setDragSelection(null);
+    if (active.moved) {
+      const s = Math.min(active.startMin, active.currentMin);
+      const en = Math.max(active.startMin, active.currentMin);
+      openCreateBlockModal(s, en > s ? en : s + 60);
+    } else {
+      const hourStart = Math.floor(active.startMin / 60) * 60;
+      openCreateBlockModal(hourStart, Math.min(23 * 60 + 59, hourStart + 60));
+    }
+  };
+
+  const handleRailPointerCancel = () => {
+    dragRef.current = null;
+    setDragSelection(null);
+  };
+
+  const handleSaveTimeBlock = (draft: TimeBlockDraftValue) => {
+    if (!blockModal) return;
+    const started_at = dayClockToUtcIso(currentDate, draft.startClock);
+    const ended_at = dayClockToUtcIso(currentDate, draft.endClock);
+    if (!started_at || !ended_at) return;
+    if (blockModal.mode === 'create') {
+      timeBlockMutation.mutate(
+        {
+          kind: 'create',
+          data: { content: draft.content, started_at, ended_at, color: draft.color },
+        },
+        { onSuccess: () => setBlockModal(null) },
+      );
+    } else {
+      timeBlockMutation.mutate(
+        {
+          kind: 'update',
+          data: {
+            id: blockModal.block.id,
+            content: draft.content,
+            started_at,
+            ended_at,
+            color: draft.color,
+            expected_state: 'active',
+            expected_sync_seq: blockModal.block.sync_seq,
+            expected_instance_id: blockModal.block.instance_id,
+          },
+        },
+        { onSuccess: () => setBlockModal(null) },
+      );
+    }
+  };
+
+  const handleDeleteTimeBlock = () => {
+    if (!blockModal || blockModal.mode !== 'edit') return;
+    timeBlockMutation.mutate(
+      {
+        kind: 'remove',
+        data: {
+          id: blockModal.block.id,
+          expected_state: 'active',
+          expected_sync_seq: blockModal.block.sync_seq,
+          expected_instance_id: blockModal.block.instance_id,
+        },
+      },
+      { onSuccess: () => setBlockModal(null) },
+    );
+  };
+
   const scrolled = useRef('');
   useLayoutEffect(() => {
-    const first = activityLogs[0];
+    const firstLogStart = activityLogs[0]?.start;
+    const firstBlockStart = timeBlocks[0] ? Date.parse(timeBlocks[0].started_at) : undefined;
+    const earliest =
+      firstLogStart !== undefined && firstBlockStart !== undefined
+        ? Math.min(firstLogStart, firstBlockStart)
+        : (firstLogStart ?? firstBlockStart);
     if (
       !categoryQuery.isPending &&
       timelineContainerRef.current &&
       scrolled.current !== currentDate &&
-      first
+      earliest !== undefined
     ) {
       const dayStart = parseLocalDate(currentDate).getTime();
-      const clampedStart = Math.max(first.start, dayStart);
+      const clampedStart = Math.max(earliest, dayStart);
       const startDt = new Date(clampedStart);
       const hour = startDt.getHours() + startDt.getMinutes() / 60;
       timelineContainerRef.current.scrollTop = Math.floor(hour) * hourHeight - 14;
       scrolled.current = currentDate;
     }
-  }, [activityLogs, currentDate, hourHeight, categoryQuery.isPending]);
+  }, [activityLogs, timeBlocks, currentDate, hourHeight, categoryQuery.isPending]);
   const categoryColorMap = useMemo(() => {
     const map = new Map<string, string>();
     categories.forEach((cat) => {
@@ -361,6 +530,14 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               <ChevronRight size={16} className="text-gray-500" />
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => openCreateBlockModal(9 * 60, 10 * 60)}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-500 text-white text-xs font-semibold hover:bg-indigo-600 shadow-sm transition-colors"
+          >
+            <Plus size={14} />
+            新建时段记录
+          </button>
         </div>
 
         {/* 缩放控制 */}
@@ -506,7 +683,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
             </div>
           ) : (
             <>
-              <div className="relative " style={{ height: `${24 * HOUR_HEIGHT}px` }}>
+              <div ref={gridRef} className="relative " style={{ height: `${24 * HOUR_HEIGHT}px` }}>
                 {/* Time Ruler - 时间刻度区域 */}
                 <div className="absolute left-0 top-0 bottom-0 w-16 border-r border-dashed border-gray-200 bg-white z-10">
                   {majorTicks.map((t) => (
@@ -519,15 +696,99 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                     </div>
                   ))}
                 </div>
+                {/* 左侧时段记录轨道（点击或拖拽拉选时段，色带铺底） */}
                 <div
-                  aria-hidden
-                  className="hidden xl:block absolute left-16 top-0 bottom-0 w-20 bg-white/50"
+                  data-testid="time-blocks-rail"
+                  title="点击或按住上下拖拽以新建时段记录"
+                  onPointerDown={handleRailPointerDown}
+                  onPointerMove={handleRailPointerMove}
+                  onPointerUp={handleRailPointerUp}
+                  onPointerCancel={handleRailPointerCancel}
+                  className="absolute left-16 top-0 bottom-0 w-24 xl:w-28 bg-white/60 border-r border-dashed border-gray-200/80 z-[2] cursor-crosshair select-none"
                 />
+                {/* 时段记录柔和底色带（铺于电脑活动层之后） */}
+                {positionedBlocks.map(({ block, startHour, endHour }) => {
+                  const swatch = resolveTimeBlockSwatch(block.color);
+                  return (
+                    <div
+                      key={`wash-${block.id}`}
+                      aria-hidden
+                      className="absolute left-16 right-3 xl:right-[84px] rounded-md pointer-events-none z-0"
+                      style={{
+                        top: `${startHour * HOUR_HEIGHT}px`,
+                        height: `${Math.max(18, (endHour - startHour) * HOUR_HEIGHT)}px`,
+                        backgroundColor: swatch.fill,
+                        opacity: 0.34,
+                      }}
+                    />
+                  );
+                })}
+                {/* 左侧时段记录交互卡片（支持重叠自动并排） */}
+                <div className="absolute left-16 top-0 bottom-0 w-24 xl:w-28 pointer-events-none z-[4]">
+                  {positionedBlocks.map(({ block, startHour, endHour, lane, laneCount }) => {
+                    const swatch = resolveTimeBlockSwatch(block.color);
+                    const topPx = startHour * HOUR_HEIGHT;
+                    const heightPx = Math.max(24, (endHour - startHour) * HOUR_HEIGHT);
+                    const widthPct = 100 / laneCount;
+                    return (
+                      <button
+                        key={block.id}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openEditBlockModal(block);
+                        }}
+                        title={`${block.content} (${utcIsoToDayClock(block.started_at, currentDate, false)}–${utcIsoToDayClock(block.ended_at, currentDate, true)})`}
+                        aria-label={`时段记录 ${block.content}`}
+                        className="pointer-events-auto absolute rounded-md px-1.5 py-1 text-left overflow-hidden shadow-xs hover:brightness-95 transition-all flex flex-col justify-start"
+                        style={{
+                          top: `${topPx + 1}px`,
+                          height: `${heightPx - 2}px`,
+                          left: `calc(${lane * widthPct}% + 2px)`,
+                          width: `calc(${widthPct}% - 4px)`,
+                          backgroundColor: swatch.fill,
+                          borderLeft: `3px solid ${swatch.accent}`,
+                          color: swatch.ink,
+                        }}
+                      >
+                        <span className="text-[11px] font-semibold leading-tight line-clamp-2 break-words">
+                          {block.content}
+                        </span>
+                        {heightPx >= 40 && (
+                          <span className="text-[9px] font-mono opacity-80 truncate mt-0.5">
+                            {utcIsoToDayClock(block.started_at, currentDate, false)}–
+                            {utcIsoToDayClock(block.ended_at, currentDate, true)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {dragSelection && (
+                    <div
+                      aria-hidden
+                      className="absolute left-1 right-1 rounded-md border-2 border-dashed border-indigo-500 bg-indigo-500/15 flex items-start justify-center pt-1"
+                      style={{
+                        top: `${(Math.min(dragSelection.startMin, dragSelection.currentMin) / 60) * HOUR_HEIGHT}px`,
+                        height: `${Math.max(24, (Math.max(15, Math.abs(dragSelection.currentMin - dragSelection.startMin)) / 60) * HOUR_HEIGHT)}px`,
+                      }}
+                    >
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[9px] font-mono font-semibold">
+                        {minutesToClock(Math.min(dragSelection.startMin, dragSelection.currentMin))}–
+                        {minutesToClock(
+                          Math.max(
+                            Math.min(dragSelection.startMin, dragSelection.currentMin) + 15,
+                            Math.max(dragSelection.startMin, dragSelection.currentMin),
+                          ),
+                        )}
+                      </span>
+                    </div>
+                  )}
+                </div>
                 {/* Major Grid Lines */}
                 {majorTicks.map((t) => (
                   <div
                     key={`major-${t}`}
-                    className="absolute left-16 right-3 xl:left-36 xl:right-[100px] border-t border-gray-200"
+                    className="absolute left-16 right-3 xl:right-[84px] border-t border-gray-200 pointer-events-none"
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
@@ -536,7 +797,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                 {minorTicks.map((t) => (
                   <div
                     key={`minor-${t}`}
-                    className="absolute left-16 right-3 xl:left-36 xl:right-[100px] border-t border-gray-100"
+                    className="absolute left-16 right-3 xl:right-[84px] border-t border-gray-100 pointer-events-none"
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
@@ -544,7 +805,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                 {/* === 条件渲染：缩略图 OR 事件详情 === */}
                 {thumbnailConfig.enabled ? (
                   /* 缩略图视图 */
-                  <div className="absolute left-16 right-3 xl:left-36 xl:right-[100px] top-0 bottom-0 z-[1]">
+                  <div className="absolute left-40 right-3 xl:left-44 xl:right-[84px] top-0 bottom-0 z-[1]">
                     {thumbnailData.map((block) => (
                       <ThumbnailBlock
                         key={block.start_hour}
@@ -587,7 +848,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                             return (
                               <div
                                 key={hour}
-                                className="absolute left-16 right-3 xl:left-36 xl:right-[100px]"
+                                className="absolute left-40 right-3 xl:left-44 xl:right-[84px]"
                                 style={{
                                   top: `${hour * HOUR_HEIGHT}px`,
                                   height: `${HOUR_HEIGHT}px`,
@@ -953,6 +1214,21 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
           </p>
           <p>仅删除这条活动及其分类结果，保留其他记录和分类映射。此操作无法撤销。</p>
         </Dialog>
+      )}
+      {blockModal && (
+        <TimeBlockModal
+          mode={blockModal.mode}
+          day={currentDate}
+          initial={blockModal.initial}
+          busy={timeBlockMutation.isPending}
+          error={timeBlockMutation.error ? (message(timeBlockMutation.error) ?? '保存失败') : null}
+          onCancel={() => {
+            setBlockModal(null);
+            timeBlockMutation.reset();
+          }}
+          onSubmit={handleSaveTimeBlock}
+          onDelete={blockModal.mode === 'edit' ? handleDeleteTimeBlock : undefined}
+        />
       )}
     </div>
   );

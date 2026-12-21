@@ -41,6 +41,13 @@ export const activityModule: ModuleDeclaration = {
     },
   ],
   targets: [
-    { targetId: 'activity.home', ownerSpace: 'activity', title: '电脑活动', component: ActivityPage },
+    { targetId: 'activity.home', ownerSpace: 'activity', title: '时间', component: ActivityPage },
   ],
+  lifecycle: {
+    onDataChanged(event, queryClient) {
+      if (event.scope === 'time_blocks') {
+        void queryClient.invalidateQueries({ queryKey: ['timeBlocks'] });
+      }
+    },
+  },
 };

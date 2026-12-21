@@ -12,6 +12,7 @@ function createMockBridge(initialEntry: DiaryEntryDto): DesktopBridgeApi {
   let seq = initialEntry.sync_seq;
 
   return {
+    timeBlocks: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     backend: {
       getStatus: vi.fn(async () => ({
         state: 'ready' as const,

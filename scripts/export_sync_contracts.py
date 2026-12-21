@@ -636,6 +636,41 @@ _TABLE_SPECS: dict[str, dict[str, Any]] = {
             "Zero hard foreign keys so labels may arrive in any Sync v2 page relative to window_activity and activity_categories.",
         ],
     },
+    "time_blocks": {
+        "pk_column": "id",
+        "pk_format": "uuidv7",
+        "merge_strategy": "lww",
+        "write_authority": "bidirectional",
+        "blob_partition": None,
+        "preset_seeding": "none",
+        "local_only_excluded_columns": [],
+        "columns": {
+            "content": {
+                "wire_type": "string",
+                "format": "trimmed_text",
+                "constraints": "LF only (no CR), trimmed, 1..200 chars",
+            },
+            "started_at": {
+                "wire_type": "string",
+                "format": "canonical_utc_us_27",
+                "constraints": "Half-open interval start < ended_at",
+            },
+            "ended_at": {
+                "wire_type": "string",
+                "format": "canonical_utc_us_27",
+                "constraints": "Half-open interval end > started_at",
+            },
+            "color": {
+                "wire_type": "string",
+                "format": "hex_color_lowercase",
+                "constraints": "^#[0-9a-f]{6}$ (strictly lowercase hex)",
+            },
+        },
+        "notes": [
+            "Standalone bidirectional time blocks (时段记录), completely decoupled from Windows window_activity and activity_categories.",
+            "Never mixed into Windows computer activity overview statistics.",
+        ],
+    },
     "media_attachments": {
         "pk_column": "id",
         "pk_format": "uuidv7",
@@ -1265,6 +1300,19 @@ def _build_sync_tables_v2(container: AppContainer) -> dict[str, Any]:
             updated_by=win,
         ),
         SyncRow(
+            table="time_blocks",
+            pk="01950000-0000-7000-8000-000000000007",
+            payload={
+                "content": "咖啡馆精读《ACT就是这么简单》",
+                "started_at": "2026-12-20T01:15:00.000000Z",
+                "ended_at": "2026-12-20T03:30:00.000000Z",
+                "color": "#a5f3fc",
+            },
+            created_at=ts,
+            updated_at=ts,
+            updated_by=ios,
+        ),
+        SyncRow(
             table="media_attachments",
             pk="01950000-0000-7000-8000-000000000006",
             payload={
@@ -1335,7 +1383,7 @@ def _build_sync_tables_v2(container: AppContainer) -> dict[str, Any]:
     return {
         "schema_version": 2,
         "protocol_version": SYNC_PROTOCOL_VERSION,
-        "all_16_tables_canonical_cases": canonical_cases,
+        "all_tables_canonical_cases": canonical_cases,
         "nested_json_jcs_case": {
             "name": "custom_records_fields_json_rfc8785_floats_and_slash",
             "expected_fields_json": '{"a_neg_zero":0,"b_int_float":1,"c_sci":1e-7,"d_slash":"a/b"}',

@@ -10,8 +10,10 @@ from lifeprism.adapters.http.routes_records import (
     serialize_custom_record_row,
     serialize_custom_type_row,
 )
+from lifeprism.adapters.http.routes_time_blocks import to_time_block_dto
 from lifeprism.adapters.http.schemas import DiaryResponse
 from lifeprism.contexts.diary.domain import DiaryEntry
+from lifeprism.contexts.time_blocks.domain import TimeBlock
 from lifeprism.shared import (
     ConflictError,
     DataIntegrityError,
@@ -46,6 +48,8 @@ def domain_error_status(exc: DomainError) -> int:
 def _serialize_latest_entity(entity: object, *, instance_id: InstanceId) -> dict[str, object]:
     if isinstance(entity, DiaryEntry):
         return DiaryResponse.from_entity(entity, instance_id=instance_id).model_dump()
+    if isinstance(entity, TimeBlock):
+        return to_time_block_dto(entity, instance_id=instance_id).model_dump()
     if isinstance(entity, SyncRow):
         if entity.table == "custom_record_types":
             return serialize_custom_type_row(entity).model_dump()

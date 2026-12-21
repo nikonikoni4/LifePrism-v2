@@ -13,6 +13,7 @@ import RecordsContext
 import ReportContext
 import SwiftUI
 import SyncContext
+import TimeBlocksContext
 import UIKit
 import ValuesContext
 
@@ -69,8 +70,8 @@ enum AppDestination: Hashable, Sendable {
     case valuesPlaceholder
     case commitmentsPlaceholder
     case recordsPlaceholder(typeId: String?, title: String)
-    case activityTimelinePlaceholder(date: String?)
-    case activityStatsPlaceholder(date: String?)
+    case timeTimeline(date: String?)
+    case timeOverview(date: String?)
     case chatSessionsPlaceholder
     case settingsSync
     case settingsLlm
@@ -140,7 +141,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var chatSessions: [ChatSessionSummary] = []
 
     // Lightweight counts for Settings & Placeholder badges
-    @Published private(set) var registeredSyncTableCount: Int = 16
+    @Published private(set) var registeredSyncTableCount: Int = 17
     @Published private(set) var unresolvedConflictCount: Int = 0
 
     nonisolated let logs = DiagnosticsLog()
@@ -845,6 +846,7 @@ final class AppStore: ObservableObject {
         let moodCount: Int
         let recordCount: Int
         let commitmentCount: Int
+        let timeBlockCount: Int
         let activityCount: Int
         let chatSessionCount: Int
     }
@@ -858,6 +860,7 @@ final class AppStore: ObservableObject {
             let moodCount = try c.mood.listEntries().count
             let recordCount = try c.records.listRecords().count
             let commitmentCount = try c.commitments.listCommitments().count
+            let timeBlockCount = try c.timeBlocks.countActive()
             let chatCount = try c.chat.listSessions().count
             let activityCount: Int64 = try c.db.inRead {
                 try c.db.queryOne("SELECT COUNT(*) FROM window_activity WHERE deleted_at IS NULL") { $0.int64(0) } ?? 0
@@ -871,6 +874,7 @@ final class AppStore: ObservableObject {
                 moodCount: moodCount,
                 recordCount: recordCount,
                 commitmentCount: commitmentCount,
+                timeBlockCount: timeBlockCount,
                 activityCount: Int(activityCount),
                 chatSessionCount: chatCount
             )

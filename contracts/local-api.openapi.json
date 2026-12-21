@@ -1508,6 +1508,44 @@
         "title": "CreateScenarioRequest",
         "type": "object"
       },
+      "CreateTimeBlockRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "pattern": "^#[0-9a-fA-F]{6}$",
+            "title": "Color",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "ended_at": {
+            "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+            "format": "date-time",
+            "title": "Ended At",
+            "type": "string",
+            "x-timezone": "offset-or-UTC"
+          },
+          "started_at": {
+            "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string",
+            "x-timezone": "offset-or-UTC"
+          }
+        },
+        "required": [
+          "content",
+          "started_at",
+          "ended_at",
+          "color"
+        ],
+        "title": "CreateTimeBlockRequest",
+        "type": "object"
+      },
       "CredentialChange": {
         "additionalProperties": false,
         "properties": {
@@ -4712,6 +4750,92 @@
         "title": "SyncRange",
         "type": "object"
       },
+      "TimeBlockDTO": {
+        "properties": {
+          "color": {
+            "title": "Color",
+            "type": "string"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string",
+            "x-timezone": "UTC"
+          },
+          "ended_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Ended At",
+            "type": "string",
+            "x-timezone": "UTC"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "started_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string",
+            "x-timezone": "UTC"
+          },
+          "sync_seq": {
+            "title": "Sync Seq",
+            "type": "integer"
+          },
+          "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string",
+            "x-timezone": "UTC"
+          }
+        },
+        "required": [
+          "id",
+          "content",
+          "started_at",
+          "ended_at",
+          "color",
+          "created_at",
+          "updated_at",
+          "sync_seq",
+          "instance_id"
+        ],
+        "title": "TimeBlockDTO",
+        "type": "object"
+      },
+      "TimeBlockListResponse": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TimeBlockDTO"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "TimeBlockListResponse",
+        "type": "object"
+      },
       "ToolTotals": {
         "properties": {
           "average_ms": {
@@ -5155,6 +5279,104 @@
           "sort_order"
         ],
         "title": "UpdateSortOrderRequest",
+        "type": "object"
+      },
+      "UpdateTimeBlockRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "color": {
+            "anyOf": [
+              {
+                "pattern": "^#[0-9a-fA-F]{6}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "content": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Content"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "offset-or-UTC"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          },
+          "expected_instance_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Instance Id"
+          },
+          "expected_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "absent",
+                  "active",
+                  "deleted"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected State"
+          },
+          "expected_sync_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Sync Seq"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "description": "Timezone-aware ISO-8601 timestamp (Z or ±HH:MM), normalized to canonical UTC.",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "offset-or-UTC"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          }
+        },
+        "title": "UpdateTimeBlockRequest",
         "type": "object"
       },
       "UpdateTranscriptRequest": {
@@ -8896,6 +9118,248 @@
         "summary": "Refresh Sync Network",
         "tags": [
           "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/time-blocks": {
+      "get": {
+        "operationId": "list_time_blocks_api_v1_time_blocks_get",
+        "parameters": [
+          {
+            "description": "Range start in UTC epoch ms.",
+            "in": "query",
+            "name": "start",
+            "required": true,
+            "schema": {
+              "description": "Unix epoch timestamp in UTC milliseconds.",
+              "maximum": 253402300799999,
+              "minimum": 0,
+              "title": "Start",
+              "type": "integer",
+              "x-timezone": "UTC",
+              "x-unit": "milliseconds"
+            }
+          },
+          {
+            "description": "Range end in UTC epoch ms (exclusive).",
+            "in": "query",
+            "name": "end",
+            "required": true,
+            "schema": {
+              "description": "Unix epoch timestamp in UTC milliseconds.",
+              "maximum": 253402300799999,
+              "minimum": 0,
+              "title": "End",
+              "type": "integer",
+              "x-timezone": "UTC",
+              "x-unit": "milliseconds"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeBlockListResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Time Blocks",
+        "tags": [
+          "time-blocks"
+        ]
+      },
+      "post": {
+        "operationId": "create_time_block_api_v1_time_blocks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTimeBlockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeBlockDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Time Block",
+        "tags": [
+          "time-blocks"
+        ]
+      }
+    },
+    "/api/v1/time-blocks/{block_id}": {
+      "delete": {
+        "operationId": "delete_time_block_api_v1_time_blocks__block_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "block_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "Block Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_state",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "absent",
+                    "active",
+                    "deleted"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected State"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_sync_seq",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Sync Seq"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_instance_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Instance Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Time Block",
+        "tags": [
+          "time-blocks"
+        ]
+      },
+      "patch": {
+        "operationId": "update_time_block_api_v1_time_blocks__block_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "block_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "Block Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTimeBlockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TimeBlockDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Time Block",
+        "tags": [
+          "time-blocks"
         ]
       }
     },

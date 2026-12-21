@@ -45,6 +45,7 @@ function createMinimalMoodBridge(existingEntry: MoodEntryDto) {
   const bridge: DesktopBridgeApi = {
     home: vi.fn().mockResolvedValue(null),
     activity: vi.fn(),
+    timeBlocks: vi.fn().mockResolvedValue({ items: [], total: 0 }),
     settings: vi.fn(),
     chat: {
       history: vi.fn(),

@@ -184,7 +184,7 @@ enum QuickAddModule: String, CaseIterable, Identifiable {
         case .records: return "自定义记录"
         case .commitments: return "承诺"
         case .chat: return "聊天"
-        case .activity: return "电脑活动"
+        case .activity: return "时间"
         }
     }
 
@@ -195,7 +195,7 @@ enum QuickAddModule: String, CaseIterable, Identifiable {
         case .records: return "square.stack.3d.up"
         case .commitments: return "checklist"
         case .chat: return "bubble.left"
-        case .activity: return "desktopcomputer"
+        case .activity: return "clock"
         }
     }
 }
@@ -324,14 +324,14 @@ struct HomeQuickAddSheet: View {
                     store.push(.chatSessionsPlaceholder, in: .chat)
                 }
             case .activity:
-                actionRow(icon: "clock", title: "时间线（只读）", subtitle: "仅展示 Windows 同步的窗口活动") {
+                actionRow(icon: "clock", title: "时间线", subtitle: "记录时段并查看全天活动分布") {
                     onDismiss()
-                    store.push(.activityTimelinePlaceholder(date: today), in: .home)
+                    store.push(.timeTimeline(date: today), in: .home)
                 }
                 Divider().padding(.leading, 56)
-                actionRow(icon: "chart.pie", title: "使用统计（只读）", subtitle: "查看 Windows 活动分类占比") {
+                actionRow(icon: "chart.pie", title: "概览", subtitle: "查看活动分类占比与近 30 天趋势") {
                     onDismiss()
-                    store.push(.activityStatsPlaceholder(date: today), in: .home)
+                    store.push(.timeOverview(date: today), in: .home)
                 }
             }
         }
