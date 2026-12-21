@@ -642,6 +642,29 @@
     border-radius: 17px;
     color: var(--ink);
   }
+  dialog .transfer-choice {
+    display: grid;
+    width: 100%;
+    height: auto;
+    grid-template-columns: 28px minmax(0, 1fr) auto 18px;
+    gap: 10px;
+    text-align: left;
+    padding: 12px;
+    margin-block: 7px;
+    border: 1px solid #7894aa40;
+    border-radius: 12px;
+  }
+  dialog .transfer-choice[aria-checked='true'] {
+    background: #78a6bf18;
+    border-color: #7294b0;
+  }
+  dialog .transfer-choice small {
+    display: block;
+    font-size: 12px;
+    opacity: .8;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
   dialog::backdrop {
     background: #12263c48;
     backdrop-filter: blur(3px);

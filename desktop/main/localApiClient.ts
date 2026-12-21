@@ -1,6 +1,7 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { Readable } from 'node:stream';
+import { transferStatus } from '@bridge/settings';
 import {
   chatPage,
   chatSettings,
@@ -396,10 +397,13 @@ export class LocalApiClient {
       history: ['GET', 'settings/history'],
       pair: ['POST', 'settings/pair'],
       revoke: ['DELETE', 'sync/pairing/peers'],
+      authorizeProviders: ['POST', 'sync/provider-transfers'],
+      transferStatus: ['GET', 'sync/provider-transfers'],
+      revokeTransfer: ['POST', 'sync/provider-transfers/revoke'],
     } as const;
     const [method, path] = routes[cmd.kind];
     const suffix =
-      cmd.kind === 'revoke'
+      cmd.kind === 'revoke' || cmd.kind === 'transferStatus'
         ? '/' + encodeURIComponent(cmd.peer)
         : cmd.kind === 'pair'
           ? '?address=' + encodeURIComponent(cmd.address)
@@ -423,6 +427,12 @@ export class LocalApiClient {
         parsed.success ? parsed.data.detail : '设置请求失败',
         result.status,
       );
+    }
+    if (cmd.kind === 'transferStatus' && result.data === null) return null;
+    if (cmd.kind === 'authorizeProviders' || cmd.kind === 'transferStatus' || cmd.kind === 'revokeTransfer') {
+      const parsed = transferStatus.safeParse(result.data);
+      if (!parsed.success) throw new LocalApiError('SETTINGS_ERROR', '授权状态无效', result.status);
+      return parsed.data;
     }
     return result.data;
   }

@@ -214,10 +214,11 @@ public final class InMemoryCredentialStore: CredentialStoreProtocol, @unchecked 
     }
 }
 
-/// Device-local Keychain store for BYOK LLM API keys & provider config (NEVER synced across devices).
+/// One device-only Keychain item keeps imports atomic and supports legacy single-model data.
 public final class LlmProviderKeychainStore: @unchecked Sendable {
     private let service: String
     private let account: String
+    private let lock = NSLock()
 
     public init(
         service: String = "com.lifeprism.llm.provider",
@@ -227,24 +228,56 @@ public final class LlmProviderKeychainStore: @unchecked Sendable {
         self.account = account
     }
 
-    public func load() throws -> LlmProviderConfig? {
-        guard let data = try keychainLoadData(service: service, account: account) else { return nil }
-        do {
-            return try JSONDecoder().decode(LlmProviderConfig.self, from: data)
-        } catch {
-            throw SyncCoreError.dataIntegrity(
-                code: "KEYCHAIN_CORRUPT",
-                detail: "Failed to decode BYOK LLM provider config: \(error)"
-            )
+    private func library() throws -> LlmLibrary {
+        try LlmLibrary.decode(keychainLoadData(service: service, account: account))
+    }
+
+    private func mutate(_ edit: (inout LlmLibrary) throws -> Void) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        var values = try library()
+        try edit(&values)
+        if values.entries.isEmpty {
+            try keychainDeleteData(service: service, account: account)
+        } else {
+            try keychainSaveData(JSONEncoder().encode(values), service: service, account: account)
         }
     }
 
+    public func load() throws -> LlmProviderConfig? {
+        try library().active
+    }
+
+    public func summaries() throws -> [LlmServiceSummary] {
+        try library().summaries
+    }
+
+    public func selectedConfig(id: String, model: String) throws -> LlmProviderConfig {
+        let values = try library()
+        guard values.current == id, let config = values.active, config.model == model,
+              !config.apiKey.isEmpty else {
+            throw SyncCoreError.validation(code: "MODEL_CHANGED", detail: "请重新确认要使用的模型和密钥。")
+        }
+        return config
+    }
+
+    public func select(id: String, model: String) throws {
+        try mutate { try $0.select(id: id, model: model) }
+    }
+
     public func save(_ config: LlmProviderConfig) throws {
-        let encoded = try JSONEncoder().encode(config)
-        try keychainSaveData(encoded, service: service, account: account)
+        try mutate { try $0.update(config) }
     }
 
     public func delete() throws {
-        try keychainDeleteData(service: service, account: account)
+        try mutate { $0.removeCurrent() }
+    }
+
+    func preview(_ offer: ProviderOffer) throws -> ProviderImportPreview {
+        try library().preview(offer)
+    }
+
+    func apply(_ delivery: ProviderDelivery, reviewed: ProviderImportPreview, replace: Bool) throws {
+        try mutate { $0 = try $0.importing(delivery, reviewed: reviewed, replace: replace) }
     }
 }

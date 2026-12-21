@@ -29,6 +29,11 @@ export type SyncProbeResult = {
 };
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
+export const transferStatus = z.strictObject({
+  grant_id: id,
+  state: z.enum(['pending', 'expired', 'revoked', 'declined', 'claimed', 'imported', 'changed', 'failed']),
+  remaining_seconds: z.int().nonnegative(),
+}) satisfies z.ZodType<Api['TransferStatus']>;
 const name = z.string().trim().min(1).max(160);
 const model = z.strictObject({
   name,
@@ -139,6 +144,21 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('host') }),
   z.strictObject({ kind: z.literal('network') }),
   z.strictObject({ kind: z.literal('peers') }),
+  z.strictObject({
+    kind: z.literal('authorizeProviders'),
+    data: z.strictObject({
+      peer_id: id,
+      instance_id: revision.instance_id,
+      revision: revision.revision,
+      provider_ids: z.array(id).min(1).max(32).refine((ids) => new Set(ids).size === ids.length),
+      include_keys: z.boolean(),
+    }),
+  }),
+  z.strictObject({ kind: z.literal('transferStatus'), peer: id }),
+  z.strictObject({
+    kind: z.literal('revokeTransfer'),
+    data: z.strictObject({ peer_id: id, grant_id: id }),
+  }),
   z.strictObject({ kind: z.literal('history') }),
   z.strictObject({ kind: z.literal('revoke'), peer: z.string().regex(/^[a-zA-Z0-9_#-]{1,128}$/) }),
   z.strictObject({ kind: z.literal('pair'), address: z.string().min(1).max(128) }),
@@ -161,6 +181,9 @@ export type Results = {
   host: Api['SyncHostInfoResponse'];
   network: Api['SyncHostInfoResponse'];
   peers: Api['PairedPeerResponse'][];
+  authorizeProviders: Api['TransferStatus'];
+  transferStatus: Api['TransferStatus'] | null;
+  revokeTransfer: Api['TransferStatus'];
   revoke: Api['PairedPeerResponse'];
   pair: Api['PairingImage'];
   probeSync: SyncProbeResult;

@@ -73,7 +73,7 @@ public extension SyncBlobStoreProtocol {
     }
 }
 
-// MARK: - Voice Recorder Port (Visual Waveform + Real Audio Capture; ASR Intentionally Deferred)
+// MARK: - Voice Recording (media files, separate from chat dictation)
 
 public struct VoiceRecordingResult: Sendable, Equatable {
     public let fileURL: URL
@@ -89,10 +89,40 @@ public protocol VoiceRecorderProtocol: Sendable {
     /// Request mic permission and start recording to a temporary audio file.
     /// `onLevel` emits normalized RMS amplitude in `0.0 ... 1.0` for live waveform animation.
     func startRecording(onLevel: @escaping @Sendable (Float) -> Void) async throws
-    /// Stop and return the recorded audio file (caller may discard or archive it; ASR is deferred).
+    /// Stop and return the recorded audio file (caller may discard or archive it).
     func stopRecording() async throws -> VoiceRecordingResult?
     /// Abort recording and delete the temporary audio file immediately.
     func cancelRecording() async
+}
+
+// MARK: - On-device dictation (no audio files, provider credentials or chat dependencies)
+
+public enum SpeechInputEvent: Sendable, Equatable {
+    case level(Float)
+    case preview(String)
+    case finalText(String)
+}
+
+public enum SpeechInputError: Error, LocalizedError, Sendable, Equatable {
+    case microphoneDenied, speechDenied, unavailable, interrupted, noSpeech, timeout
+
+    public var errorDescription: String? {
+        switch self {
+        case .microphoneDenied: return "请在系统设置中允许 LifePrism 使用麦克风。"
+        case .speechDenied: return "请在系统设置中允许 LifePrism 使用语音识别。"
+        case .unavailable: return "当前语言的本机识别不可用，请使用键盘输入。"
+        case .interrupted: return "语音输入已中断，请重试。"
+        case .noSpeech: return "没有识别到文字，请重新说一次。"
+        case .timeout: return "识别超时，请重试。"
+        }
+    }
+}
+
+public protocol SpeechInputProtocol: Sendable {
+    /// The caller owns the ID, so lifting a finger while permission is pending can still cancel capture.
+    func begin(id: UUID, language: String) async throws -> AsyncThrowingStream<SpeechInputEvent, Error>
+    func finish(id: UUID) async
+    func cancel(id: UUID) async
 }
 
 // MARK: - BYOK Direct LLM Client Port (Keys Never Synced)

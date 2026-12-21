@@ -80,8 +80,9 @@ struct RecordsPlaceholderView: View {
     }
 }
 
-struct ChatSessionsPlaceholderView: View {
+struct ChatSessionsView: View {
     @ObservedObject var store: AppStore
+    @State private var query = ""
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -93,9 +94,12 @@ struct ChatSessionsPlaceholderView: View {
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                 } else {
-                    ForEach(store.chatSessions) { session in
+                    ForEach(store.chatSessions.filter {
+                        query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
+                        ($0.lastQuestionPreview ?? "").localizedCaseInsensitiveContains(query)
+                    }) { session in
                         Button {
-                            store.activeChatSessionName = session.name
+                            store.activeChatSessionID = session.id
                             store.popToRoot(.chat)
                             store.selectTab(.chat)
                         } label: {
@@ -104,12 +108,12 @@ struct ChatSessionsPlaceholderView: View {
                                     Text(session.name)
                                         .font(.headline)
                                         .foregroundColor(palette.ink)
-                                    Text("共 \(session.turnCount) 轮对话")
+                                    Text(session.lastQuestionPreview ?? "暂无消息").lineLimit(1)
                                         .font(.caption)
                                         .foregroundColor(.secondary)
                                 }
                                 Spacer()
-                                if session.name == store.activeChatSessionName {
+                                if session.id == store.activeChatSessionID {
                                     Image(systemName: "checkmark")
                                         .foregroundColor(palette.brand)
                                 }
@@ -119,12 +123,17 @@ struct ChatSessionsPlaceholderView: View {
                 }
             }
         }
-        .navigationTitle("会话列表")
+        .searchable(text: $query, prompt: "搜索会话名称或最近的问题")
+        .navigationTitle("会话记录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
-                    Task { await store.createChatSession() }
+                    Task {
+                        await store.createChatSession()
+                        store.popToRoot(.chat)
+                        store.selectTab(.chat)
+                    }
                 } label: {
                     Image(systemName: "square.and.pencil")
                 }

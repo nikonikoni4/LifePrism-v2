@@ -194,7 +194,28 @@ public final class ChatService: @unchecked Sendable {
         }
     }
 
-    /// Stream an assistant turn directly via BYOK LLM API, then atomically persist and publish the portable JSONL turn.
+    private struct SessionVersion: Equatable {
+        let name: String
+        let trace: String?
+        let generation: Int64
+        let installed: String?
+    }
+
+    private func sessionVersion(_ id: String) throws -> SessionVersion? {
+        let value = try db.queryOne(
+            "SELECT name, trace_id, generation, installed_sha FROM chat_sessions WHERE id = ?",
+            params: [.text(id)]
+        ) { SessionVersion(name: $0.text(0), trace: $0.optionalText(1), generation: $0.int64(2), installed: $0.optionalText(3)) }
+        if let manifest = try ChatSessionSyncAdapter.fetchManifest(db: db, sid: id) {
+            guard !manifest.isDeleted, case .string(let hash) = manifest.payloadValue(for: "sha256"),
+                  value?.installed == hash else {
+                throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已删除或正在同步，请刷新后重试。")
+            }
+        }
+        return value
+    }
+
+    /// Take a read snapshot without holding a database lock during network activity.
     @discardableResult
     public func sendMessageStreaming(
         sessionId: String = defaultChatSessionId,
@@ -205,7 +226,14 @@ public final class ChatService: @unchecked Sendable {
         llmClient: any LlmClientProtocol,
         onDelta: @escaping @Sendable (String) async -> Void
     ) async throws -> ChatTurnRecord {
-        let history = try getHistory(sessionId: sessionId)
+        try Task.checkCancellation()
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else {
+            throw SyncCoreError.validation(code: "EMPTY_QUESTION", detail: "请输入消息。")
+        }
+        let (version, history) = try db.inRead {
+            (try sessionVersion(sessionId), try getHistory(sessionId: sessionId))
+        }
         var messages: [LlmMessage] = []
         if !config.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messages.append(LlmMessage(role: "system", content: config.systemPrompt))
@@ -216,30 +244,38 @@ public final class ChatService: @unchecked Sendable {
         }
         messages.append(LlmMessage(role: "user", content: question))
 
-        var accumulated = ""
-        var finalUsage = LlmUsage()
+        var result: (text: String, usage: LlmUsage)?
         let stream = llmClient.streamCompletion(config: config, messages: messages)
         for try await event in stream {
+            try Task.checkCancellation()
             switch event {
             case .delta(let chunk):
-                accumulated += chunk
                 await onDelta(chunk)
             case .completed(let fullText, let usage):
-                if !fullText.isEmpty { accumulated = fullText }
-                finalUsage = usage
+                result = (fullText, usage)
             }
         }
-        guard !accumulated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        try Task.checkCancellation()
+        guard let result else {
+            throw SyncCoreError.network(statusCode: nil, code: "INCOMPLETE_LLM_RESPONSE", detail: "回复中断，请重试。")
+        }
+        guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SyncCoreError.network(statusCode: nil, code: "EMPTY_LLM_RESPONSE", detail: "LLM returned an empty response")
         }
-        return try appendCompletedTurn(
-            sessionId: sessionId,
-            sessionName: sessionName,
-            question: question,
-            reference: reference,
-            answer: accumulated,
-            inputTokens: finalUsage.inputTokens,
-            outputTokens: finalUsage.outputTokens
-        )
+        return try db.inTransaction {
+            try Task.checkCancellation()
+            guard try sessionVersion(sessionId) == version else {
+                throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已更新，请刷新后重试。")
+            }
+            return try appendCompletedTurn(
+                sessionId: sessionId,
+                sessionName: version?.name ?? sessionName,
+                question: question,
+                reference: reference,
+                answer: result.text,
+                inputTokens: result.usage.inputTokens,
+                outputTokens: result.usage.outputTokens
+            )
+        }
     }
 }

@@ -1,4 +1,5 @@
 import LifePrismShared
+import LifePrismAdapters
 import SwiftUI
 
 struct LlmSettingsView: View {
@@ -22,7 +23,7 @@ struct LlmSettingsView: View {
                     Image(systemName: "lock.shield.fill")
                         .foregroundColor(store.palette.brand)
                         .padding(.top, 2)
-                    Text("BYOK（自带密钥）配置仅存储在当前设备的 iOS Keychain（ThisDeviceOnly），绝不写入本地数据库，也绝不通过局域网同步。")
+                    Text("密钥只保存在本机钥匙串。日常同步不传输密钥。可在「配对与同步」中导入电脑单独授权的在线模型。")
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -33,6 +34,33 @@ struct LlmSettingsView: View {
                     Text(msg)
                         .font(.caption)
                         .foregroundColor(isError ? .red : .green)
+                }
+            }
+
+            if !store.models.isEmpty {
+                Section("本机模型服务") {
+                    ForEach(store.models) { service in
+                        Menu {
+                            ForEach(service.models, id: \.self) { name in
+                                Button {
+                                    Task { await select(service.id, name) }
+                                } label: {
+                                    if name == service.selectedModel { Label(name, systemImage: "checkmark") }
+                                    else { Text(name) }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(service.name)
+                                    Text(service.hasKey ? "密钥已保存" : "待填写密钥").font(.caption).foregroundColor(.secondary)
+                                }
+                                Spacer()
+                                if let name = service.selectedModel { Text(name).lineLimit(1) }
+                                Image(systemName: "chevron.up.chevron.down")
+                            }
+                        }
+                    }
                 }
             }
 
@@ -118,7 +146,7 @@ struct LlmSettingsView: View {
                 .disabled(isSaving || baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if hasStoredConfig {
-                    Button("清除已保存的模型密钥", role: .destructive) {
+                    Button("移除当前模型服务和密钥", role: .destructive) {
                         Task { await clearConfig() }
                     }
                 }
@@ -127,6 +155,7 @@ struct LlmSettingsView: View {
         .navigationTitle("聊天模型")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            await store.refreshModels()
             await loadExisting()
         }
     }
@@ -138,7 +167,18 @@ struct LlmSettingsView: View {
             .controlSize(.small)
     }
 
+    private func select(_ id: String, _ name: String) async {
+        do {
+            try await store.selectModel(id: id, model: name)
+            statusBanner = nil
+            await loadExisting()
+        } catch { store.showToast("无法切换模型，请重试") }
+    }
+
     private func loadExisting() async {
+        showKey = false
+        apiKey = ""
+        systemPrompt = ""
         do {
             if let existing = try await store.loadLlmConfig() {
                 providerKind = existing.providerKind
@@ -180,7 +220,7 @@ struct LlmSettingsView: View {
         do {
             try await store.clearLlmConfig()
             hasStoredConfig = false
-            apiKey = ""
+            await loadExisting()
             isError = false
             statusBanner = "已从本机 Keychain 清除密钥。"
             store.showToast("已清除模型密钥")

@@ -1,8 +1,16 @@
 import Foundation
 import LifePrismShared
 
-/// Direct BYOK LLM streaming client supporting OpenAI-compatible (`/chat/completions`)
-/// and Anthropic (`/messages`) SSE APIs. Never touches Windows or cloud business servers.
+private final class NoModelRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
+/// Direct BYOK LLM streaming. No Windows relay, shared cookies, redirect or raw error bodies.
 public final class ByokLlmClient: LlmClientProtocol, @unchecked Sendable {
     private let session: URLSession
 
@@ -11,8 +19,12 @@ public final class ByokLlmClient: LlmClientProtocol, @unchecked Sendable {
         cfg.timeoutIntervalForRequest = timeoutSeconds
         cfg.timeoutIntervalForResource = max(timeoutSeconds * 4, 240)
         cfg.urlCache = nil
-        self.session = URLSession(configuration: cfg)
+        cfg.httpCookieStorage = nil
+        cfg.urlCredentialStorage = nil
+        self.session = URLSession(configuration: cfg, delegate: NoModelRedirects(), delegateQueue: nil)
     }
+
+    deinit { session.invalidateAndCancel() }
 
     public func streamCompletion(
         config: LlmProviderConfig,
@@ -21,176 +33,143 @@ public final class ByokLlmClient: LlmClientProtocol, @unchecked Sendable {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    switch config.providerKind {
-                    case .openAICompatible:
-                        try await self.streamOpenAI(config: config, messages: messages, continuation: continuation)
-                    case .anthropic:
-                        try await self.streamAnthropic(config: config, messages: messages, continuation: continuation)
+                    try Task.checkCancellation()
+                    let request = try Self.request(config: config, messages: messages)
+                    let (bytes, response) = try await self.session.bytes(for: request)
+                    defer { bytes.task.cancel() }
+                    guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                        throw Self.httpFailure(status: (response as? HTTPURLResponse)?.statusCode)
                     }
-                    continuation.finish()
+                    var decoder = LlmEventDecoder(kind: config.providerKind)
+                    for try await line in bytes.lines {
+                        try Task.checkCancellation()
+                        guard let event = try decoder.consume(line) else { continue }
+                        continuation.yield(event)
+                        if case .completed = event {
+                            continuation.finish()
+                            return
+                        }
+                    }
+                    try Task.checkCancellation()
+                    throw SyncCoreError.network(statusCode: nil, code: "INCOMPLETE_LLM_RESPONSE", detail: "回复中断，请重试。")
                 } catch {
-                    continuation.finish(throwing: error)
+                    if Task.isCancelled || error is CancellationError {
+                        continuation.finish(throwing: CancellationError())
+                    } else if let known = error as? SyncCoreError {
+                        continuation.finish(throwing: known)
+                    } else {
+                        continuation.finish(throwing: Self.httpFailure(status: nil))
+                    }
                 }
             }
-            continuation.onTermination = { _ in
-                task.cancel()
-            }
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    private func streamOpenAI(
-        config: LlmProviderConfig,
-        messages: [LlmMessage],
-        continuation: AsyncThrowingStream<LlmStreamEvent, Error>.Continuation
-    ) async throws {
-        let trimmedBase = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = trimmedBase.hasSuffix("/") ? String(trimmedBase.dropLast()) : trimmedBase
-        let endpointStr = stripped.hasSuffix("/chat/completions") ? stripped : "\(stripped)/chat/completions"
-        guard let url = URL(string: endpointStr) else {
-            throw SyncCoreError.validation(code: "INVALID_LLM_URL", detail: "Invalid OpenAI-compatible base URL '\(config.baseURL)'")
+    static func httpFailure(status: Int?) -> SyncCoreError {
+        let message: String
+        switch status {
+        case 401, 403: message = "模型服务拒绝了请求，请检查密钥和模型权限。"
+        case 429: message = "请求过于频繁或额度不足，请稍后重试。"
+        case 301, 302, 303, 307, 308: message = "模型地址发生跳转，请核对接口地址。"
+        case nil: message = "无法连接模型服务，请检查网络。"
+        default: message = "模型服务暂时无法回复，请检查配置或稍后重试。"
         }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
-
-        let bodyObj: [String: Any] = [
-            "model": config.model,
-            "stream": true,
-            "stream_options": ["include_usage": true],
-            "messages": messages.map { ["role": $0.role, "content": $0.content] },
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
-
-        let (bytes, response) = try await session.bytes(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw SyncCoreError.network(statusCode: nil, code: "LLM_ERROR", detail: "Non-HTTP response from LLM endpoint")
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            var errBody = ""
-            for try await line in bytes.lines {
-                errBody += line
-                if errBody.count > 512 { break }
-            }
-            throw SyncCoreError.network(
-                statusCode: http.statusCode,
-                code: "LLM_HTTP_\(http.statusCode)",
-                detail: errBody.isEmpty ? "HTTP \(http.statusCode)" : errBody
-            )
-        }
-
-        var fullText = ""
-        var inTokens: Int64? = nil
-        var outTokens: Int64? = nil
-
-        for try await rawLine in bytes.lines {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("data:") else { continue }
-            let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            if payload == "[DONE]" { break }
-            guard let data = payload.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            else { continue }
-
-            if let usage = obj["usage"] as? [String: Any] {
-                if let pt = usage["prompt_tokens"] as? NSNumber { inTokens = pt.int64Value }
-                if let ct = usage["completion_tokens"] as? NSNumber { outTokens = ct.int64Value }
-            }
-            if let choices = obj["choices"] as? [[String: Any]],
-               let first = choices.first,
-               let delta = first["delta"] as? [String: Any],
-               let content = delta["content"] as? String,
-               !content.isEmpty
-            {
-                fullText += content
-                continuation.yield(.delta(content))
-            }
-        }
-        continuation.yield(.completed(fullText: fullText, usage: LlmUsage(inputTokens: inTokens, outputTokens: outTokens)))
+        return .network(statusCode: status, code: "LLM_ERROR", detail: message)
     }
 
-    private func streamAnthropic(
-        config: LlmProviderConfig,
-        messages: [LlmMessage],
-        continuation: AsyncThrowingStream<LlmStreamEvent, Error>.Continuation
-    ) async throws {
-        let trimmedBase = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = trimmedBase.hasSuffix("/") ? String(trimmedBase.dropLast()) : trimmedBase
-        let endpointStr = stripped.hasSuffix("/messages") ? stripped : "\(stripped)/messages"
-        guard let url = URL(string: endpointStr) else {
-            throw SyncCoreError.validation(code: "INVALID_LLM_URL", detail: "Invalid Anthropic base URL '\(config.baseURL)'")
+    static func request(config: LlmProviderConfig, messages: [LlmMessage]) throws -> URLRequest {
+        let base = config.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !base.contains("\\"), let parts = URLComponents(string: base),
+              parts.scheme?.lowercased() == "https", let host = parts.host, !host.isEmpty,
+              parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
+              var url = parts.url, (1...65535).contains(parts.port ?? 443) else {
+            throw SyncCoreError.validation(code: "INVALID_LLM_URL", detail: "请检查模型服务的 HTTPS 地址。")
         }
-
+        guard !config.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !config.apiKey.isEmpty, config.apiKey.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw SyncCoreError.validation(code: "INVALID_LLM_CONFIG", detail: "请先填写模型和密钥。")
+        }
+        let anthropic = config.providerKind == .anthropic
+        if anthropic && host.lowercased() == "api.anthropic.com" && ["", "/"].contains(url.path) {
+            url.appendPathComponent("v1")
+        }
+        let suffix = anthropic ? "messages" : "chat/completions"
+        if !url.path.hasSuffix("/" + suffix) { url.appendPathComponent(suffix) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(config.apiKey, forHTTPHeaderField: "x-api-key")
-        req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
-
-        let systemText = messages.filter { $0.role == "system" }.map(\.content).joined(separator: "\n")
-        let chatMsgs = messages.filter { $0.role != "system" }.map { ["role": $0.role, "content": $0.content] }
-        var bodyObj: [String: Any] = [
-            "model": config.model,
-            "max_tokens": 4096,
-            "stream": true,
-            "messages": chatMsgs,
-        ]
-        if !systemText.isEmpty {
-            bodyObj["system"] = systemText
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        var body: [String: Any] = ["model": config.model, "stream": true]
+        if anthropic {
+            req.setValue(config.apiKey, forHTTPHeaderField: "x-api-key")
+            req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            body["max_tokens"] = 4096
+            let system = messages.filter { $0.role == "system" }.map(\.content).joined(separator: "\n")
+            if !system.isEmpty { body["system"] = system }
+        } else {
+            req.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+            body["stream_options"] = ["include_usage": true]
         }
-        req.httpBody = try JSONSerialization.data(withJSONObject: bodyObj)
+        body["messages"] = messages.filter { !anthropic || $0.role != "system" }
+            .map { ["role": $0.role, "content": $0.content] }
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        return req
+    }
+}
 
-        let (bytes, response) = try await session.bytes(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw SyncCoreError.network(statusCode: nil, code: "LLM_ERROR", detail: "Non-HTTP response from Anthropic endpoint")
+/// Only protocol completion markers can produce a completed chat turn.
+struct LlmEventDecoder {
+    let kind: LlmProviderKind
+    private var text = ""
+    private var input: Int64?
+    private var output: Int64?
+
+    init(kind: LlmProviderKind) { self.kind = kind }
+
+    private var completed: LlmStreamEvent {
+        .completed(fullText: text, usage: LlmUsage(inputTokens: input, outputTokens: output))
+    }
+
+    mutating func consume(_ rawLine: String) throws -> LlmStreamEvent? {
+        let line = rawLine.trimmingCharacters(in: .whitespaces)
+        guard line.hasPrefix("data:") else { return nil }
+        let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+        if payload.isEmpty { return nil }
+        if kind == .openAICompatible, payload == "[DONE]" { return completed }
+        guard let obj = (try? JSONSerialization.jsonObject(with: Data(payload.utf8))) as? [String: Any],
+              obj["error"] == nil, obj["type"] as? String != "error" else {
+            throw SyncCoreError.network(statusCode: nil, code: "LLM_STREAM_ERROR", detail: "模型回复异常，请重试。")
         }
-        guard (200..<300).contains(http.statusCode) else {
-            var errBody = ""
-            for try await line in bytes.lines {
-                errBody += line
-                if errBody.count > 512 { break }
+        let usage = obj["usage"] as? [String: Any]
+        let chunk: String?
+        switch kind {
+        case .openAICompatible:
+            if let tokens = usage?["prompt_tokens"] as? NSNumber { input = tokens.int64Value }
+            if let tokens = usage?["completion_tokens"] as? NSNumber { output = tokens.int64Value }
+            let choices = obj["choices"] as? [[String: Any]]
+            let delta = choices?.first?["delta"] as? [String: Any]
+            chunk = delta?["content"] as? String
+        case .anthropic:
+            switch obj["type"] as? String {
+            case "message_stop": return completed
+            case "message_start":
+                let message = obj["message"] as? [String: Any]
+                let startUsage = message?["usage"] as? [String: Any]
+                input = (startUsage?["input_tokens"] as? NSNumber)?.int64Value
+                return nil
+            case "message_delta":
+                output = (usage?["output_tokens"] as? NSNumber)?.int64Value
+                return nil
+            case "content_block_delta":
+                let delta = obj["delta"] as? [String: Any]
+                chunk = delta?["text"] as? String
+            default: return nil
             }
-            throw SyncCoreError.network(
-                statusCode: http.statusCode,
-                code: "LLM_HTTP_\(http.statusCode)",
-                detail: errBody.isEmpty ? "HTTP \(http.statusCode)" : errBody
-            )
         }
-
-        var fullText = ""
-        var inTokens: Int64? = nil
-        var outTokens: Int64? = nil
-
-        for try await rawLine in bytes.lines {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard line.hasPrefix("data:") else { continue }
-            let payload = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            guard let data = payload.data(using: .utf8),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let eventType = obj["type"] as? String
-            else { continue }
-
-            if eventType == "message_start",
-               let msg = obj["message"] as? [String: Any],
-               let usage = msg["usage"] as? [String: Any],
-               let it = usage["input_tokens"] as? NSNumber
-            {
-                inTokens = it.int64Value
-            } else if eventType == "message_delta",
-                      let usage = obj["usage"] as? [String: Any],
-                      let ot = usage["output_tokens"] as? NSNumber
-            {
-                outTokens = ot.int64Value
-            } else if eventType == "content_block_delta",
-                      let delta = obj["delta"] as? [String: Any],
-                      let text = delta["text"] as? String,
-                      !text.isEmpty
-            {
-                fullText += text
-                continuation.yield(.delta(text))
-            }
-        }
-        continuation.yield(.completed(fullText: fullText, usage: LlmUsage(inputTokens: inTokens, outputTokens: outTokens)))
+        guard let chunk, !chunk.isEmpty else { return nil }
+        text += chunk
+        return .delta(chunk)
     }
 }

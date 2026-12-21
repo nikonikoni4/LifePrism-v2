@@ -13,6 +13,7 @@ import type { Results, SyncProbeResult } from '@bridge/settings';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Panel, Row, Switch, Load, Modal, useSettings, message } from './parts';
 import type { ShellProps } from './System';
+import { ProviderTransfer } from './ProviderTransfer';
 
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false });
 
@@ -89,6 +90,8 @@ export function Sync({ shell, update, busy }: ShellProps) {
     [testing, setTesting] = useState(false),
     [probe, setProbe] = useState<SyncProbeResult | null>(null);
   const [qr, setQR] = useState<{ image: Results['pair']; previous: string[] }>();
+  const [target, setTarget] = useState<string>();
+  const recipient = peers.data?.find(p => p.peer_id === target && !p.is_revoked);
 
   const paired = qr && peers.data?.find((peer) => !qr.previous.includes(peer.peer_id));
   const data = host.data;
@@ -271,6 +274,12 @@ export function Sync({ shell, update, busy }: ShellProps) {
               icon={<Smartphone />}
             >
               <button
+                disabled={loading || !data?.enabled || peer.is_revoked}
+                onClick={() => setTarget(peer.peer_id)}
+              >
+                发送模型配置
+              </button>
+              <button
                 disabled={loading}
                 className="danger"
                 onClick={() => {
@@ -313,9 +322,13 @@ export function Sync({ shell, update, busy }: ShellProps) {
         </Panel>
       ) : null}
 
+      {recipient && <ProviderTransfer key={recipient.peer_id} peer={recipient} close={() => setTarget(undefined)} />}
       {paired ? (
         <Modal title="配对成功" onClose={() => setQR(undefined)}>
           <p>已连接 {paired.display_name}，现在可以在手机端点击「立即同步」。</p>
+          <button onClick={() => { setQR(undefined); setTarget(paired.peer_id); }}>
+            发送模型配置
+          </button>
           <button className="primary" onClick={() => setQR(undefined)}>
             完成
           </button>

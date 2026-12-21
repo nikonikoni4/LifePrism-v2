@@ -14,7 +14,7 @@ afterEach(() => {
   request.mockReset();
 });
 
-function mountSync() {
+function mountSync(paired = false) {
   const store = useBackendStatusStore.getState();
   store.setStatus({ ...store.status, state: 'ready', instanceId: 'win#abc123def456' });
   request.mockImplementation(async (raw: SettingsCommand) => {
@@ -32,7 +32,23 @@ function mountSync() {
         error_detail: null,
       };
     }
-    if (cmd.kind === 'peers') return [];
+    if (cmd.kind === 'peers') return paired ? [{
+      peer_id: 'paired', peer_instance_id: 'ios#test', display_name: 'Phone', is_revoked: false,
+      created_at: '2026-12-21T00:00:00.000000Z',
+    }] : [];
+    if (cmd.kind === 'models') return {
+      revision: 7, instance_id: 'win#abc123def456', secured: ['online'],
+      config: { providers: [
+        { id: 'online', name: 'DeepSeek', base_url: 'https://api.deepseek.com', models: [{name:'one'}] },
+        { id: 'local', name: 'Ollama', base_url: 'http://localhost:11434/v1', models: [{name:'two'}] },
+      ] },
+    };
+    if (cmd.kind === 'transferStatus') {
+      return request.mock.calls.some(([c]) => c.kind === 'authorizeProviders')
+        ? {grant_id:'test',state:'pending',remaining_seconds:120} : null;
+    }
+    if (cmd.kind === 'authorizeProviders') return { grant_id:'test',state:'pending',remaining_seconds:120 };
+    if (cmd.kind === 'revokeTransfer') return { grant_id:'test',state:'revoked',remaining_seconds:0 };
     if (cmd.kind === 'history') return { events: [] };
     if (cmd.kind === 'pair') {
       return {
@@ -55,7 +71,10 @@ function mountSync() {
     }
     throw new Error(`Unexpected command: ${cmd.kind}`);
   });
-  Object.assign(HTMLDialogElement.prototype, { showModal: vi.fn(), close: vi.fn() });
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true; },
+    close(this: HTMLDialogElement) { this.open = false; },
+  });
 
   render(
     <QueryClientProvider client={createAppQueryClient()}>
@@ -94,4 +113,23 @@ it('shows one-tap QR pairing and runs live sync probe on demand', async () => {
   // Clicking 扫码配对 opens the QR modal directly.
   fireEvent.click(pairBtn);
   expect(await screen.findByAltText('一次性配对二维码')).toBeInTheDocument();
+});
+
+it.each([false, true])('requires explicit model selection and optional credential consent (%s)', async (keys) => {
+  mountSync(true);
+  fireEvent.click(await screen.findByText('发送模型配置'));
+  expect(await screen.findByRole('checkbox', { name: /Ollama/ })).toBeDisabled();
+  expect(screen.getByText('发送配置')).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox', { name: /DeepSeek/ }));
+  const consent = screen.getByRole('switch', { name: /API Key/ });
+  expect(consent).toHaveAttribute('aria-checked', 'false');
+  if (keys) fireEvent.click(consent);
+  fireEvent.click(screen.getByText(keys ? '授权发送配置与密钥' : '发送配置'));
+  expect(await screen.findByText('等待 iPhone 确认')).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith({kind:'authorizeProviders',data:{
+    peer_id:'paired', revision:7, instance_id:'win#abc123def456', provider_ids:['online'],include_keys:keys,
+  }});
+  fireEvent.click(screen.getByText('撤回授权'));
+  expect(await screen.findByText('已撤回授权')).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith({kind:'revokeTransfer',data:{peer_id:'paired',grant_id:'test'}});
 });

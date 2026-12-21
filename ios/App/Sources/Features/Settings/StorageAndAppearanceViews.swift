@@ -93,18 +93,26 @@ struct AppearanceSettingsView: View {
     }
 }
 
-// MARK: - Voice Settings Placeholder
-
-struct VoiceSettingsPlaceholderView: View {
-    let palette: LifePrismPalette
+struct VoiceSettingsView: View {
+    @AppStorage("lifeprism.dictation.send") private var direct = false
 
     var body: some View {
-        ModulePlaceholderView(
-            title: "语音转文字",
-            systemImage: "mic",
-            subtitle: "当前 MVP 已开放「首页长按聊天按钮」与「聊天页长按屏幕」的真实录音采集与蓝渐变声波视觉效果；本地或在线语音转文字（ASR）配置项将在下一阶段补齐。",
-            summaryBadge: "录音视觉效果已就绪 · ASR 留白",
-            palette: palette
-        )
+        Form {
+            Section {
+                LabeledContent("Apple Speech", value: "普通话 · 本机识别")
+            } footer: {
+                Text("需要麦克风、语音识别权限及本机语言支持。原声不保存、不上传，发送时将文字交给当前模型。")
+            }
+            Section {
+                Picker("松手后的操作", selection: $direct) {
+                    Text("先编辑").tag(false)
+                    Text("直接发送").tag(true)
+                }.pickerStyle(.inline)
+            } footer: {
+                Text("长按输入语音，上移取消。直接发送只发送本次识别文字，保留已有草稿。")
+            }
+        }
+        .navigationTitle("语音转文字")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

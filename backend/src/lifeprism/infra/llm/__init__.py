@@ -250,6 +250,26 @@ class ModelService:
         with self._lock:
             return self._snapshot(self._load())
 
+    def transfer_keys(self, revision: int, provider_ids: list[str]) -> dict[str, str]:
+        """Resolve only the keys selected by a live one-off grant at this exact revision."""
+        with self._lock:
+            current = self._load()
+            if revision != current.revision:
+                raise ConflictError("模型配置已更新。请重新授权")
+            providers = {p.id: p for p in current.config.providers}
+            result: dict[str, str] = {}
+            for pid in provider_ids:
+                key = self._credential(current, providers[pid], None)
+                if (
+                    not key
+                    or len(key) > 1024
+                    or not key.isascii()
+                    or any(ord(c) <= 32 or ord(c) == 127 for c in key)
+                ):
+                    raise ValidationError("请重新配置服务凭据")
+                result[pid] = key
+            return result
+
     def _checked(self, command: ModelUpdate | Probe) -> Stored:
         current = self._load()
         if command.instance_id != self.prefs.db.instance_id or command.revision != current.revision:

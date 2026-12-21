@@ -1,0 +1,295 @@
+import ChatContext
+import LifePrismAdapters
+import LifePrismShared
+import SwiftUI
+
+struct ChatView: View {
+    @ObservedObject var store: AppStore
+    @ObservedObject var voice: VoiceOverlayController
+    @ObservedObject var composer: ChatComposer
+    @State private var history: [ChatTurnRecord] = []
+    @State private var loaded: String?
+    @State private var loadFailed = false
+    @State private var modelsOpen = false
+    @State private var following = true
+    @State private var holding = false
+    @FocusState private var typing: Bool
+
+    private var id: String { store.activeChatSessionID }
+    private var palette: LifePrismPalette { store.palette }
+    private var current: LlmServiceSummary? { store.models.first { $0.selectedModel != nil } }
+    private var draft: Binding<String> {
+        let session = id
+        return Binding(get: { composer.drafts[session] ?? "" }, set: { composer.drafts[session] = $0 })
+    }
+    private var currentTurn: ChatComposer.Turn? { composer.pending[id] }
+    private var historyKey: String { "\(id)/\(store.dataVersion)/\(store.isChatRoot)" }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            conversation
+            inputBar
+        }
+        .background(palette.paper.ignoresSafeArea())
+        .foregroundColor(palette.ink)
+        .tint(palette.brand)
+        .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $modelsOpen) { ChatModelsView(store: store) }
+        .alert(item: $composer.dictated) { item in
+            Alert(title: Text("已有未发送的文字"), message: Text(item.text),
+                  primaryButton: .default(Text("追加到原有草稿")) {
+                      composer.drafts[item.session, default: ""] += "\n" + item.text
+                      typing = true
+                  }, secondaryButton: .cancel(Text("仅保留原草稿")))
+        }
+        .task(id: historyKey) { if store.isChatRoot { await reload() } }
+        .task(id: store.isChatRoot) {
+            if store.isChatRoot || store.isHomeRoot { await store.refreshModels() }
+        }
+        .onChange(of: composer.focusRequest) { _ in
+            if store.isChatRoot && !composer.voiceMode { typing = true }
+        }
+        .onChange(of: store.isChatRoot) { active in if !active { typing = false } }
+        .onChange(of: id) { _ in following = true; composer.voiceMode = false }
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            Button(action: goBack) {
+                HStack(spacing: 1) {
+                    Image(systemName: "chevron.left").font(.headline)
+                    Text("返回")
+                }.frame(height: 44)
+            }.frame(width: 88, alignment: .leading)
+            Button { typing = false; modelsOpen = true } label: {
+                VStack(spacing: 2) {
+                    Text(store.activeChatSessionName).font(.headline).foregroundColor(palette.ink)
+                    HStack(spacing: 4) {
+                        Text(current?.selectedModel ?? "选择聊天模型").truncationMode(.middle)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }.font(.caption).foregroundColor(palette.mute)
+                }.lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
+            }.accessibilityHint("切换模型")
+            HStack(spacing: 0) {
+                Button {
+                    typing = false
+                    store.push(.chatSessionsPlaceholder, in: .chat)
+                } label: { Image(systemName: "bubble.left.and.bubble.right").frame(width: 44, height: 44) }
+                    .accessibilityLabel("会话记录")
+                Button {
+                    typing = false
+                    Task { await store.createChatSession() }
+                } label: { Image(systemName: "square.and.pencil").frame(width: 44, height: 44) }
+                    .accessibilityLabel("新建会话")
+            }.disabled(composer.running)
+        }
+        .padding(.leading, 16).padding(.trailing, 8).padding(.bottom, 6)
+    }
+
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            GeometryReader { bounds in
+                ScrollView {
+                    LazyVStack(spacing: 22) {
+                        if loadFailed {
+                            Button("读取失败，点此重试") { Task { await reload() } }
+                        } else if loaded != id {
+                            ProgressView()
+                        } else if history.isEmpty && currentTurn == nil {
+                            VStack(spacing: 12) {
+                                ChatAvatar(size: 64)
+                                Text("和小屿聊聊").font(.title3.bold())
+                                Text(composer.voiceMode ? "按住下方语音键说话" : "写点什么，或点声波键切换语音")
+                                    .font(.subheadline).foregroundColor(palette.mute)
+                            }.frame(minHeight: bounds.size.height * 0.82)
+                        } else {
+                            ForEach(history) { turn in
+                                turnView(question: turn.question, answer: turn.answer,
+                                         reference: turn.reference, problem: turn.state == "completed" ? nil : "回复未完成")
+                            }
+                            if let turn = currentTurn {
+                                turnView(question: turn.question, answer: turn.answer, reference: nil, problem: turn.problem)
+                            }
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
+                            .onAppear { following = true }
+                    }
+                    .padding(.horizontal, 18)
+                    .frame(minHeight: bounds.size.height, alignment: .top)
+                    .background(ContinuousLongPressSurface(
+                        onTap: { typing = false },
+                        onLongPressBegin: { holding = true; voice.beginHold(store: store) },
+                        onCancelZoneChanged: { voice.setCancelZone($0) },
+                        onLongPressEnd: { cancelled in
+                            holding = false
+                            voice.finishHold(cancelled: cancelled, store: store)
+                        }
+                    ))
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
+                    if drag.translation.height > 14 && !holding { following = false }
+                }.onEnded { drag in
+                    let d = drag.translation
+                    if !voice.isVisible && !holding && d.width < -64 && -d.width > abs(d.height) * 1.5 {
+                        goBack()
+                    }
+                })
+                .overlay(alignment: .bottom) {
+                    if !following {
+                        Button {
+                            following = true
+                            withAnimation { proxy.scrollTo("bottom", anchor: .bottom) }
+                        } label: {
+                            Image(systemName: "chevron.down").frame(width: 40, height: 40)
+                                .background(palette.card, in: Circle()).shadow(radius: 3)
+                        }.accessibilityLabel("回到最新消息").padding(.bottom, 6)
+                    }
+                }
+                .onChange(of: history.last?.currentRunId) { _ in
+                    if following { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onChange(of: currentTurn?.answer) { text in
+                    if text == "" { following = true }
+                    if following { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .onChange(of: bounds.size.height) { _ in
+                    if following { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+            }
+        }
+    }
+
+    private func turnView(question: String, answer: String, reference: String?, problem: String?) -> some View {
+        VStack(spacing: 19) {
+            HStack {
+                Spacer(minLength: 35)
+                VStack(alignment: .leading, spacing: 5) {
+                    if let reference { Label(reference, systemImage: "paperclip").font(.caption).lineLimit(2) }
+                    Text(verbatim: question)
+                }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(palette.soft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            }
+            HStack(alignment: .top, spacing: 10) {
+                ChatAvatar(size: 29)
+                VStack(alignment: .leading, spacing: 8) {
+                    if !answer.isEmpty { Text(verbatim: answer).lineSpacing(5) }
+                    else if problem == nil { ProgressView().controlSize(.small) }
+                    if let problem {
+                        Text(problem).foregroundColor(palette.mute).font(.caption)
+                        Button("重新生成") { composer.send(question, store: store, keepDraft: true) }
+                            .font(.subheadline).disabled(composer.running)
+                    }
+                }.padding(.top, 3)
+                Spacer(minLength: 0)
+            }
+        }.font(.body)
+    }
+
+    private var inputBar: some View {
+        VStack(spacing: 6) {
+            if current?.hasKey != true {
+                Button(current == nil ? "选择聊天模型后即可发送 ›" : "补充 API Key 后即可发送 ›") { modelsOpen = true }
+                    .font(.subheadline)
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                Button {
+                    composer.voiceMode.toggle()
+                    typing = !composer.voiceMode
+                } label: {
+                    Image(systemName: composer.voiceMode ? "keyboard" : "waveform")
+                        .font(.system(size: 21)).frame(width: 44, height: 44)
+                }.accessibilityLabel(composer.voiceMode ? "切换到键盘输入" : "切换到语音输入")
+                if composer.voiceMode {
+                    Text("长按输入语音").font(.body.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(palette.soft, in: Capsule())
+                        .overlay(ContinuousLongPressSurface(
+                            onTap: { store.showToast("按住说话，松手结束") },
+                            onLongPressBegin: { voice.beginHold(store: store) },
+                            onCancelZoneChanged: { voice.setCancelZone($0) },
+                            onLongPressEnd: { voice.finishHold(cancelled: $0, store: store) }
+                        ))
+                } else {
+                    TextField("和小屿聊聊…", text: draft, axis: .vertical)
+                        .lineLimit(1...5).focused($typing).padding(.vertical, 10)
+                        .frame(minHeight: 44)
+                }
+                if composer.running || !composer.voiceMode {
+                    let enabled = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                                  current?.hasKey == true && loaded == id && !loadFailed
+                    Button {
+                        if composer.running { composer.stop() }
+                        else { composer.send(draft.wrappedValue, store: store) }
+                    } label: {
+                        Image(systemName: composer.running ? "stop.fill" : "arrow.up")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(palette.onBrand)
+                            .frame(width: 38, height: 38).background(palette.brand, in: Circle())
+                            .frame(width: 44, height: 44)
+                    }
+                    .disabled(!composer.running && !enabled)
+                    .accessibilityLabel(composer.running ? "停止回复" : "发送消息")
+                }
+            }
+            .padding(4).background(palette.card, in: RoundedRectangle(cornerRadius: 27))
+            .overlay(RoundedRectangle(cornerRadius: 27).stroke(typing ? palette.brand.opacity(0.5) : palette.line))
+        }.padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private func goBack() {
+        typing = false
+        store.leaveChat()
+    }
+
+    @MainActor private func reload() async {
+        let session = id
+        loadFailed = false
+        do {
+            let records = try await store.runOnStorage { try $0.chat.getHistory(sessionId: session) }
+            guard !Task.isCancelled, session == id else { return }
+            history = records
+            loaded = session
+        } catch { if !Task.isCancelled { loadFailed = true } }
+    }
+}
+
+private struct ChatModelsView: View {
+    @ObservedObject var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                ForEach(store.models) { service in
+                    Section(service.name) {
+                        ForEach(service.models, id: \.self) { name in
+                            Button {
+                                Task {
+                                    do { try await store.selectModel(id: service.id, model: name); dismiss() }
+                                    catch { store.showToast("无法切换模型") }
+                                }
+                            } label: {
+                                HStack {
+                                    Text(name)
+                                    Spacer()
+                                    if !service.hasKey { Text("待填写密钥").font(.caption) }
+                                    if name == service.selectedModel { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                    }
+                }
+                Section {
+                    NavigationLink("聊天模型设置") { LlmSettingsView(store: store) }
+                    NavigationLink("从已配对电脑导入") { SyncAndPairingView(store: store) }
+                    NavigationLink("语音转文字") { VoiceSettingsView() }
+                } footer: { Text("在此 iPhone 上选择，电脑端的默认模型不变。") }
+            }
+            .navigationTitle("聊天模型").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }.presentationDetents([.medium, .large]).tint(store.palette.brand)
+    }
+}

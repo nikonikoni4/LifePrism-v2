@@ -1000,6 +1000,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/provider-transfers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Authorize Provider Transfer */
+        post: operations["authorize_provider_transfer_api_v1_sync_provider_transfers_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/provider-transfers/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Provider Transfer */
+        post: operations["revoke_provider_transfer_api_v1_sync_provider_transfers_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/provider-transfers/{peer_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Provider Transfer Status */
+        get: operations["get_provider_transfer_status_api_v1_sync_provider_transfers__peer_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/refresh-network": {
         parameters: {
             query?: never;
@@ -1304,6 +1355,26 @@ export interface components {
             items: components["schemas"]["ActivityEntry"][];
             /** Total */
             total: number;
+        };
+        /** AuthorizeProviders */
+        AuthorizeProviders: {
+            /** Include Keys */
+            include_keys: boolean;
+            /** Instance Id */
+            instance_id: string;
+            /** Peer Id */
+            peer_id: string;
+            /** Provider Ids */
+            provider_ids: string[];
+            /** Revision */
+            revision: number;
+        };
+        /** CancelGrant */
+        CancelGrant: {
+            /** Grant Id */
+            grant_id: string;
+            /** Peer Id */
+            peer_id: string;
         };
         /** CaptureSettings */
         CaptureSettings: {
@@ -2798,6 +2869,8 @@ export interface components {
         };
         /** @enum {string} */
         Source: "manual" | "external";
+        /** @enum {string} */
+        State: "pending" | "expired" | "revoked" | "declined" | "claimed" | "imported" | "changed" | "failed";
         /** StopRequest */
         StopRequest: {
             /** Instance Id */
@@ -2933,6 +3006,14 @@ export interface components {
         TraceSetting: {
             /** Enabled */
             enabled: boolean;
+        };
+        /** TransferStatus */
+        TransferStatus: {
+            /** Grant Id */
+            grant_id: string;
+            /** Remaining Seconds */
+            remaining_seconds: number;
+            state: components["schemas"]["State"];
         };
         /** Turn */
         Turn: {
@@ -5509,6 +5590,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PairedPeerResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    authorize_provider_transfer_api_v1_sync_provider_transfers_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthorizeProviders"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_provider_transfer_api_v1_sync_provider_transfers_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelGrant"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_provider_transfer_status_api_v1_sync_provider_transfers__peer_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                peer_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransferStatus"] | null;
                 };
             };
             /** @description Validation Error */

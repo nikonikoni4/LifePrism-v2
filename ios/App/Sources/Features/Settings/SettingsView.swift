@@ -74,7 +74,7 @@ struct SettingsView: View {
                     settingsRow(
                         icon: "mic",
                         title: "语音转文字",
-                        subtitle: "当前开放长按录音视觉效果 · ASR 待接入",
+                        subtitle: "Apple Speech · 本机识别与松手设置",
                         destination: .settingsVoice
                     )
                 }

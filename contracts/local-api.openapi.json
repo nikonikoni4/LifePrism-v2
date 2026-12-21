@@ -376,6 +376,69 @@
         "title": "ActivityPage",
         "type": "object"
       },
+      "AuthorizeProviders": {
+        "additionalProperties": false,
+        "properties": {
+          "include_keys": {
+            "title": "Include Keys",
+            "type": "boolean"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "peer_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Peer Id",
+            "type": "string"
+          },
+          "provider_ids": {
+            "items": {
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "title": "Provider Ids",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "peer_id",
+          "instance_id",
+          "revision",
+          "provider_ids",
+          "include_keys"
+        ],
+        "title": "AuthorizeProviders",
+        "type": "object"
+      },
+      "CancelGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "peer_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Peer Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_id",
+          "peer_id"
+        ],
+        "title": "CancelGrant",
+        "type": "object"
+      },
       "CaptureSettings": {
         "additionalProperties": false,
         "properties": {
@@ -4519,6 +4582,19 @@
         ],
         "type": "string"
       },
+      "State": {
+        "enum": [
+          "pending",
+          "expired",
+          "revoked",
+          "declined",
+          "claimed",
+          "imported",
+          "changed",
+          "failed"
+        ],
+        "type": "string"
+      },
       "StopRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4903,6 +4979,30 @@
           "enabled"
         ],
         "title": "TraceSetting",
+        "type": "object"
+      },
+      "TransferStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "remaining_seconds": {
+            "title": "Remaining Seconds",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          }
+        },
+        "required": [
+          "grant_id",
+          "state",
+          "remaining_seconds"
+        ],
+        "title": "TransferStatus",
         "type": "object"
       },
       "Turn": {
@@ -9095,6 +9195,138 @@
           }
         },
         "summary": "Revoke Paired Peer",
+        "tags": [
+          "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/sync/provider-transfers": {
+      "post": {
+        "operationId": "authorize_provider_transfer_api_v1_sync_provider_transfers_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizeProviders"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Authorize Provider Transfer",
+        "tags": [
+          "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/sync/provider-transfers/revoke": {
+      "post": {
+        "operationId": "revoke_provider_transfer_api_v1_sync_provider_transfers_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke Provider Transfer",
+        "tags": [
+          "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/sync/provider-transfers/{peer_id}": {
+      "get": {
+        "operationId": "get_provider_transfer_status_api_v1_sync_provider_transfers__peer_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "peer_id",
+            "required": true,
+            "schema": {
+              "title": "Peer Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/TransferStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Provider Transfer Status Api V1 Sync Provider Transfers  Peer Id  Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Provider Transfer Status",
         "tags": [
           "sync-pairing-admin"
         ]

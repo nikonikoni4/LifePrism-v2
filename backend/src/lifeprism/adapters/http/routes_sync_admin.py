@@ -13,6 +13,7 @@ from lifeprism.adapters.http.schemas import (
     SyncHostRuntimeInfo,
 )
 from lifeprism.bootstrap import AppContainer
+from lifeprism.infra.provider_transfer import AuthorizeProviders, CancelGrant, TransferStatus
 from lifeprism.shared import ConflictError
 
 
@@ -95,4 +96,24 @@ def list_paired_peers(
 @router.delete("/pairing/peers/{peer_id}", response_model=PairedPeerResponse)
 def revoke_paired_peer(peer_id: str, container: ContainerDep) -> PairedPeerResponse:
     revoked = container.pairing_service.revoke_peer(peer_id)
+    container.provider_transfers.forget(peer_id)
     return PairedPeerResponse.from_domain(revoked)
+
+
+@router.post("/provider-transfers", status_code=201)
+def authorize_provider_transfer(
+    body: AuthorizeProviders, container: ContainerDep, sync_host_info: SyncHostInfoDep
+) -> TransferStatus:
+    if sync_host_info is not None and not sync_host_info.enabled:
+        raise ConflictError("请先启用局域网连接", code="SYNC_HOST_DISABLED")
+    return container.provider_transfers.authorize(body)
+
+
+@router.get("/provider-transfers/{peer_id}")
+def get_provider_transfer_status(peer_id: str, container: ContainerDep) -> TransferStatus | None:
+    return container.provider_transfers.status(peer_id)
+
+
+@router.post("/provider-transfers/revoke")
+def revoke_provider_transfer(body: CancelGrant, container: ContainerDep) -> TransferStatus:
+    return container.provider_transfers.finish(body.peer_id, body, "revoked")

@@ -77,8 +77,9 @@ from lifeprism.contexts.values.infra import (
 )
 from lifeprism.infra.config import DataDirLock, Settings
 from lifeprism.infra.db import Database
-from lifeprism.infra.llm import Gateway, ModelService, WindowsVault
+from lifeprism.infra.llm import Gateway, ModelService, WindowsVault, provider_api_base
 from lifeprism.infra.preferences import Preferences
+from lifeprism.infra.provider_transfer import ProviderTransfers
 from lifeprism.shared import ClockPort, InstanceId, LocalDate, Sha256Hex, ValidationError
 
 
@@ -150,6 +151,7 @@ class AppContainer:
     classification: ClassificationWorker
     preferences: Preferences
     models: ModelService
+    provider_transfers: ProviderTransfers
     chat: ChatHistory
     chat_monitor: ChatMonitor
     record_actions: RecordActions
@@ -366,6 +368,13 @@ class AppContainer:
                 activity_repository=ActivityRepository(db),
                 preferences=preferences,
                 models=models,
+                provider_transfers=ProviderTransfers(
+                    clock=db.clock,
+                    active=lambda pid: any(p.peer_id == pid for p in pairing_service.list_peers()),
+                    snapshot=models.snapshot,
+                    read_keys=models.transfer_keys,
+                    api_base=provider_api_base,
+                ),
                 chat=chat,
                 chat_monitor=SqliteChatMonitor(db),
                 record_actions=RecordActions(db),

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { settingsCommand } from '@bridge/settings';
 import type { ActiveBackendConnection, BackendProcessManager } from '../../main/backendProcess';
 import { LocalApiClient, LocalApiError } from '../../main/localApiClient';
 
@@ -14,6 +15,39 @@ describe('LocalApiClient runtime schema validation & connection isolation (CT-03
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  it('only exposes grant status to the desktop and never accepts a key or a recipient URL', async () => {
+    const api = new LocalApiClient(makeMockBackend({
+      connectionGen: 1, instanceId: 'win#test', localUrl: 'http://127.0.0.1:19001',
+      localPort: 19001, localApiToken: 'fixture', mirrorEnabled: false, syncEnabled: true,
+    }));
+    const data = {
+      instance_id: 'win#test', revision: 1, peer_id: 'phone', provider_ids: ['provider'],
+      include_keys: true,
+    };
+    const kind = 'authorizeProviders';
+    expect(settingsCommand.safeParse({ kind, data }).success).toBe(true);
+    for (const extra of [
+      { include_keys: undefined }, { provider_ids: [] }, { provider_ids: ['p', 'p'] },
+      { peer_id: '../other' }, { key: 'forbidden' }, { base_url: 'https://example.org' },
+    ]) {
+      expect(settingsCommand.safeParse({ kind, data: { ...data, ...extra } }).success).toBe(false);
+    }
+    const status = { state: 'pending', grant_id: 'grant', remaining_seconds: 120 };
+    const calls: string[] = [];
+    globalThis.fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      calls.push(init?.method + ' ' + new URL(url).pathname);
+      return Response.json(calls.length > 3 ? { ...status, keys: { p: 'forbidden' } } : status);
+    }) as unknown as typeof fetch;
+    await expect(api.settings({ kind, data })).resolves.toEqual(status);
+    await api.settings({ kind: 'transferStatus', peer: 'phone' });
+    await api.settings({ kind: 'revokeTransfer', data: { peer_id: 'phone', grant_id: 'grant' } });
+    expect(calls).toEqual([
+      'POST /api/v1/sync/provider-transfers', 'GET /api/v1/sync/provider-transfers/phone',
+      'POST /api/v1/sync/provider-transfers/revoke',
+    ]);
+    await expect(api.settings({ kind: 'transferStatus', peer: 'phone' })).rejects.toThrow('授权状态无效');
   });
 
   it('CT-03: rejects malformed backend responses (invalid mirror_status, unsafe sync_seq, or mismatched instance_id)', async () => {

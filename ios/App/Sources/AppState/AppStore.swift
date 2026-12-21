@@ -136,8 +136,12 @@ final class AppStore: ObservableObject {
     @Published private(set) var keychainWarning: String?
     @Published private(set) var keychainCorrupt: Bool = false
 
-    // Active Chat Session (used by Chat shell & Voice Overlay header)
-    @Published var activeChatSessionName: String = "日常记录"
+    let composer = ChatComposer()
+    private var chatOrigin: AppTab = .home
+    @Published var activeChatSessionID = defaultChatSessionId
+    var activeChatSessionName: String {
+        chatSessions.first { $0.id == activeChatSessionID }?.name ?? "日常记录"
+    }
     @Published private(set) var chatSessions: [ChatSessionSummary] = []
 
     // Lightweight counts for Settings & Placeholder badges
@@ -149,6 +153,9 @@ final class AppStore: ObservableObject {
     private static let themePrefKey = "lifeprism.theme.phase.preference.v1"
     private let storageQueue = DispatchQueue(label: "com.lifeprism.app.storage", qos: .userInitiated)
     private var container: AppContainer?
+    var providerImporter: ProviderImporter? { container?.providerImporter }
+    var speechInput: (any SpeechInputProtocol)? { container?.speechInput }
+    @Published private(set) var models: [LlmServiceSummary] = []
     private var bonjourBrowser: LanSyncBonjourBrowser?
     private var credentialGeneration: Int = 0
     private var activeSyncTask: Task<Void, Never>?
@@ -237,11 +244,18 @@ final class AppStore: ObservableObject {
     // MARK: - Navigation Helpers
 
     func selectTab(_ tab: AppTab) {
+        if tab == .chat && selectedTab != .chat { chatOrigin = selectedTab }
         if selectedTab == tab {
             popToRoot(tab)
             return
         }
         selectedTab = tab
+    }
+
+    func leaveChat() {
+        guard selectedTab == .chat else { return }
+        if !chatPath.isEmpty { chatPath.removeLast(); return }
+        selectedTab = chatOrigin
     }
 
     func popToRoot(_ tab: AppTab) {
@@ -257,7 +271,7 @@ final class AppStore: ObservableObject {
     func push(_ destination: AppDestination, in tab: AppTab? = nil) {
         let target = tab ?? selectedTab
         if selectedTab != target {
-            selectedTab = target
+            selectTab(target)
         }
         switch target {
         case .home: homePath.append(destination)
@@ -353,9 +367,12 @@ final class AppStore: ObservableObject {
             }
             self.currentSyncSeq = result.syncSeq
             self.unresolvedConflictCount = result.conflictCount
+            let previous = chatSessions
             self.chatSessions = result.sessions
-            if let first = result.sessions.first, activeChatSessionName == "日常记录" {
-                activeChatSessionName = first.name
+            if !result.sessions.contains(where: { $0.id == activeChatSessionID }),
+               (previous.contains(where: { $0.id == activeChatSessionID }) ||
+                (activeChatSessionID == defaultChatSessionId && !composer.hasDraft(activeChatSessionID) && !composer.running)) {
+                activeChatSessionID = result.sessions.first?.id ?? defaultChatSessionId
             }
         } catch {
             logs.append("Refresh counters error: \(error.localizedDescription)")
@@ -369,8 +386,7 @@ final class AppStore: ObservableObject {
                 let created = try c.chat.createSession(name: finalName)
                 return created.sessionId
             }
-            activeChatSessionName = finalName
-            logs.append("Created chat session id=\(createdId) name=\(finalName)")
+            activeChatSessionID = createdId
             await notifyLocalMutation()
             showToast("已新建会话「\(finalName)」")
         } catch {
@@ -813,7 +829,30 @@ final class AppStore: ObservableObject {
         await task.value
     }
 
-    // MARK: - BYOK LLM Keychain Settings (Never Synced)
+    // MARK: - Device-local chat model settings
+
+    func sendChat(session: String, name: String, text: String, modelID: String, model: String,
+                  onDelta: @escaping @Sendable (String) async -> Void) async throws {
+        guard let container else { throw SyncCoreError.storage(detail: "本机服务尚未就绪") }
+        let config = try await runOnStorage { node in
+            try node.llmKeyStore.selectedConfig(id: modelID, model: model)
+        }
+        try await container.chat.sendMessageStreaming(sessionId: session, sessionName: name,
+            question: text, config: config, llmClient: container.llmClient, onDelta: onDelta)
+    }
+
+    func refreshModels() async {
+        do { models = try await runOnStorage { try $0.llmKeyStore.summaries() } }
+        catch {
+            models = []
+            showToast("无法读取本机模型配置")
+        }
+    }
+
+    func selectModel(id: String, model: String) async throws {
+        try await runOnStorageVoid { try $0.llmKeyStore.select(id: id, model: model) }
+        await refreshModels()
+    }
 
     func loadLlmConfig() async throws -> LlmProviderConfig? {
         return try await runOnStorage { c in
@@ -825,14 +864,14 @@ final class AppStore: ObservableObject {
         try await runOnStorageVoid { c in
             try c.llmKeyStore.save(config)
         }
-        logs.append("Saved BYOK LLM provider config to iOS Keychain (kind=\(config.providerKind.rawValue), model=\(config.model))")
+        await refreshModels()
     }
 
     func clearLlmConfig() async throws {
         try await runOnStorageVoid { c in
             try c.llmKeyStore.delete()
         }
-        logs.append("Cleared BYOK LLM provider config from iOS Keychain")
+        await refreshModels()
     }
 
     // MARK: - Storage Overview Stats

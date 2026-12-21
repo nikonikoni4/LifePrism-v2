@@ -14,7 +14,8 @@ LifePrism is a **local-first, dual-platform (Windows + iOS)** Personal Memory & 
 3. **Decoupled AI / Agent Boundary**:
    - Deterministic workflows (e.g., Windows activity classification) consume the narrow `lifeprism.infra.llm` port.
    - Conversational Agent runtime (`packages/myagent`) is isolated strictly inside `adapters/agent/`. Neither `contexts/*` nor `infra/*` may import `myagent`.
-   - Both Windows and iOS connect directly to user-configured LLM providers (BYOK); API secrets stay in OS keychains/vaults and never sync.
+   - Both Windows and iOS connect directly to user-configured LLM providers (BYOK). Credentials persist only in the OS vault or Keychain. Pairing, business sync, QR codes, logs, chat journals and backups never carry model credentials.
+   - The sole exception to device-local use is an explicit, short-lived, one-time import of selected online LLM providers from Windows to a paired iPhone. Including credentials requires a separate sender choice and recipient confirmation over pinned HTTPS. Offers are bound to the pairing and provider revision. Preview, status and acknowledgment never contain keys. Revocation prevents future claims and cannot revoke a key already received. Each device manages its own copy and defaults.
 
 ---
 

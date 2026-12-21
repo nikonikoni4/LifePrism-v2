@@ -8,6 +8,7 @@ struct SyncAndPairingView: View {
     @ObservedObject var store: AppStore
 
     @State private var showingQRScanner = false
+    @State private var reviewingModels = false
     @State private var showingUnpairConfirm = false
     @State private var showManualFallback = false
     @State private var showAdvancedOptions = false
@@ -37,6 +38,22 @@ struct SyncAndPairingView: View {
 
                 if let cred = store.pairedCredential {
                     pairedHostCard(cred)
+                    Button {
+                        reviewingModels = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "square.and.arrow.down").foregroundColor(palette.brand)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("查看待导入的模型配置").font(.headline).foregroundColor(palette.ink)
+                                Text("需在电脑单独授权，日常同步不传输密钥")
+                                    .font(.caption).foregroundColor(palette.mute)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").foregroundColor(palette.mute)
+                        }.padding(18).background(cardBackground)
+                    }
+                    .buttonStyle(.plain)
+                    .sheet(isPresented: $reviewingModels) { ProviderImportView(store: store) }
 
                     if let summary = store.lastSyncSummary {
                         lastSyncCard(summary)

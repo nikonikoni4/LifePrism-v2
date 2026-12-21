@@ -39,6 +39,12 @@ from lifeprism.contexts.sync.domain import (
     SYNC_PROTOCOL_VERSION,
     PairedPeer,
 )
+from lifeprism.infra.provider_transfer import (
+    GrantRef,
+    ProviderDelivery,
+    ProviderOffer,
+    TransferStatus,
+)
 from lifeprism.shared import (
     ClockPort,
     ConflictError,
@@ -136,7 +142,7 @@ class _SyncBodyLimitMiddleware:
     def _limit_for(self, method: str, path: str) -> int | None:
         if method not in {"POST", "PUT", "PATCH"}:
             return None
-        if path == "/sync/v1/pair/claim":
+        if path == "/sync/v1/pair/claim" or path.startswith("/sync/v1/provider-transfers/"):
             return _PAIR_CLAIM_MAX_BYTES
         if path == "/sync/v1/blobs/missing":
             return _MISSING_BLOBS_MAX_BYTES
@@ -257,6 +263,16 @@ def _require_paired_peer(
 
 
 AuthPeerDep = Annotated[PairedPeer, Depends(_require_paired_peer)]
+
+
+def _transfer_peer(request: Request, response: Response, peer: AuthPeerDep) -> str:
+    if request.scope["scheme"] != "https":
+        raise _SyncHttpError(403, "HTTPS required", code="HTTPS_REQUIRED")
+    response.headers["Cache-Control"] = "no-store"
+    return peer.peer_id
+
+
+TransferPeerDep = Annotated[str, Depends(_transfer_peer)]
 
 
 def _require_sync_protocol_header(
@@ -388,7 +404,9 @@ def create_sync_app(
             status_code=422,
             content={
                 "code": "REQUEST_VALIDATION_ERROR",
-                "detail": exc.errors(),
+                "detail": "Invalid transfer request"
+                if _request.url.path.startswith("/sync/v1/provider-transfers/")
+                else exc.errors(),
             },
         )
 
@@ -423,6 +441,30 @@ def create_sync_app(
                 pair_limiter.record_failure()
             raise
         return PairClaimResponse.from_domain(claimed)
+
+    @app.get("/sync/v1/provider-transfers/pending")
+    def pending_provider_transfer(
+        peer: TransferPeerDep, app_container: ContainerDep
+    ) -> ProviderOffer | None:
+        return app_container.provider_transfers.pending(peer)
+
+    @app.post("/sync/v1/provider-transfers/claim")
+    def claim_provider_transfer(
+        body: GrantRef, peer: TransferPeerDep, app_container: ContainerDep
+    ) -> ProviderDelivery:
+        return app_container.provider_transfers.claim(peer, body)
+
+    @app.post("/sync/v1/provider-transfers/decline")
+    def decline_provider_transfer(
+        body: GrantRef, peer: TransferPeerDep, app_container: ContainerDep
+    ) -> TransferStatus:
+        return app_container.provider_transfers.finish(peer, body, "declined")
+
+    @app.post("/sync/v1/provider-transfers/confirm")
+    def confirm_provider_transfer(
+        body: GrantRef, peer: TransferPeerDep, app_container: ContainerDep
+    ) -> TransferStatus:
+        return app_container.provider_transfers.finish(peer, body, "imported")
 
     @app.get("/sync/v1/hello", response_model=SyncHelloWire)
     def sync_hello(

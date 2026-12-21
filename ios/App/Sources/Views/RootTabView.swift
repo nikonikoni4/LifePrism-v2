@@ -61,7 +61,7 @@ struct RootTabView: View {
                         BrowseView(store: store)
                     }
                     tabStack(tab: .chat, path: $store.chatPath) {
-                        ChatPlaceholderView(store: store, voice: voice)
+                        ChatView(store: store, voice: voice, composer: store.composer)
                     }
                     tabStack(tab: .review, path: $store.reviewPath) {
                         ReviewPlaceholderView(store: store)
@@ -72,7 +72,7 @@ struct RootTabView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if !isKeyboardVisible {
+                if !isKeyboardVisible && store.selectedTab != .chat {
                     CustomTabBar(store: store, voice: voice)
                 }
             }
@@ -90,6 +90,9 @@ struct RootTabView: View {
                     isReady: voice.isReady,
                     isCancelling: voice.isCancelling,
                     sessionTitle: voice.sessionTitle,
+                    transcript: voice.transcript,
+                    released: voice.released,
+                    sendOnRelease: voice.sendOnRelease,
                     waveformLevels: voice.waveformLevels
                 )
                 .zIndex(10)
@@ -134,7 +137,7 @@ struct RootTabView: View {
         case .timeOverview(let date):
             TimeOverviewView(store: store, initialDate: date)
         case .chatSessionsPlaceholder:
-            ChatSessionsPlaceholderView(store: store)
+            ChatSessionsView(store: store)
         case .settingsSync:
             SyncAndPairingView(store: store)
         case .settingsLlm:
@@ -142,7 +145,7 @@ struct RootTabView: View {
         case .settingsStorage:
             StorageSettingsView(store: store)
         case .settingsVoice:
-            VoiceSettingsPlaceholderView(palette: store.palette)
+            VoiceSettingsView()
         case .settingsAppearance:
             AppearanceSettingsView(store: store)
         case .settingsDiagnostics:

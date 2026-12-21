@@ -1,174 +1,99 @@
-import Foundation
 import LifePrismShared
 import SwiftUI
 import UIKit
 
-/// Shared `@MainActor` controller driving the blue-gradient voice recording overlay
-/// for BOTH the Home bottom-center "聊天" pod long-press AND the Chat screen direct long-press.
-/// MVP scope: real microphone recording + live 30fps RMS waveform visualization only;
-/// ASR transcription and dispatching transcribed messages into chat are intentionally left blank.
 @MainActor
 final class VoiceOverlayController: ObservableObject {
-    @Published private(set) var isVisible: Bool = false
-    @Published private(set) var isReady: Bool = false
-    @Published private(set) var isCancelling: Bool = false
-    @Published private(set) var sessionTitle: String = "日常记录"
-    @Published private(set) var waveformLevels: [CGFloat] = Array(repeating: 0, count: 25)
+    @Published private(set) var isVisible = false
+    @Published private(set) var isReady = false
+    @Published private(set) var isCancelling = false
+    @Published private(set) var sessionTitle = ""
+    @Published private(set) var transcript = ""
+    @Published private(set) var released = false
+    @Published private(set) var sendOnRelease = false
+    @Published private(set) var waveformLevels = [CGFloat](repeating: 0, count: 25)
 
-    private var activePressToken: UUID?
-    private var detectedSound: Bool = false
-    private var safetyTimeoutTask: Task<Void, Never>?
-
-    private let impactMedium = UIImpactFeedbackGenerator(style: .medium)
-    private let impactLight = UIImpactFeedbackGenerator(style: .light)
-    private let selectionHaptic = UISelectionFeedbackGenerator()
+    private var token: UUID?
+    private var listener: Task<Void, Never>?
 
     func beginHold(store: AppStore) {
-        guard activePressToken == nil else { return }
-        guard let recorder = store.voiceRecorder else {
-            store.showToast("录音组件尚未初始化")
-            return
-        }
-
-        let token = UUID()
-        activePressToken = token
-        detectedSound = false
+        guard token == nil, let input = store.speechInput else { return }
+        guard !store.composer.running else { store.showToast("请先停止当前回复"); return }
+        let id = UUID()
+        let session = store.activeChatSessionID
+        token = id
         sessionTitle = store.activeChatSessionName
-        isReady = false
-        isCancelling = false
-        waveformLevels = Array(repeating: 0, count: 25)
+        sendOnRelease = UserDefaults.standard.bool(forKey: "lifeprism.dictation.send")
+            && store.models.contains { $0.selectedModel != nil && $0.hasKey }
         isVisible = true
-
-        impactMedium.prepare()
-        impactMedium.impactOccurred()
-
-        // 60-second safety cap matching V3 prototype
-        safetyTimeoutTask?.cancel()
-        safetyTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
-            guard !Task.isCancelled, let self = self, self.activePressToken == token else { return }
-            self.abort(store: store, toast: "已达单次录音上限，已自动停止")
-        }
-
-        Task { @MainActor [weak self] in
-            guard let self = self else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        listener = Task {
             do {
-                try await recorder.startRecording { [weak self] level in
-                    Task { @MainActor [weak self] in
-                        self?.ingestLevel(level, token: token)
+                let events = try await input.begin(id: id, language: "zh-CN")
+                guard token == id else { await input.cancel(id: id); return }
+                isReady = true
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                for try await event in events {
+                    guard token == id, !Task.isCancelled else { return }
+                    switch event {
+                    case .level(let value):
+                        waveformLevels.insert(CGFloat(sqrt(max(0, min(1, value)))), at: 0)
+                        waveformLevels.removeLast()
+                    case .preview(let text):
+                        transcript = text
+                    case .finalText(let text):
+                        guard released, !isCancelling else { abort(store: store); return }
+                        let direct = sendOnRelease
+                        reset()
+                        store.composer.receive(text, session: session, direct: direct, store: store)
+                        return
                     }
                 }
-                guard self.activePressToken == token else {
-                    await recorder.cancelRecording()
-                    return
-                }
-                self.isReady = true
-                self.impactLight.prepare()
-                self.impactLight.impactOccurred()
-                store.logs.append("Voice overlay recording started (MVP visual + audio capture)")
+                if token == id { reset() }
             } catch {
-                guard self.activePressToken == token else { return }
-                self.resetVisualState()
-                let msg = error.localizedDescription
-                store.logs.append("Voice overlay start failed: \(msg)")
-                store.showToast(msg, durationSeconds: 3.0)
+                guard token == id else { return }
+                reset()
+                if !(error is CancellationError) {
+                    store.showToast((error as? SpeechInputError)?.localizedDescription ?? "语音输入中断，请重试。",
+                                    durationSeconds: 3)
+                }
             }
         }
     }
 
     func setCancelZone(_ cancelling: Bool) {
-        guard activePressToken != nil, isVisible else { return }
-        if isCancelling != cancelling {
-            isCancelling = cancelling
-            selectionHaptic.prepare()
-            selectionHaptic.selectionChanged()
-        }
+        guard token != nil, !released, isCancelling != cancelling else { return }
+        isCancelling = cancelling
+        UISelectionFeedbackGenerator().selectionChanged()
     }
 
     func finishHold(cancelled: Bool, store: AppStore) {
-        guard activePressToken != nil else { return }
-        let wasReady = isReady
-        let hadSound = detectedSound
-        resetVisualState()
-
-        guard let recorder = store.voiceRecorder else { return }
-
-        if cancelled {
-            Task {
-                await recorder.cancelRecording()
-            }
-            store.showToast("已取消录音")
+        guard let id = token, !released else { return }
+        if cancelled || isCancelling { abort(store: store, toast: "已取消语音输入"); return }
+        guard isReady, let input = store.speechInput else {
+            abort(store: store, toast: "识别尚未就绪，请在授权完成后重新长按")
             return
         }
-
-        if !wasReady {
-            Task {
-                await recorder.cancelRecording()
-            }
-            store.showToast("麦克风尚未就绪，请授权后重新长按")
-            return
-        }
-
-        Task { @MainActor in
-            do {
-                let result = try await recorder.stopRecording()
-                // MVP boundary: clean up temporary audio clip; ASR & chat dispatch are intentionally blank.
-                if let url = result?.fileURL {
-                    try? FileManager.default.removeItem(at: url)
-                }
-                let seconds = result?.durationSeconds ?? 0
-                store.logs.append("Voice overlay recording stopped (duration=\(String(format: "%.2f", seconds))s, hadSound=\(hadSound), ASR deferred)")
-                if !hadSound && seconds < 0.4 {
-                    store.showToast("未检测到明显声音")
-                } else {
-                    store.showToast(String(format: "已完成 %.1f 秒录音（语音转文字待接入）", max(0.1, seconds)))
-                }
-            } catch {
-                store.logs.append("Voice overlay stop error: \(error.localizedDescription)")
-                store.showToast("停止录音失败")
-            }
-        }
+        released = true
+        Task { await input.finish(id: id) }
     }
 
     func abort(store: AppStore, toast: String? = nil) {
-        guard activePressToken != nil || isVisible else { return }
-        resetVisualState()
-        if let recorder = store.voiceRecorder {
-            Task {
-                await recorder.cancelRecording()
-            }
-        }
-        if let toast = toast {
-            store.showToast(toast)
-        }
+        guard let id = token else { return }
+        listener?.cancel()
+        reset()
+        if let input = store.speechInput { Task { await input.cancel(id: id) } }
+        if let toast { store.showToast(toast) }
     }
 
-    private func ingestLevel(_ level: Float, token: UUID) {
-        guard activePressToken == token, isVisible else { return }
-        let clamped = max(0, min(1, level))
-        if clamped > 0.05 {
-            detectedSound = true
-        }
-        // Subtle gentle organic curve mirroring V3 index.html `sqrt(rms * scale)`
-        let shaped = CGFloat(sqrt(clamped))
-        var next = waveformLevels
-        if next.count > 1 {
-            for i in stride(from: next.count - 1, through: 1, by: -1) {
-                next[i] = next[i - 1]
-            }
-            next[0] = shaped
-        }
-        waveformLevels = next
-    }
-
-    private func resetVisualState() {
-        activePressToken = nil
-        safetyTimeoutTask?.cancel()
-        safetyTimeoutTask = nil
+    private func reset() {
+        token = nil
+        listener = nil
         isVisible = false
+        released = false
         isReady = false
         isCancelling = false
-        detectedSound = false
+        transcript = ""
         waveformLevels = Array(repeating: 0, count: 25)
     }
 }

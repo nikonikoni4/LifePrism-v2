@@ -512,6 +512,31 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         return req
     }
 
+    enum ProviderAction: String { case pending, claim, decline, confirm }
+
+    /// This route is deliberately outside SyncTransportProtocol and the background sync engine.
+    func providerTransfer(_ action: ProviderAction, grantId: String? = nil) async throws -> Data {
+        let body = try grantId.map { try makeWireEncoder().encode(["grant_id": $0]) }
+        let request = try buildRequest(
+            path: "sync/v1/provider-transfers/\(action.rawValue)",
+            method: action == .pending ? "GET" : "POST",
+            additionalHeaders: ["Cache-Control": "no-store"],
+            contentType: body == nil ? nil : "application/json",
+            body: body
+        )
+        let (data, response) = try await performPinnedRequest(
+            session: session, delegate: delegate, request: request, maxResponseBytes: 1024 * 1024
+        )
+        guard response.statusCode == 200 else {
+            // Never pass response bodies, which may contain secrets, to diagnostic strings.
+            throw SyncCoreError.network(
+                statusCode: response.statusCode, code: "PROVIDER_TRANSFER_FAILED",
+                detail: response.statusCode == 401 ? "配对凭据已失效。" : "授权不可用，请检查电脑版本并重新授权。"
+            )
+        }
+        return data
+    }
+
     public func hello() async throws -> SyncHello {
         let req = try buildRequest(path: "sync/v1/hello", method: "GET")
         let (data, httpResp) = try await performPinnedRequest(

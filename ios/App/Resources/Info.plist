@@ -39,7 +39,9 @@
     <key>NSCameraUsageDescription</key>
     <string>LifePrism uses the camera to scan pairing QR codes and take photos for your diaries and moods.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>LifePrism uses the microphone to capture voice recordings and render real-time audio waveforms.</string>
+    <string>长按说话时使用麦克风，将语音转为文字并显示实时声波。</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>在本机将语音转成聊天文字。语音输入不会保存或上传录音。</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>LifePrism accesses your photo library so you can attach images to your diaries, moods, and custom records.</string>
     <key>NSAppTransportSecurity</key>

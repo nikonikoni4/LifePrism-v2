@@ -29,7 +29,7 @@ const presets = [
   ['Anthropic', 'https://api.anthropic.com/v1', 'anthropic', 'claude-sonnet-4-5'],
   ['自定义服务', '', 'custom'],
 ] as const;
-function Brand({ name }: { name: string }) {
+export function Brand({ name }: { name: string }) {
   return presets.some(([label]) => name === label && label !== '自定义服务') ? (
     <span className="brand-icon" data-provider={name} aria-hidden="true" />
   ) : (

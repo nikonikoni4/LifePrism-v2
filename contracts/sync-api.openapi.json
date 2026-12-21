@@ -58,6 +58,21 @@
         "title": "BlobUploadOffsetResponse",
         "type": "object"
       },
+      "GrantRef": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Grant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_id"
+        ],
+        "title": "GrantRef",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -183,6 +198,73 @@
         "title": "PairClaimResponse",
         "type": "object"
       },
+      "ProviderDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "patternProperties": {
+              "^[a-zA-Z0-9_-]{1,64}$": {
+                "type": "string"
+              }
+            },
+            "title": "Keys",
+            "type": "object"
+          },
+          "offer": {
+            "$ref": "#/components/schemas/ProviderOffer"
+          }
+        },
+        "required": [
+          "offer",
+          "keys"
+        ],
+        "title": "ProviderDelivery",
+        "type": "object"
+      },
+      "ProviderOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "grant_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "host_instance_id": {
+            "title": "Host Instance Id",
+            "type": "string"
+          },
+          "include_keys": {
+            "title": "Include Keys",
+            "type": "boolean"
+          },
+          "peer_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Peer Id",
+            "type": "string"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/TransferProvider"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "grant_id",
+          "peer_id",
+          "host_instance_id",
+          "expires_at",
+          "include_keys",
+          "providers"
+        ],
+        "title": "ProviderOffer",
+        "type": "object"
+      },
       "PushAckWire": {
         "additionalProperties": false,
         "properties": {
@@ -216,6 +298,19 @@
         ],
         "title": "PushAckWire",
         "type": "object"
+      },
+      "State": {
+        "enum": [
+          "pending",
+          "expired",
+          "revoked",
+          "declined",
+          "claimed",
+          "imported",
+          "changed",
+          "failed"
+        ],
+        "type": "string"
       },
       "SyncChangesBatchWire": {
         "additionalProperties": false,
@@ -429,6 +524,84 @@
           "updated_by"
         ],
         "title": "SyncRowWire",
+        "type": "object"
+      },
+      "TransferProvider": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "enum": [
+              "openai",
+              "anthropic",
+              "custom"
+            ],
+            "title": "Adapter",
+            "type": "string"
+          },
+          "base_url": {
+            "title": "Base Url",
+            "type": "string"
+          },
+          "capability": {
+            "const": "llm",
+            "default": "llm",
+            "title": "Capability",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "includes_key": {
+            "title": "Includes Key",
+            "type": "boolean"
+          },
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "adapter",
+          "base_url",
+          "models",
+          "includes_key"
+        ],
+        "title": "TransferProvider",
+        "type": "object"
+      },
+      "TransferStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "remaining_seconds": {
+            "title": "Remaining Seconds",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/State"
+          }
+        },
+        "required": [
+          "grant_id",
+          "state",
+          "remaining_seconds"
+        ],
+        "title": "TransferStatus",
         "type": "object"
       },
       "ValidationError": {
@@ -1117,6 +1290,228 @@
         },
         "summary": "Claim Pairing"
       }
+    },
+    "/sync/v1/provider-transfers/claim": {
+      "post": {
+        "operationId": "claim_provider_transfer_sync_v1_provider_transfers_claim_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProviderDelivery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Claim Provider Transfer"
+      }
+    },
+    "/sync/v1/provider-transfers/confirm": {
+      "post": {
+        "operationId": "confirm_provider_transfer_sync_v1_provider_transfers_confirm_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Provider Transfer"
+      }
+    },
+    "/sync/v1/provider-transfers/decline": {
+      "post": {
+        "operationId": "decline_provider_transfer_sync_v1_provider_transfers_decline_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantRef"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decline Provider Transfer"
+      }
+    },
+    "/sync/v1/provider-transfers/pending": {
+      "get": {
+        "operationId": "pending_provider_transfer_sync_v1_provider_transfers_pending_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ProviderOffer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Pending Provider Transfer Sync V1 Provider Transfers Pending Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pending Provider Transfer"
+      }
     }
   },
   "x-lifeprism-sync-transport": {
@@ -1226,6 +1621,9 @@
         "POST /sync/v1/blobs/missing": 1048576,
         "POST /sync/v1/changes": 16777216,
         "POST /sync/v1/pair/claim": 4096,
+        "POST /sync/v1/provider-transfers/claim": 4096,
+        "POST /sync/v1/provider-transfers/confirm": 4096,
+        "POST /sync/v1/provider-transfers/decline": 4096,
         "PUT /sync/v1/blobs/{sha256}/chunks": 4194304
       }
     },

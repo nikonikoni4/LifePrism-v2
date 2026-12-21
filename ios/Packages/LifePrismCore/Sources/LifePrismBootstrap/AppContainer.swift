@@ -39,8 +39,10 @@ public final class AppContainer: @unchecked Sendable {
 
     public let credentialStore: any CredentialStoreProtocol
     public let llmKeyStore: LlmProviderKeychainStore
+    public let providerImporter: ProviderImporter
     public let llmClient: any LlmClientProtocol
     public let voiceRecorder: any VoiceRecorderProtocol
+    public let speechInput: any SpeechInputProtocol
 
     public var instanceId: String { db.instanceId }
 
@@ -60,6 +62,7 @@ public final class AppContainer: @unchecked Sendable {
         llmKeyStore: LlmProviderKeychainStore = LlmProviderKeychainStore(),
         llmClient: any LlmClientProtocol = ByokLlmClient(),
         voiceRecorder: (any VoiceRecorderProtocol)? = nil,
+        speechInput: any SpeechInputProtocol = OnDeviceSpeechInput(),
         runRecovery: Bool = true
     ) throws {
         self.paths = paths
@@ -141,8 +144,11 @@ public final class AppContainer: @unchecked Sendable {
 
         self.credentialStore = credentialStore
         self.llmKeyStore = llmKeyStore
+        self.providerImporter = ProviderImporter(credentials: credentialStore, vault: llmKeyStore,
+                                                localId: db.instanceId, clock: clock)
         self.llmClient = llmClient
         self.voiceRecorder = voiceRecorder ?? AudioVoiceRecorder(tempDirURL: paths.voiceTempDirURL)
+        self.speechInput = speechInput
 
         if runRecovery {
             sessionFiles.recover()

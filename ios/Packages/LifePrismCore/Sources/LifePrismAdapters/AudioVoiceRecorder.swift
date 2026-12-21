@@ -5,7 +5,7 @@ import LifePrismShared
 import AVFoundation
 
 /// Real iOS microphone recorder with live normalized RMS audio level metering for the voice waveform overlay.
-/// Speech-to-text (ASR) and sending transcribed text to chat are intentionally left blank per MVP scope.
+/// Standalone media recording. Chat dictation uses OnDeviceSpeechInput without writing audio.
 public final class AudioVoiceRecorder: VoiceRecorderProtocol, @unchecked Sendable {
     private let tempDirURL: URL
     private let lock = NSLock()

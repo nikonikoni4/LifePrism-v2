@@ -36,7 +36,7 @@ Native iOS client (`SwiftUI` + local `SQLite`). Open this directory directly in 
   - `TimeBlocksContext` (`time_blocks`, standalone bidirectional manual time blocks decoupled from PC activity)
   - `ChatContext` (`chat_session_files`, bidirectional `myagent` JSONL v1 journal, `SessionFilesManager`, `ChatService`)
   - `ReportContext` (pure read-only cross-table aggregation)
-- `LifePrismAdapters`: TLS leaf DER SHA-256 pinning (`PinnedTlsSession`), `NWBrowser` Bonjour discovery, Keychain stores (pairing + BYOK LLM API keys), `ByokLlmClient` (OpenAI + Anthropic SSE), `AudioVoiceRecorder` (recording + RMS metering), `ImageUtilities`.
+- `LifePrismAdapters`: TLS leaf DER SHA-256 pinning (`PinnedTlsSession`), `NWBrowser` Bonjour discovery, Keychain stores (pairing + BYOK LLM API keys), `ProviderImporter` (explicit one-time imports), `ByokLlmClient` (OpenAI + Anthropic SSE), `OnDeviceSpeechInput` (local dictation), `AudioVoiceRecorder` (media recording + RMS metering), `ImageUtilities`.
 - `LifePrismBootstrap`: Single composition root (`AppContainer`, `RoutedSyncBlobStore`, `HomeLayoutStore`).
 
 ## Local Boundaries
@@ -44,7 +44,7 @@ Native iOS client (`SwiftUI` + local `SQLite`). Open this directory directly in 
 - Offline-first: all core daily flows work with Windows powered off.
 - Do NOT expose custom record field-schema editing on iOS (consume schemas synced from Windows; soft-deleted types fall back to read-only view/delete).
 - Do NOT seed default `activity_categories` or `quick-note` custom record types on iOS; `window_activity` / `activity_categories` / `activity_labels` are strictly read-only on iOS.
-- BYOK LLM API keys stay strictly in iOS Keychain and are never written to SQLite or synced.
+- Persist BYOK secrets only in the device-local Keychain. Pairing and ordinary sync never transfer keys. Only an explicit one-time import of selected online LLM providers from the paired Windows host may carry credentials over pinned HTTPS, after separate sender authorization and recipient confirmation. Keep local services, device defaults and unselected credentials out of transfers. Never put secrets in SQLite, QR payloads, logs, chat history or diagnostics.
 - Keep `App/` thin: call `AppContainer` services only; never access `SQLite3`, `Keychain`, or `URLSession` directly in SwiftUI Views.
 
 ## Layout

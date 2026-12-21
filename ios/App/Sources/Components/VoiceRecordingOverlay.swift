@@ -1,14 +1,13 @@
 import SwiftUI
 
-/// Full-screen voice recording overlay faithfully matching `.scratch/ios-navigation/voice.png`
-/// and V3 `index.html`: bottom luminous electric-blue radial + linear gradient (shifting to
-/// warm coral-red on upward drag >= 64pt), mic + session badge, prompt text, and 49-bar
-/// live RMS symmetrical waveform. MVP scope: real audio recording + visual effect only;
-/// ASR transcription and chat text dispatch remain intentionally blank.
+/// On-device speech preview and cancellable hold feedback.
 struct VoiceRecordingOverlay: View {
     let isReady: Bool
     let isCancelling: Bool
     let sessionTitle: String
+    let transcript: String
+    let released: Bool
+    let sendOnRelease: Bool
     let waveformLevels: [CGFloat] // 25 half-length history samples (index 0 = center newest)
 
     private static let totalBars = 49
@@ -31,7 +30,9 @@ struct VoiceRecordingOverlay: View {
                 .foregroundColor(.white.opacity(0.95))
 
                 Text(promptText)
-                    .font(.system(size: 19, weight: .semibold))
+                    .font(.system(size: 22, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(5).truncationMode(.head)
                     .tracking(1.0)
                     .foregroundColor(.white)
 
@@ -56,14 +57,17 @@ struct VoiceRecordingOverlay: View {
         if isCancelling {
             return "松手取消"
         }
-        return isReady ? "松手发送，上移取消" : "正在开启麦克风…"
+        if !transcript.isEmpty { return transcript }
+        if released { return "正在整理文字…" }
+        return isReady ? "请说话…" : "正在开启麦克风…"
     }
 
     private var subtitleText: String {
         if isCancelling {
             return "将放弃本次录音"
         }
-        return isReady ? "仅录音效果 · 语音转文字尚未启用" : "首次授权后，请重新长按说话"
+        if released { return "正在完成本机识别" }
+        return isReady ? (sendOnRelease ? "松手发送，上移取消" : "松手编辑，上移取消") : "首次授权后，请重新长按说话"
     }
 
     @ViewBuilder

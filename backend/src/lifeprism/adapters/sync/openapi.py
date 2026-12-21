@@ -114,6 +114,9 @@ def _build_transport_extension() -> dict[str, object]:
             "max_missing_blobs_batch": MAX_MISSING_BLOBS_BATCH,
             "route_body_limits_bytes": {
                 "POST /sync/v1/pair/claim": 4 * 1024,
+                "POST /sync/v1/provider-transfers/claim": 4 * 1024,
+                "POST /sync/v1/provider-transfers/decline": 4 * 1024,
+                "POST /sync/v1/provider-transfers/confirm": 4 * 1024,
                 "POST /sync/v1/blobs/missing": 1 * 1024 * 1024,
                 "POST /sync/v1/changes": MAX_CHANGES_PAYLOAD_BYTES,
                 "PUT /sync/v1/blobs/{sha256}/chunks": MAX_BLOB_CHUNK_BYTES,
