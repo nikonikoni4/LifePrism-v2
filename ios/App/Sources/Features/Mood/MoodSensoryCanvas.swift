@@ -66,12 +66,10 @@ struct MoodSensoryCanvas: View {
     let showCue: Bool
     let paused: Bool
     let sealedAt: Date
-    let onScore: (Double) -> Void
-    let onDragging: (Bool) -> Void
+    let dragging: Bool
+    let lastTouch: Date
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var dragging = false
-    @State private var lastTouch = Date.distantPast
 
     var body: some View {
         GeometryReader { proxy in
@@ -109,26 +107,6 @@ struct MoodSensoryCanvas: View {
                     .foregroundColor(wash.line)
                     .position(x: x, y: y)
                 }
-            }
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .updating($dragging) { _, active, _ in active = true }
-                .onChanged { value in
-                    let fraction = (Double(value.location.x / width) - 0.1) / 0.8
-                    onScore((100 * min(1, max(0, fraction))).rounded())
-                    if value.time.timeIntervalSince(lastTouch) > 0.32 { lastTouch = value.time }
-                }
-                .onEnded { lastTouch = $0.time })
-            .onChange(of: dragging, perform: onDragging)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("心情分数，\(scene.rawValue)")
-        .accessibilityValue("\(Int(score)) 分，\(MoodScene.descriptor(Int64(score)).label)")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: onScore(min(100, score + 1))
-            case .decrement: onScore(max(0, score - 1))
-            @unknown default: break
             }
         }
     }

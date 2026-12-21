@@ -17,7 +17,8 @@ struct MoodView: View {
     @State private var confirmLeave = false
     @State private var leavingForRecords = false
     @State private var scene = MoodScene.curtain
-    @State private var dragging = false
+    @GestureState private var dragging = false
+    @State private var lastTouch = Date.distantPast
     @State private var interacted = false
     @State private var sealedAt = Date.distantPast
     @StateObject private var sound = MoodSound()
@@ -62,7 +63,7 @@ struct MoodView: View {
             Button("保存") { save(thenLeave: true) }
             Button("放弃修改", role: .destructive) {
                 vm.cancelEditing(store: store)
-                leavePresent()
+                leavePresent(records: leavingForRecords)
             }
             Button("取消", role: .cancel) {}
         } message: {
@@ -104,9 +105,10 @@ struct MoodView: View {
             MoodSensoryCanvas(
                 scene: scene, wash: wash, score: vm.score, showCue: !interacted,
                 paused: paused, sealedAt: sealedAt,
-                onScore: adjustScore, onDragging: { dragging = $0 }
+                dragging: dragging, lastTouch: lastTouch
             )
-            .disabled(busy)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             VStack(spacing: 0) {
                 header
@@ -120,8 +122,10 @@ struct MoodView: View {
                             .font(.footnote).foregroundColor(.secondary).padding(.top, 14)
                     }
                 }
-                Spacer()
-                readout
+                ZStack(alignment: .bottom) {
+                    scoreControl
+                    readout
+                }
                 actions
             }
             .foregroundColor(Color(lpHex: "292925"))
@@ -130,6 +134,38 @@ struct MoodView: View {
         }
         .background(wash.top.ignoresSafeArea())
         .accessibilityIdentifier("mood.present")
+    }
+
+    // Draw edge to edge, but never start a score gesture in either toolbar.
+    private var scoreControl: some View {
+        GeometryReader { proxy in
+            let bounds = proxy.frame(in: .local)
+            Color.clear
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .updating($dragging) { value, active, _ in
+                        active = bounds.contains(value.startLocation)
+                    }
+                    .onChanged { value in
+                        guard bounds.contains(value.startLocation) else { return }
+                        let fraction = (Double(value.location.x / max(1, bounds.width)) - 0.1) / 0.8
+                        adjustScore((100 * min(1, max(0, fraction))).rounded())
+                        if value.time.timeIntervalSince(lastTouch) > 0.32 { lastTouch = value.time }
+                    }
+                    .onEnded { value in
+                        if bounds.contains(value.startLocation) { lastTouch = value.time }
+                    })
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("心情分数，\(scene.rawValue)")
+        .accessibilityValue("\(vm.clampedScoreInt) 分，\(MoodScene.descriptor(vm.clampedScoreInt).label)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: adjustScore(min(100, vm.score + 1))
+            case .decrement: adjustScore(max(0, vm.score - 1))
+            @unknown default: break
+            }
+        }
     }
 
     private var header: some View {
@@ -160,7 +196,9 @@ struct MoodView: View {
             Spacer(minLength: 0)
             Button { requestLeave(records: true) } label: {
                 Label("记录", systemImage: "clock.arrow.circlepath")
-                    .font(.system(size: 14)).frame(minHeight: 44)
+                    .font(.system(size: 14))
+                    .frame(minWidth: 68, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("心情记录")
             Button { showingLexiconSheet = true } label: {
@@ -264,13 +302,16 @@ struct MoodView: View {
     }
 
     private func requestLeave(records: Bool) {
-        leavingForRecords = records
-        if vm.hasDraft { confirmLeave = true }
-        else { leavePresent() }
+        if vm.hasDraft {
+            leavingForRecords = records
+            confirmLeave = true
+        } else {
+            leavePresent(records: records)
+        }
     }
 
-    private func leavePresent() {
-        if leavingForRecords { vm.mode = .record }
+    private func leavePresent(records: Bool) {
+        if records { vm.mode = .record }
         else { dismiss() }
     }
 
@@ -289,7 +330,7 @@ struct MoodView: View {
             sealedAt = Date()
             if soundEnabled && sourceTab == store.selectedTab { sound.seal(score: score) }
             if !vm.filterDate.isEmpty || initialDay != nil { vm.filterDate = day }
-            if thenLeave { leavePresent() }
+            if thenLeave { leavePresent(records: leavingForRecords) }
             else if returnToRecords { vm.mode = .record }
         }
     }
