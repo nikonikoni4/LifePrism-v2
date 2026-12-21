@@ -24,6 +24,7 @@ final class VoiceOverlayController: ObservableObject {
         token = id
         sessionTitle = store.activeChatSessionName
         sendOnRelease = UserDefaults.standard.bool(forKey: "lifeprism.dictation.send")
+            && store.composer.canDictateDirectly(session)
             && store.models.contains { $0.selectedModel != nil && $0.hasKey }
         isVisible = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()

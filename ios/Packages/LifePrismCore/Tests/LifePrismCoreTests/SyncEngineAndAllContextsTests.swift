@@ -267,6 +267,44 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         return (dir, container)
     }
 
+    func testChatPhotoReferencesSurviveInterruptedSyncAndSharedContentDeletion() async throws {
+        let clock = try MutableClock()
+        let (hostDir, host) = try makeNode(prefix: "win", clock: clock, blobChunkBytes: 64)
+        let (peerDir, peer) = try makeNode(prefix: "ios", clock: clock, blobChunkBytes: 64)
+        defer {
+            host.close()
+            peer.close()
+            try? FileManager.default.removeItem(at: hostDir)
+            try? FileManager.default.removeItem(at: peerDir)
+        }
+        let sid = try host.chat.createSession(name: "图片").sessionId
+        let data = Data(repeating: 74, count: 512)
+        let scope = sha256Hex("openai\nhttps://api.example.com/v1\nfake")
+        let photo = try host.media.attachBytes(ownerType: "chat", ownerId: sid, data: data,
+                                               mediaKind: .image, ext: "jpg", mimeType: "image/jpeg")
+        try host.chat.appendCompletedTurn(sessionId: sid, question: "图", answer: "好",
+                                          imageIds: [photo.id], imageScope: scope)
+        do {
+            _ = try await peer.syncEngine.syncWith(transport: InMemoryPeerTransport(host: host, failDownloadAtCall: 2),
+                                                   maxRounds: 4, syncBlobs: true)
+            XCTFail("Should simulate an interrupted download")
+        } catch let error as SyncCoreError { XCTAssertEqual(error.code, "WIFI_DROP") }
+        let link = InMemoryPeerTransport(host: host)
+        _ = try await peer.syncEngine.syncWith(transport: link, maxRounds: 4, syncBlobs: true)
+        XCTAssertEqual(try peer.chat.getHistory(sessionId: sid).first?.imageIds, [photo.id])
+        XCTAssertEqual(try peer.chat.image(id: photo.id, session: sid), data)
+        clock.advance(seconds: 2)
+        let copy = try peer.media.attachBytes(ownerType: "chat", ownerId: defaultChatSessionId, data: data,
+                                              mediaKind: .image, ext: "jpg", mimeType: "image/jpeg")
+        try peer.chat.appendCompletedTurn(question: "同一张图", answer: "好", imageIds: [copy.id], imageScope: scope)
+        try peer.chat.deleteSession(sessionId: sid)
+        _ = try await peer.syncEngine.syncWith(transport: link, maxRounds: 4, syncBlobs: true)
+        XCTAssertTrue(try host.chat.getHistory(sessionId: sid).isEmpty)
+        XCTAssertNil(try host.chat.image(id: photo.id, session: sid))
+        XCTAssertEqual(try host.chat.image(id: copy.id, session: defaultChatSessionId), data)
+        XCTAssertEqual(try host.chat.getHistory(sessionId: defaultChatSessionId).last?.imageIds, [copy.id])
+    }
+
     func testAll17TablesBidirectionalSyncIncludingChatAndOutOfOrderActivity() async throws {
         let clock = try MutableClock(startIso: "2026-12-20T08:00:00.000000Z")
         let (winDir, win) = try makeNode(prefix: "win", clock: clock, blobChunkBytes: 64)

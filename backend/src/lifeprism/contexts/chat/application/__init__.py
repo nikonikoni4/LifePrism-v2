@@ -51,6 +51,8 @@ class Turn:
     answer: str
     error: str
     actions: list[RecordAction] = field(default_factory=list[RecordAction])
+    image_ids: list[str] = field(default_factory=list[str])
+    image_scope: str = field(default_factory=str)
 
     def prompt(self) -> str:
         if not self.reference:
@@ -66,6 +68,7 @@ class ChatHistory(Protocol):
     def bind_trace(self, sid: str, trace_id: str, imported: list[str]) -> None: ...
     def index_turn(self, run_id: str, number: int) -> None: ...
     def create(self, name: str) -> str: ...
+    def synced_sessions(self) -> dict[str, str]: ...
     def sessions(self) -> dict[str, str]: ...
     def history(self, sid: str, *, before: int | None = None, limit: int = 30) -> list[Turn]: ...
     def history_page(
@@ -73,7 +76,15 @@ class ChatHistory(Protocol):
     ) -> tuple[int, list[Turn]]: ...
     def get(self, sid: str, run_id: str) -> Turn | None: ...
     def begin(
-        self, sid: str, run_id: str, question: str, reference: str | None, retry_of: str | None
+        self,
+        sid: str,
+        run_id: str,
+        question: str,
+        reference: str | None,
+        retry_of: str | None,
+        *,
+        image_ids: tuple[str, ...] = (),
+        image_scope: str = "",
     ) -> tuple[Turn, bool]: ...
     def finish(
         self,

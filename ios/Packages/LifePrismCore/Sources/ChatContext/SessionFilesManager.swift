@@ -294,8 +294,8 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
                 throw SyncCoreError.validation(code: "INVALID_SESSION_SNAPSHOT", detail: "Retry turn missing parent turn")
             }
             try db.execute(
-                "UPDATE chat_turns SET current_run = ? WHERE seq = ?",
-                params: [.text(run.runId), .int(seq)]
+                "UPDATE chat_turns SET current_run = ?, image_ids = ?, image_scope = ? WHERE seq = ?",
+                params: [.text(run.runId), .text(run.imageIds.joined(separator: ",")), .text(run.imageScope), .int(seq)]
             )
 
             if oldRuns.removeValue(forKey: run.runId) == nil {

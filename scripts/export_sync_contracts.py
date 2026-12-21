@@ -807,6 +807,7 @@ _CHAT_SESSION_JSONL_V1_CONTRACT: dict[str, Any] = {
         "Non-compaction events carry 1-based turn index matching sequential completed/failed/interrupted runs.",
         "Every non-text-chunk event carries a 36-char lowercase UUID in 'uuid' and canonical 27-char UTC 'timestamp'.",
         "turn/start.data.extra.lifeprism carries {run_id, retry_of, created_at, question, reference}; run_id matches ^[a-zA-Z0-9_-]{1,64}$ and is unique across the file.",
+        "Optional turn/start.data.extra.lifeprism.image_ids lists at most 4 distinct ordered lowercase UUIDs for chat media owned by the logical session. Nonempty image_ids require image_scope, the lowercase SHA-256 of protocol, API base without trailing slash and model joined by LF. Retries preserve both fields.",
         "turn/end.data.reason_type is 'success' | 'error' | 'interrupted'; when state=='completed', the turn MUST include a non-empty assistant/message.",
         "Minimal portable turn sequence accepted by both Windows myagent resume and Swift SessionIndex: turn/start -> user/message (surface_op='append') -> assistant/message (surface_op='append', source_event_seqs=[]) -> turn/end.",
         "When appending a new turn on iOS or Windows to an existing synced session file, preserve all prior event lines (lines 2..N) byte-for-byte so divergence detection (_extends) recognizes a clean fast-forward.",

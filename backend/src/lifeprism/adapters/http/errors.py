@@ -117,6 +117,14 @@ def register_domain_error_handlers(app: FastAPI) -> None:
         _request: Request,
         exc: RequestValidationError,
     ) -> JSONResponse:
+        if _request.url.path == "/api/v1/chat/send":
+            return JSONResponse(
+                status_code=422,
+                content={
+                    "code": "REQUEST_VALIDATION_ERROR",
+                    "detail": "请检查消息与图片的数量和大小。",
+                },
+            )
         return JSONResponse(
             status_code=422,
             content={

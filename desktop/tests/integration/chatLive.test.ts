@@ -111,6 +111,18 @@ it('keeps private sessions out of IPC and resumes the same streamed chat after a
     await api.chat({ ...next, generation, run_id: 'fourth', retry_of: null, question: '测试提醒' }, ignore);
     const fourthMessages = JSON.parse(requests[3]!).messages;
     expect(fourthMessages[0].content).toContain('阿默');
+    const jpeg = Buffer.from([255, 216, 255, 65, 255, 217]).toString('base64');
+    const withImage = { ...next, generation, run_id: 'photo', question: '描述这张图', images: [jpeg] };
+    expect(chatCommand.safeParse(withImage).success).toBe(true);
+    const resultWithImage = await api.chat(withImage, ignore);
+    expect(resultWithImage).toMatchObject({ state: 'completed', image_ids: [expect.any(String)] });
+    expect(JSON.parse(requests[4]!).messages.at(-1).content).toEqual([
+      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + jpeg } },
+      { type: 'text', text: '描述这张图' },
+    ]);
+    const page = await api.chat({ ...context, generation, kind: 'history' }, ignore);
+    expect('turns' in page && page.turns.at(-1)).toEqual(resultWithImage);
+    expect(JSON.stringify(page)).not.toContain(jpeg);
     expect(fourthMessages[1]).toEqual({
       role: 'user',
       content: '<system-reminder># 习惯\n简洁回复</system-reminder>',

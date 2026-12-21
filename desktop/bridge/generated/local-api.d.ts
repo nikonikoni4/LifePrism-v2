@@ -1260,6 +1260,11 @@ export interface components {
             instance_id: string;
             /** Run Id */
             run_id: string;
+            /**
+             * Session Id
+             * @default default
+             */
+            session_id: string;
         };
         /** ActivityCategory */
         ActivityCategory: {
@@ -1411,6 +1416,10 @@ export interface components {
              * @default 0
              */
             session_generation: number;
+            /** Sessions */
+            sessions?: {
+                [key: string]: string;
+            };
             target: components["schemas"]["ChatTarget"] | null;
             /** Turns */
             turns: components["schemas"]["Turn"][];
@@ -2854,6 +2863,8 @@ export interface components {
         };
         /** SendRequest */
         SendRequest: {
+            /** Images */
+            images?: string[];
             /** Instance Id */
             instance_id: string;
             /** Question */
@@ -2866,6 +2877,11 @@ export interface components {
             revision: number;
             /** Run Id */
             run_id: string;
+            /**
+             * Session Id
+             * @default default
+             */
+            session_id: string;
         };
         /** @enum {string} */
         Source: "manual" | "external";
@@ -2877,6 +2893,11 @@ export interface components {
             instance_id: string;
             /** Run Id */
             run_id: string;
+            /**
+             * Session Id
+             * @default default
+             */
+            session_id: string;
         };
         /** StorageUsage */
         StorageUsage: {
@@ -3029,6 +3050,10 @@ export interface components {
             created_at: string;
             /** Error */
             error: string;
+            /** Image Ids */
+            image_ids?: string[];
+            /** Image Scope */
+            image_scope?: string;
             /** Question */
             question: string;
             /** Reference */
@@ -3518,6 +3543,7 @@ export interface operations {
     history_api_v1_chat_history_get: {
         parameters: {
             query?: {
+                session_id?: string;
                 before?: number | null;
             };
             header?: never;

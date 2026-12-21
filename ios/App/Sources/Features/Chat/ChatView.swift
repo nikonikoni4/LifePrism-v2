@@ -22,6 +22,7 @@ struct ChatView: View {
         let session = id
         return Binding(get: { composer.drafts[session] ?? "" }, set: { composer.drafts[session] = $0 })
     }
+    private var photos: [ChatComposer.Photo] { composer.photos[id] ?? [] }
     private var currentTurn: ChatComposer.Turn? { composer.pending[id] }
     private var historyKey: String { "\(id)/\(store.dataVersion)/\(store.isChatRoot)" }
 
@@ -106,10 +107,11 @@ struct ChatView: View {
                         } else {
                             ForEach(history) { turn in
                                 turnView(question: turn.question, answer: turn.answer,
-                                         reference: turn.reference, problem: turn.state == "completed" ? nil : "回复未完成")
+                                         reference: turn.reference, problem: turn.state == "completed" ? nil : "回复未完成",
+                                         saved: turn)
                             }
                             if let turn = currentTurn {
-                                turnView(question: turn.question, answer: turn.answer, reference: nil, problem: turn.problem)
+                                turnView(question: turn.question, answer: turn.answer, reference: turn.retry?.reference, problem: turn.problem, pending: turn)
                             }
                         }
                         Color.clear.frame(height: 1).id("bottom")
@@ -161,13 +163,19 @@ struct ChatView: View {
         }
     }
 
-    private func turnView(question: String, answer: String, reference: String?, problem: String?) -> some View {
-        VStack(spacing: 19) {
+    private func turnView(question: String, answer: String, reference: String?, problem: String?,
+                          saved: ChatTurnRecord? = nil, pending: ChatComposer.Turn? = nil) -> some View {
+        let keys = saved?.imageIds ?? pending?.retry?.imageIds ?? []
+        let selected = pending?.photos ?? []
+        return VStack(spacing: 19) {
             HStack {
                 Spacer(minLength: 35)
                 VStack(alignment: .leading, spacing: 5) {
                     if let reference { Label(reference, systemImage: "paperclip").font(.caption).lineLimit(2) }
-                    Text(verbatim: question)
+                    if !keys.isEmpty || !selected.isEmpty {
+                        ChatPhotoStrip(store: store, session: id, ids: keys, draft: selected)
+                    }
+                    if question != "[图片]" || keys.isEmpty && selected.isEmpty { Text(verbatim: question) }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(palette.soft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -179,8 +187,14 @@ struct ChatView: View {
                     else if problem == nil { ProgressView().controlSize(.small) }
                     if let problem {
                         Text(problem).foregroundColor(palette.mute).font(.caption)
-                        Button("重新生成") { composer.send(question, store: store, keepDraft: true) }
-                            .font(.subheadline).disabled(composer.running)
+                        if pending != nil || (saved?.currentRunId == history.last?.currentRunId && currentTurn == nil) {
+                            Button("重新生成") {
+                                composer.send(question, store: store, keepDraft: true, resending: pending, retry: saved)
+                            }.font(.subheadline).disabled(composer.running || composer.preparing)
+                        }
+                        if let pending, !pending.photos.isEmpty, !composer.hasDraft(id) {
+                            Button("放回输入框") { composer.restore(pending) }.font(.subheadline)
+                        }
                     }
                 }.padding(.top, 3)
                 Spacer(minLength: 0)
@@ -193,6 +207,11 @@ struct ChatView: View {
             if current?.hasKey != true {
                 Button(current == nil ? "选择聊天模型后即可发送 ›" : "补充 API Key 后即可发送 ›") { modelsOpen = true }
                     .font(.subheadline)
+            }
+            if !photos.isEmpty {
+                ChatPhotoStrip(store: store, session: id, ids: [], draft: photos, remove: { key in
+                    composer.photos[id]?.removeAll { $0.id == key }
+                }).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(alignment: .bottom, spacing: 4) {
                 Button {
@@ -217,9 +236,10 @@ struct ChatView: View {
                         .lineLimit(1...5).focused($typing).padding(.vertical, 10)
                         .frame(minHeight: 44)
                 }
-                if composer.running || !composer.voiceMode {
-                    let enabled = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                                  current?.hasKey == true && loaded == id && !loadFailed
+                ChatPhotoButton(store: store, composer: composer, session: id).id(id)
+                let hasInput = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty
+                if composer.running || (!composer.voiceMode && hasInput) {
+                    let enabled = !composer.preparing && current?.hasKey == true && loaded == id && !loadFailed
                     Button {
                         if composer.running { composer.stop() }
                         else { composer.send(draft.wrappedValue, store: store) }

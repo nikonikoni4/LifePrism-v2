@@ -17,7 +17,7 @@ function describe(error: unknown) {
     ? detail : '无法连接聊天服务，请刷新后再试';
 }
 
-export function useConversation(open: boolean) {
+export function useConversation(open: boolean, session: string) {
   const client = useQueryClient();
   const [tool, setTool] = useState('');
   const revalidate = useCallback((turn: Turn) => {
@@ -45,7 +45,7 @@ export function useConversation(open: boolean) {
     if (!instanceId || !ready || active.current) return;
     const ticket = ++request.current;
     try {
-      const next = await chatAdapter.history({ kind: 'history', generation, instance_id: instanceId });
+      const next = await chatAdapter.history({ kind: 'history', session_id: session, generation, instance_id: instanceId });
       if (ticket !== request.current) return;
       setPage((prev) => {
         if (!prev?.turns.length || prev.instance_id !== next.instance_id ||
@@ -56,9 +56,18 @@ export function useConversation(open: boolean) {
       setError('');
       return next;
     } catch (e) {
-      if (ticket === request.current) setError(describe(e));
+      if (ticket === request.current) {
+        setError(describe(e));
+        if (session !== 'default' && describe(e).includes('会话已删除')) setPage(null);
+      }
     }
-  }, [ready, instanceId, generation]);
+  }, [ready, session, instanceId, generation]);
+
+  useEffect(() => {
+    setPage(null);
+    setError('');
+    setLoadingEarlier(false);
+  }, [session]);
 
   useEffect(() => {
     if (!open) return;
@@ -97,9 +106,11 @@ export function useConversation(open: boolean) {
   async function earlier() {
     const first = page?.turns[0];
     if (!instanceId || !ready || !first || loadingEarlier || !page.has_more) return;
+    const ticket = request.current;
     setLoadingEarlier(true);
     try {
-      const next = await chatAdapter.history({ kind: 'history', generation, instance_id: instanceId, before: first.seq });
+      const next = await chatAdapter.history({ kind: 'history', session_id: session, generation, instance_id: instanceId, before: first.seq });
+      if (ticket !== request.current) return;
       if (next.session_generation !== page.session_generation) {
         await refresh();
         return;
@@ -117,17 +128,17 @@ export function useConversation(open: boolean) {
 
   const decide = useCallback(async (run_id: string, action_id: string, approve: boolean) => {
     if (!instanceId || !ready) throw new Error('本地服务未连接');
-    const turn = await chatAdapter.decision({ kind: 'decision', run_id, action_id, approve, generation, instance_id: instanceId });
+    const turn = await chatAdapter.decision({ kind: 'decision', session_id: session, run_id, action_id, approve, generation, instance_id: instanceId });
     setPage((prev) => prev && prev.instance_id === instanceId
       ? { ...prev, turns: prev.turns.map((t) => t.run_id === turn.run_id ? turn : t) }
       : prev);
     revalidate(turn);
-  }, [instanceId, generation, ready, revalidate]);
+  }, [instanceId, generation, session, ready, revalidate]);
 
-  async function send(question: string, reference: string | null, retry: Turn | undefined, accepted: () => void) {
+  async function send(question: string, reference: string | null, retry: Turn | undefined, accepted: () => void, images?: string[]) {
     if (!page?.target || !ready || !instanceId || active.current || running) return;
     const cmd: Send = {
-      kind: 'send', generation, instance_id: instanceId, revision: page.revision,
+      kind: 'send', session_id: session, images, generation, instance_id: instanceId, revision: page.revision,
       run_id: crypto.randomUUID(), question, reference, retry_of: retry?.run_id ?? null,
     };
     active.current = cmd.run_id;
@@ -153,6 +164,7 @@ export function useConversation(open: boolean) {
       update(result);
       revalidate(result);
       if (!acknowledged) accepted();
+      return result;
     } catch (e) {
       active.current = null;
       const snapshot = await refresh();
@@ -160,6 +172,7 @@ export function useConversation(open: boolean) {
       if (known) {
         revalidate(known);
         if (!acknowledged) accepted();
+        return known;
       } else setError(describe(e));
     } finally {
       active.current = null;
@@ -172,7 +185,7 @@ export function useConversation(open: boolean) {
   async function stop() {
     if (!instanceId || !running) return;
     try {
-      const turn = await chatAdapter.stop({ kind: 'stop', generation, instance_id: instanceId, run_id: running.run_id });
+      const turn = await chatAdapter.stop({ kind: 'stop', session_id: session, generation, instance_id: instanceId, run_id: running.run_id });
       update(turn);
       revalidate(turn);
     } catch (e) {
@@ -180,6 +193,6 @@ export function useConversation(open: boolean) {
     }
   }
 
-  return { page, ready, error, busy, running, partial: tool ? '正在' + tool + '…' : partial,
+  return { page, generation, ready, error, busy, running, partial: tool ? '正在' + tool + '…' : partial,
     send, stop, refresh, earlier, loadingEarlier, decide };
 }

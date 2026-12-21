@@ -28,6 +28,8 @@ public struct ChatProjectedRun: Sendable, Equatable, Identifiable {
     public let error: String
     public let inputTokens: Int64?
     public let outputTokens: Int64?
+    public let imageIds: [String]
+    public let imageScope: String
 
     public init(
         runId: String,
@@ -39,7 +41,9 @@ public struct ChatProjectedRun: Sendable, Equatable, Identifiable {
         answer: String,
         error: String,
         inputTokens: Int64?,
-        outputTokens: Int64?
+        outputTokens: Int64?,
+        imageIds: [String] = [],
+        imageScope: String = ""
     ) {
         self.runId = runId
         self.retryOf = retryOf
@@ -51,6 +55,8 @@ public struct ChatProjectedRun: Sendable, Equatable, Identifiable {
         self.error = error
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
+        self.imageIds = imageIds
+        self.imageScope = imageScope
     }
 }
 
@@ -302,6 +308,14 @@ public enum SessionJournal {
                 } else {
                     reference = nil
                 }
+                guard let imageIds = (before["image_ids"] ?? [String]()) as? [String],
+                      let imageScope = (before["image_scope"] ?? "") as? String,
+                      imageIds.count <= 4, Set(imageIds).count == imageIds.count,
+                      imageIds.isEmpty == imageScope.isEmpty else {
+                    throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Invalid chat image references")
+                }
+                for id in imageIds { _ = try validateCanonicalLowercaseUUID(id, code: "INVALID_SESSION_JSONL") }
+                if !imageIds.isEmpty { _ = try validateSha256(imageScope, code: "INVALID_SESSION_JSONL") }
                 let stamp = (before["created_at"] as? String) ?? (startRow["timestamp"] as? String) ?? ts
                 _ = try parseUtcMicros(stamp)
 
@@ -318,6 +332,7 @@ public enum SessionJournal {
                     guard let prev = runs.last,
                           utf8Equal(prev.runId, retry),
                           prev.state != "completed",
+                          prev.imageIds == imageIds, prev.imageScope == imageScope,
                           utf8Equal(prev.question, question),
                           optionalUtf8Equal(prev.reference, reference)
                     else {
@@ -370,7 +385,9 @@ public enum SessionJournal {
                         answer: state == "completed" ? answer : "",
                         error: errorStr,
                         inputTokens: inputTokens,
-                        outputTokens: outputTokens
+                        outputTokens: outputTokens,
+                        imageIds: imageIds,
+                        imageScope: imageScope
                     )
                 )
                 activeStart = nil
@@ -420,7 +437,9 @@ public enum SessionJournal {
         startedAt: String,
         answerAt: String,
         endedAt: String,
-        eventUUIDs: [String]? = nil
+        eventUUIDs: [String]? = nil,
+        imageIds: [String] = [],
+        imageScope: String = ""
     ) throws -> Data {
         if !utf8Equal(sessionId, defaultChatSessionId) {
             _ = try validateCanonicalLowercaseUUID(sessionId)
@@ -491,13 +510,18 @@ public enum SessionJournal {
 
         let refVal: JSONValue = reference.map(JSONValue.string) ?? .null
         let retryVal: JSONValue = retryOf.map(JSONValue.string) ?? .null
-        let turnStartLp: JSONValue = .object([
+        var startFields: [(key: String, value: JSONValue)] = [
             (key: "created_at", value: .string(startedAt)),
             (key: "question", value: .string(question)),
             (key: "reference", value: refVal),
             (key: "retry_of", value: retryVal),
             (key: "run_id", value: .string(runId)),
-        ])
+        ]
+        if !imageIds.isEmpty {
+            startFields.append(("image_ids", .array(imageIds.map(JSONValue.string))))
+            startFields.append(("image_scope", .string(imageScope)))
+        }
+        let turnStartLp: JSONValue = .object(startFields)
         let turnStartLine = try encodeLine(
             .object([
                 (key: "data", value: .object([

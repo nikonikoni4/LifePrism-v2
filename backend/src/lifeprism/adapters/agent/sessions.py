@@ -57,6 +57,11 @@ def start_extra(turn: Turn, retry_of: str | None) -> dict[str, object]:
             "created_at": turn.created_at,
             "question": turn.question,
             "reference": turn.reference,
+            **(
+                {"image_ids": turn.image_ids, "image_scope": turn.image_scope}
+                if turn.image_ids
+                else {}
+            ),
         }
     }
 

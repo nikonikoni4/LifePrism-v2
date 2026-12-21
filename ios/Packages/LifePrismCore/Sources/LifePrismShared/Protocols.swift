@@ -158,7 +158,19 @@ public struct LlmMessage: Sendable, Codable, Equatable {
     public let role: String
     public let content: String
 
-    public init(role: String, content: String) {
+    /// Only used in memory when constructing the provider request.
+    public let images: [Data]
+
+    private enum CodingKeys: String, CodingKey { case role, content }
+
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(role: try fields.decode(String.self, forKey: .role),
+                  content: try fields.decode(String.self, forKey: .content))
+    }
+
+    public init(role: String, content: String, images: [Data] = []) {
+        self.images = images
         self.role = role
         self.content = content
     }

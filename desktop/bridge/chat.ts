@@ -24,6 +24,7 @@ const recordAction = z.strictObject({
 }) satisfies z.ZodType<RecordAction>;
 
 const context = { generation: z.int().nonnegative(), instance_id: z.string().min(1).max(160) };
+const conversation = { ...context, session_id: z.union([z.literal('default'), z.uuid()]).optional() };
 const run = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/);
 const botNameSchema = z
   .string()
@@ -40,14 +41,14 @@ const agentsMdSchema = z
   .refine((value) => !value.includes('\0'), '自定义提示词不能包含空字节');
 
 export const chatCommand = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('history'), ...context, before: z.int().positive().optional() }),
-  z.strictObject({ kind: z.literal('stop'), ...context, run_id: run }),
+  z.strictObject({ kind: z.literal('history'), ...conversation, before: z.int().positive().optional() }),
+  z.strictObject({ kind: z.literal('stop'), ...conversation, run_id: run }),
   z.strictObject({
-    kind: z.literal('send'), ...context, run_id: run, revision: z.int().nonnegative(),
+    kind: z.literal('send'), ...conversation, run_id: run, revision: z.int().nonnegative(),
     question: z.string().trim().min(1).max(49152), reference: z.string().max(2048).nullable(),
-    retry_of: run.nullable(),
+    retry_of: run.nullable(), images: z.array(z.string().min(1).max(4194304)).max(4).optional(),
   }),
-  z.strictObject({ kind: z.literal('decision'), ...context, run_id: run, action_id: run, approve: z.boolean() }),
+  z.strictObject({ kind: z.literal('decision'), ...conversation, run_id: run, action_id: run, approve: z.boolean() }),
   z.strictObject({ kind: z.literal('settings'), ...context }),
   z.strictObject({
     kind: z.literal('saveSettings'), ...context,
@@ -63,11 +64,13 @@ export const chatTurn = z.strictObject({
   seq: z.int().positive(), run_id: run, created_at: canonicalUtcSchema, question: z.string(),
   reference: z.string().nullable(), answer: z.string(), error: z.string(),
   actions: z.array(recordAction).optional(),
+  image_ids: z.array(z.uuid()).max(4).optional(), image_scope: z.string().optional(),
   state: z.enum(['running', 'completed', 'failed', 'interrupted', 'cancelled']),
 }) satisfies z.ZodType<Turn>;
 export const chatPage = z.strictObject({
   session_generation: z.int().nonnegative().default(0),
   instance_id: context.instance_id, revision: z.int().nonnegative(), bot_name: botNameSchema,
+  sessions: z.record(z.string(), z.string()).optional(),
   turns: z.array(chatTurn), has_more: z.boolean(),
   target: z.strictObject({
     name: z.string(), model: z.string(), address: z.string(),

@@ -25,6 +25,7 @@ from myagent.agent.core.session.types import TurnEndData
 from myagent.infra.events.eventspec import REQUEST_ERROR, SESSION_EVENT
 from myagent.infra.events.payload import RequestErrorPayLoad, SessionEventPayload
 
+from lifeprism.adapters.agent import images as chat_images
 from lifeprism.adapters.agent.monitor import RunMonitor
 from lifeprism.adapters.agent.prompts import build_internal_prompt_sections
 from lifeprism.adapters.agent.records import business_tools
@@ -95,6 +96,9 @@ class _Request:
     provider: ProviderConfig
     model: ModelConfig
     key: str = field(repr=False)
+    photos: list[chat_images.InlineTurn] = field(
+        default_factory=list[chat_images.InlineTurn], repr=False
+    )
 
 
 class _ChatLLMClient:
@@ -163,6 +167,7 @@ class _ChatLLMClient:
             raise StreamError(StreamFailure.MESSAGE_FORMAT)
         for prior in wire_messages[:last_user]:
             prior.pop("reasoning_content", None)
+        chat_images.apply_images(wire_messages, request.photos)
         step_parts: list[str] = []
         step_usage = TokenUsage()
         partial = False
@@ -190,6 +195,10 @@ class _ChatLLMClient:
             if final_result is None:
                 raise StreamError(StreamFailure.DISCONNECTED)
         except StreamError as exc:
+            if exc.code in {"http_400", "http_413", "http_415", "http_422"} and any(
+                turn.images for turn in request.photos
+            ):
+                raise StreamError(StreamFailure.IMAGE_REJECTED) from exc
             if partial:
                 exc.retryable = False
             raise
@@ -371,9 +380,10 @@ class AgentRuntime:
         reference: str | None,
         retry_of: str | None,
         revision: int,
+        images: list[str] | None = None,
     ) -> tuple[Turn, Execution | None]:
         existing = self.history.get(sid, run_id)
-        if existing is not None:
+        if existing is not None and not images:
             return self.history.begin(sid, run_id, question, reference, retry_of)[0], None
         # Resolve key & local AGENTS.md off the event loop before claiming the turn.
         provider, model, key = await asyncio.to_thread(self.models.chat_model, revision)
@@ -402,7 +412,23 @@ class AgentRuntime:
 
         if sid in self.active and self.active[sid].run_id != run_id:
             raise ConflictError("请等待当前回复完成")
-        turn, fresh = self.history.begin(sid, run_id, question, reference, retry_of)
+        route = chat_images.scope(provider, model.name)
+        if self.app and (images or retry_of):
+            turn, fresh = await asyncio.to_thread(
+                chat_images.begin_with_images,
+                self.app,
+                sid,
+                run_id,
+                question,
+                reference,
+                retry_of,
+                route,
+                images or [],
+            )
+        elif images:
+            raise ValidationError("图片存储不可用。")
+        else:
+            turn, fresh = self.history.begin(sid, run_id, question, reference, retry_of)
         if not fresh:
             return turn, None
         execution = Execution(run_id, RunMonitor(self.monitor, run_id, model.name))
@@ -412,8 +438,15 @@ class AgentRuntime:
             try:
                 async with asyncio.timeout(240):
                     slot = await self._slot(sid, turn)
+                    photos = (
+                        await asyncio.to_thread(
+                            chat_images.recent, self.app, self.history, sid, turn, route
+                        )
+                        if self.app
+                        else []
+                    )
                     answer = await slot.turn(
-                        _Request(execution, provider, model, key),
+                        _Request(execution, provider, model, key, photos),
                         turn,
                         retry_of,
                         bot_name,

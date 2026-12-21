@@ -8,7 +8,14 @@ public final class ChatService: @unchecked Sendable {
 
     public var instanceId: String { db.instanceId }
 
-    public init(db: SqliteDatabase, files: SessionFilesManager) {
+    private let images: (any ChatImageStore)?
+
+    public func image(id: String, session: String) throws -> Data? {
+        try images?.load(id, session: session)
+    }
+
+    public init(db: SqliteDatabase, files: SessionFilesManager, images: (any ChatImageStore)? = nil) {
+        self.images = images
         self.db = db
         self.files = files
     }
@@ -45,7 +52,7 @@ public final class ChatService: @unchecked Sendable {
                 """
                 SELECT t.seq, t.session_id, t.created_at, t.question, t.reference, t.current_run,
                        COALESCE(r.answer, ''), COALESCE(r.state, 'completed'), COALESCE(r.error, ''),
-                       r.input_tokens, r.output_tokens
+                       r.input_tokens, r.output_tokens, t.image_ids, t.image_scope
                 FROM chat_turns t
                 LEFT JOIN chat_runs r ON r.id = t.current_run
                 WHERE t.session_id = ?
@@ -64,7 +71,9 @@ public final class ChatService: @unchecked Sendable {
                     state: stmt.text(7),
                     error: stmt.text(8),
                     inputTokens: stmt.optionalInt64(9),
-                    outputTokens: stmt.optionalInt64(10)
+                    outputTokens: stmt.optionalInt64(10),
+                    imageIds: stmt.text(11).split(separator: ",").map(String.init),
+                    imageScope: stmt.text(12)
                 )
             }
         }
@@ -118,7 +127,10 @@ public final class ChatService: @unchecked Sendable {
         answer: String,
         runId: String? = nil,
         inputTokens: Int64? = nil,
-        outputTokens: Int64? = nil
+        outputTokens: Int64? = nil,
+        retryOf: String? = nil,
+        imageIds: [String] = [],
+        imageScope: String = ""
     ) throws -> ChatTurnRecord {
         let cleanQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanQuestion.isEmpty else {
@@ -145,11 +157,14 @@ public final class ChatService: @unchecked Sendable {
             question: cleanQuestion,
             reference: reference,
             answer: answer,
+            retryOf: retryOf,
             inputTokens: inputTokens,
             outputTokens: outputTokens,
             startedAt: startedAt,
             answerAt: answerAt,
-            endedAt: endedAt
+            endedAt: endedAt,
+            imageIds: imageIds,
+            imageScope: imageScope
         )
         let projection = try SessionJournal.parseProjection(bytes: updatedBytes, requireNonEmptyRuns: true)
         try files.writeAtomically(data: updatedBytes, to: liveURL)
@@ -190,6 +205,7 @@ public final class ChatService: @unchecked Sendable {
                 )
                 try ChatSessionSyncAdapter.saveManifest(db: db, row: tomb)
             }
+            try images?.removeAll(session: sessionId)
             try db.execute("DELETE FROM chat_sessions WHERE id = ?", params: [.text(sessionId)])
         }
     }
@@ -222,27 +238,51 @@ public final class ChatService: @unchecked Sendable {
         sessionName: String = "默认会话",
         question: String,
         reference: String? = nil,
+        photos: [Data] = [],
+        retry: ChatTurnRecord? = nil,
         config: LlmProviderConfig,
         llmClient: any LlmClientProtocol,
         onDelta: @escaping @Sendable (String) async -> Void
     ) async throws -> ChatTurnRecord {
         try Task.checkCancellation()
-        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard photos.count <= ChatImages.limit, (photos.isEmpty || images != nil),
+              photos.allSatisfy({ $0.count <= ChatImages.byteLimit && $0.starts(with: [0xff, 0xd8, 0xff])
+                && $0.suffix(2).elementsEqual([0xff, 0xd9]) }) else {
+            throw SyncCoreError.validation(code: "INVALID_CHAT_IMAGE", detail: "每次最多发送 4 张图片，单张不超过 3 MiB。")
+        }
+        let scope = ChatImages.scope(config)
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let question = trimmed.isEmpty && !photos.isEmpty ? "[图片]" : trimmed
         guard !question.isEmpty else {
             throw SyncCoreError.validation(code: "EMPTY_QUESTION", detail: "请输入消息。")
         }
         let (version, history) = try db.inRead {
             (try sessionVersion(sessionId), try getHistory(sessionId: sessionId))
         }
+        var currentPhotos = photos
+        if let retry {
+            guard retry == history.last, retry.state != "completed", retry.question == question,
+                  retry.reference == reference, photos.isEmpty else {
+                throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "只能重试最后一条未完成的消息。")
+            }
+            if !retry.imageIds.isEmpty {
+                guard retry.imageScope == scope, let images else {
+                    throw SyncCoreError.conflict(code: "MODEL_CHANGED", detail: "模型已更换，请重新选择要发送的图片。")
+                }
+                for id in retry.imageIds {
+                    guard let data = try images.load(id, session: sessionId) else {
+                        throw SyncCoreError.storage(detail: "图片尚未同步完成，请稍后重试。")
+                    }
+                    currentPhotos.append(data)
+                }
+            }
+        }
         var messages: [LlmMessage] = []
         if !config.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             messages.append(LlmMessage(role: "system", content: config.systemPrompt))
         }
-        for turn in history where turn.state == "completed" {
-            messages.append(LlmMessage(role: "user", content: turn.question))
-            messages.append(LlmMessage(role: "assistant", content: turn.answer))
-        }
-        messages.append(LlmMessage(role: "user", content: question))
+        messages += ChatImages.messages(history: history, scope: scope, remaining: ChatImages.limit - currentPhotos.count, store: images)
+        messages.append(LlmMessage(role: "user", content: question, images: currentPhotos))
 
         var result: (text: String, usage: LlmUsage)?
         let stream = llmClient.streamCompletion(config: config, messages: messages)
@@ -267,6 +307,13 @@ public final class ChatService: @unchecked Sendable {
             guard try sessionVersion(sessionId) == version else {
                 throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已更新，请刷新后重试。")
             }
+            var ids = retry?.imageIds ?? []
+            if let images {
+                for (index, photo) in photos.enumerated() {
+                    ids.append(try images.save(photo, session: sessionId, index: index))
+                }
+            }
+            try Task.checkCancellation()
             return try appendCompletedTurn(
                 sessionId: sessionId,
                 sessionName: version?.name ?? sessionName,
@@ -274,7 +321,10 @@ public final class ChatService: @unchecked Sendable {
                 reference: reference,
                 answer: result.text,
                 inputTokens: result.usage.inputTokens,
-                outputTokens: result.usage.outputTokens
+                outputTokens: result.usage.outputTokens,
+                retryOf: retry?.currentRunId,
+                imageIds: ids,
+                imageScope: ids.isEmpty ? "" : scope
             )
         }
     }

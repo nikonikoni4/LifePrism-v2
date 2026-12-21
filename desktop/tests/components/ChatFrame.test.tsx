@@ -116,6 +116,82 @@ afterEach(() => {
 });
 
 describe('Window-wide chat', () => {
+  it('keeps ordered photo drafts per session through preview, paste, removal and a single send', async ({ onTestFinished }) => {
+    // jsdom has no top layer. The browser's showModal sets open synchronously.
+    if (!HTMLDialogElement.prototype.showModal) {
+      Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+        configurable: true, value(this: HTMLDialogElement) { this.open = true; },
+      });
+      onTestFinished(() => { Reflect.deleteProperty(HTMLDialogElement.prototype, 'showModal'); });
+    }
+    const sid = '221bad3d-dacf-41d7-a00e-4cb62f4faf87';
+    vi.mocked(chatAdapter.history).mockImplementation(async () => ({
+      instance_id: 'test', revision: 1, bot_name: '小屿', session_generation: 1, turns: [], has_more: false,
+      sessions: { [sid]: '手机对话' }, target: { name: '服务商', model: 'demo', address: 'https://demo.invalid' },
+    }));
+    const close = vi.fn();
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 640, height: 480, close }));
+    let encoded = 0;
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() { return { drawImage: vi.fn(), fillRect: vi.fn() }; }
+      async convertToBlob() { return new Blob([String(++encoded)], { type: 'image/jpeg' }); }
+    });
+    mount();
+    click('打开全屏聊天');
+    await screen.findByLabelText('会话记录');
+    type('看一下');
+    const file = new File(['sample'], 'test.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText('选择聊天图片'), { target: { files: [file, file] } });
+    await screen.findByLabelText('移除图片 2');
+    expect(input()).toHaveValue('看一下');
+    click('预览图片 1');
+    click('下一张');
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    click('移除');
+    fireEvent.paste(input(), { clipboardData: { files: [file], getData: () => '' } });
+    await screen.findByLabelText('移除图片 2');
+    expect(close).toHaveBeenCalledTimes(3);
+    fireEvent.change(screen.getByLabelText('会话记录'), { target: { value: sid } });
+    await screen.findByText(/手机对话/);
+    expect(screen.queryByLabelText('移除图片 1')).toBeNull();
+    expect(input()).toHaveValue('');
+    fireEvent.change(screen.getByLabelText('会话记录'), { target: { value: 'default' } });
+    await screen.findByText(/手机对话/);
+    expect(input()).toHaveValue('看一下');
+    type('看一下这两张');
+    expect(chatAdapter.send).not.toHaveBeenCalled();
+    click('发送消息');
+    expect(chatAdapter.send).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(chatAdapter.send).mock.calls[0]![0]).toMatchObject({
+      session_id: 'default', images: [btoa('1'), btoa('3')], question: '看一下这两张',
+    });
+    await screen.findByText('回复');
+    expect(screen.queryByLabelText('移除图片 1')).toBeNull();
+  });
+
+  it('restores the photo and text when the provider rejects the image after acknowledgement', async () => {
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 400, height: 400, close() {} }));
+    vi.stubGlobal('OffscreenCanvas', class {
+      getContext() { return { drawImage: vi.fn(), fillRect: vi.fn() }; }
+      async convertToBlob() { return new Blob(['photo'], { type: 'image/jpeg' }); }
+    });
+    vi.mocked(chatAdapter.send).mockImplementationOnce(async (cmd, notify) => {
+      const turn: Turn = { seq: 1, run_id: cmd.run_id, state: 'running', question: cmd.question,
+        created_at: new Date().toISOString(), answer: '', reference: null, error: '' };
+      notify({ started: turn });
+      return { ...turn, state: 'failed', error: '模型未接受图文请求' };
+    });
+    mount();
+    click('打开全屏聊天');
+    type('图片里有什么');
+    fireEvent.drop(input(), { dataTransfer: { files: [new File(['x'], 'x.png', { type: 'image/png' })] } });
+    await screen.findByLabelText('移除图片 1');
+    click('发送消息');
+    await screen.findByText('模型未接受图文请求');
+    expect(input()).toHaveValue('图片里有什么');
+    expect(screen.getByLabelText('移除图片 1')).toBeVisible();
+  });
+
   it('shows record links and submits approval through the UI only', async () => {
     const turn: Turn = {
       seq: 1, run_id: 'r1', created_at: new Date().toISOString(), question: '测试',

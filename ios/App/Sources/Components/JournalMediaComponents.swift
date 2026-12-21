@@ -254,11 +254,14 @@ struct PhotoLightboxItem: Identifiable, Sendable {
 struct PhotoLightboxSheet: View {
     let items: [PhotoLightboxItem]
     let initialIndex: Int
+    let onRemove: ((String) -> Void)?
     let onClose: () -> Void
 
     @State private var currentIndex: Int
 
-    init(items: [PhotoLightboxItem], initialIndex: Int, onClose: @escaping () -> Void) {
+    init(items: [PhotoLightboxItem], initialIndex: Int, onRemove: ((String) -> Void)? = nil,
+         onClose: @escaping () -> Void) {
+        self.onRemove = onRemove
         self.items = items
         let safeIdx = items.isEmpty ? 0 : min(max(0, initialIndex), items.count - 1)
         self.initialIndex = safeIdx
@@ -294,6 +297,10 @@ struct PhotoLightboxSheet: View {
                         .background(Capsule().fill(Color.white.opacity(0.16)))
                 }
                 Spacer()
+                if let onRemove, items.indices.contains(currentIndex) {
+                    Button("移除") { onRemove(items[currentIndex].id); onClose() }
+                        .foregroundColor(.white).padding(.horizontal, 12)
+                }
                 Button(action: onClose) {
                     ZStack {
                         Circle()

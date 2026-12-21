@@ -45,6 +45,8 @@ public struct ChatTurnRecord: Sendable, Equatable, Identifiable {
     public let error: String
     public let inputTokens: Int64?
     public let outputTokens: Int64?
+    public let imageIds: [String]
+    public let imageScope: String
 
     public init(
         seq: Int64,
@@ -57,7 +59,9 @@ public struct ChatTurnRecord: Sendable, Equatable, Identifiable {
         state: String,
         error: String,
         inputTokens: Int64?,
-        outputTokens: Int64?
+        outputTokens: Int64?,
+        imageIds: [String] = [],
+        imageScope: String = ""
     ) {
         self.seq = seq
         self.sessionId = sessionId
@@ -70,5 +74,7 @@ public struct ChatTurnRecord: Sendable, Equatable, Identifiable {
         self.error = error
         self.inputTokens = inputTokens
         self.outputTokens = outputTokens
+        self.imageIds = imageIds
+        self.imageScope = imageScope
     }
 }

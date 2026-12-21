@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   CirclePlus,
+  ImagePlus,
   Maximize2,
   PanelLeft,
   PanelRight,
@@ -23,6 +24,7 @@ import { ChatAvatar } from './ChatLauncher';
 import { ChatSettingsView } from './ChatSettingsView';
 import { ExampleThread } from './ExampleThread';
 import { RecordPicker, type RecordPreview } from './RecordPicker';
+import { ChatPhotos, preparePhoto, SentPhotos, type Photo } from './ChatPhotos';
 import './chat.css';
 
 export type ChatView = 'closed' | 'side' | 'full';
@@ -55,15 +57,16 @@ function Prose({ text }: { text: string }) {
   );
 }
 
-const Message = memo(function Message({ turn, time, partial, retry, visit, decide }: RecordEvents & {
-  turn: Turn; time: boolean; partial?: string; retry?: () => void;
+const Message = memo(function Message({ turn, generation, time, partial, retry, visit, decide }: RecordEvents & {
+  turn: Turn; generation: number; time: boolean; partial?: string; retry?: () => void;
 }) {
   return (
     <article className="chat-exchange">
       {time && <time className="chat-time" dateTime={turn.created_at}>{formatLocalMonthDayTime(turn.created_at)}</time>}
       <div className="chat-mine">
         {turn.reference && <small>{turn.reference}</small>}
-        <Prose text={turn.question} />
+        {!!turn.image_ids?.length && <SentPhotos generation={generation} ids={turn.image_ids} />}
+        {(turn.question !== '[图片]' || !turn.image_ids?.length) && <Prose text={turn.question} />}
       </div>
       <div className="chat-answer">
         <ChatAvatar size={30} />
@@ -92,7 +95,8 @@ export function ChatPanel({
   onEscape,
   onBotNameChange,
 }: PanelProps) {
-  const chat = useConversation(view !== 'closed');
+  const [session, setSession] = useState('default');
+  const chat = useConversation(view !== 'closed', session);
   const phase = useDayPhase();
   const messages = chat.page?.turns ?? noTurns;
   const [tab, setTab] = useState<ChatTab>('chat');
@@ -109,6 +113,12 @@ export function ChatPanel({
   const [example, setExample] = useState(false);
   const [picker, setPicker] = useState(false);
   const [reference, setReference] = useState<RecordPreview | null>(null);
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [preparing, setPreparing] = useState(false);
+  const [photoWarning, warn] = useState('');
+  const fileInput = useRef<HTMLInputElement>(null);
+  const editRevision = useRef(0);
+  const drafts = useRef(new Map<string, { text: string; photos: Photo[]; reference: RecordPreview | null }>());
   const input = useRef<HTMLTextAreaElement>(null);
   const feed = useRef<HTMLDivElement>(null);
   const options = useRef<HTMLDivElement>(null);
@@ -156,17 +166,60 @@ export function ChatPanel({
     };
   }, [picker]);
 
+  function switchSession(next: string) {
+    if (preparing || waiting || next === session) return;
+    drafts.current.set(session, { text: draft, photos, reference });
+    const saved = drafts.current.get(next);
+    setDraft(saved?.text ?? '');
+    setPhotos(saved?.photos ?? []);
+    setReference(saved?.reference ?? null);
+    drafts.current.delete(next);
+    setExample(false);
+    setPicker(false);
+    warn('');
+    follow.current = true;
+    anchor.current = null;
+    setSession(next);
+  }
+
+  async function addImages(files: File[]) {
+    if (!files.length || preparing || waiting) return;
+    if (files.length + photos.length > 4) { warn('每条消息最多添加 4 张图片'); return; }
+    setPreparing(true);
+    setExample(false);
+    warn('');
+    try {
+      for (const file of files) {
+        try {
+          const photo = await preparePhoto(file);
+          setPhotos(prev => [...prev, photo]);
+        } catch { warn('部分图片无法处理，请选择 32 MiB 内的常用图片'); }
+      }
+    } finally { setPreparing(false); input.current?.focus(); }
+  }
+
   function submit(retry?: Turn) {
-    const body = retry?.question ?? draft.trim();
+    const body = retry?.question ?? (draft.trim() || (photos.length ? '[图片]' : ''));
+    if (preparing) return;
+    warn('');
     if (!body || waiting || !target || !ready) return;
     setPicker(false);
     setExample(false);
     follow.current = true;
     const quote = reference ? [reference.day, reference.label, reference.summary].join(' · ') : null;
+    const submitted = editRevision.current;
     void chat.send(body, retry ? retry.reference : quote, retry, () => {
       if (!retry) {
         setDraft((current) => current === draft ? '' : current);
         setReference((current) => current === reference ? null : current);
+        setPhotos([]);
+      }
+    }, retry || !photos.length ? undefined : photos.map(photo => photo.url.split(',')[1]!)).then(result => {
+      // Never overwrite a new draft started during the reply.
+      if (!retry && photos.length && result?.state === 'failed' && editRevision.current === submitted) {
+        setDraft(draft);
+        setReference(reference);
+        setPhotos(photos);
       }
     });
     input.current?.focus();
@@ -333,7 +386,31 @@ export function ChatPanel({
           onDirtyChange={setSettingsDirty}
         />
 
-        <div className="chat-conversation-pane" hidden={inSettings}>
+        <div className="chat-conversation-pane" hidden={inSettings}
+          onPaste={event => {
+            if (event.clipboardData.getData('text/plain')) return;
+            const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'));
+            if (files.length) { event.preventDefault(); event.stopPropagation(); void addImages(files); }
+          }}
+          onDragOver={event => {
+            if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); event.stopPropagation(); }
+          }}
+          onDrop={event => {
+            if (event.dataTransfer.files.length) {
+              event.preventDefault();
+              event.stopPropagation();
+              void addImages(Array.from(event.dataTransfer.files));
+            }
+          }}>
+          {(session !== 'default' || Object.keys(chat.page?.sessions ?? {}).some(id => id !== 'default')) &&
+            <select className="chat-sessions" aria-label="会话记录" value={session}
+              disabled={waiting || preparing} onChange={e => switchSession(e.target.value)}>
+              <option value="default">默认会话</option>
+              {Object.entries(chat.page?.sessions ?? {}).filter(([sid]) => sid !== 'default').map(([sid, name]) =>
+                <option key={sid} value={sid}>{name} · {sid.slice(-5)}</option>)}
+              {session !== 'default' && !chat.page?.sessions?.[session] &&
+                <option value={session}>{chat.page ? '会话已删除' : '读取中…'}</option>}
+            </select>}
           <div className="chat-scroll" ref={feed} onScroll={(event) => {
             const node = event.currentTarget;
             follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
@@ -350,7 +427,7 @@ export function ChatPanel({
                     void chat.earlier();
                   }}>{chat.loadingEarlier ? '加载中…' : '加载更早的消息'}</button>}
                 {messages.map((turn, index) => (
-                  <Message key={turn.seq} turn={turn} visit={visit} decide={chat.decide}
+                  <Message generation={chat.generation} key={session + turn.seq} turn={turn} visit={visit} decide={chat.decide}
                     time={!index || Date.parse(turn.created_at) - Date.parse(messages[index - 1]!.created_at) >= 300_000}
                     partial={turn.state === 'running' ? chat.partial : undefined}
                     retry={index === messages.length - 1 && target && ready && !waiting ? () => submit(turn) : undefined}
@@ -373,11 +450,17 @@ export function ChatPanel({
                 <div className="chat-attachment">
                   <Paperclip size={14} />
                   <span title={reference.summary}>{reference.day} · {reference.label} · {reference.summary}</span>
-                  <button type="button" aria-label="移除引用" onClick={() => setReference(null)}>
+                  <button type="button" aria-label="移除引用" onClick={() => { editRevision.current++; setReference(null); }}>
                     <X size={14} />
                   </button>
                 </div>
               )}
+              <ChatPhotos photos={photos} remove={id => { setPhotos(prev => prev.filter(p => p.id !== id)); warn(''); }} />
+              <input hidden type="file" ref={fileInput} accept="image/jpeg,image/png,image/webp,image/gif,image/avif,image/bmp"
+                multiple aria-label="选择聊天图片" onChange={event => {
+                  void addImages(Array.from(event.target.files ?? []));
+                  event.target.value = '';
+                }} />
               <textarea
                 ref={input}
                 aria-label="聊天内容"
@@ -385,7 +468,7 @@ export function ChatPanel({
                 value={draft}
                 placeholder={`和${botName}聊聊…`}
                 rows={1}
-                onChange={(event) => setDraft(event.target.value)}
+                onChange={(event) => { editRevision.current++; setDraft(event.target.value); }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault();
@@ -406,6 +489,7 @@ export function ChatPanel({
                   {picker && (
                     ready ? (
                       <RecordPicker onPick={(record) => {
+                        editRevision.current++;
                         setReference(record);
                         setPicker(false);
                         input.current?.focus();
@@ -413,18 +497,20 @@ export function ChatPanel({
                     ) : <div className="chat-options" role="status">本地服务未连接，暂时无法引用记录</div>
                   )}
                 </div>
+                <button type="button" className="chat-attach chat-add-photo" disabled={preparing || waiting || photos.length >= 4}
+                  onClick={() => fileInput.current?.click()}><ImagePlus size={17} />添加图片</button>
                 {waiting ? (
                   <button type="button" className="chat-send" aria-label="停止回复" title="停止回复"
                     disabled={!chat.running} onClick={() => void chat.stop()}><Square size={14} fill="currentColor" /></button>
                 ) : (
                   <button type="button" className="chat-send" aria-label="发送消息" title="Enter 发送，Shift + Enter 换行"
-                    disabled={!draft.trim() || !ready || !target} onClick={() => submit()}><ArrowUp size={20} /></button>
+                    disabled={(!draft.trim() && !photos.length) || preparing || !ready || !target || (session !== 'default' && !chat.page?.sessions?.[session])} onClick={() => submit()}><ArrowUp size={20} /></button>
                 )}
               </div>
             </div>
             <p id="chat-hint" role="status">
-              {example ? '示例对话不会发送给模型' : !ready ? '本地服务未连接，草稿已保留' :
-                chat.error || (target ? target.name + ' · ' + target.model : chat.page ? '请在设置的「模型服务」中选择默认模型' : '正在读取聊天记录…')}
+              {preparing ? '正在处理图片…' : photoWarning || (example ? '示例对话不会发送给模型' : !ready ? '本地服务未连接，草稿已保留' :
+                chat.error || (target ? target.name + ' · ' + target.model : chat.page ? '请在设置的「模型服务」中选择默认模型' : '正在读取聊天记录…'))}
               {ready && !example && (chat.error || (chat.page && !target)) &&
                 <button className="chat-reload" type="button" onClick={() => void chat.refresh()}>刷新</button>}
             </p>

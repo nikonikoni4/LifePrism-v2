@@ -7,7 +7,7 @@ import re
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from lifeprism.contexts.chat.application import DEFAULT_SESSION
 from lifeprism.contexts.chat.infra.sync_adapter import check_id
@@ -47,6 +47,8 @@ class Run:
     error: str
     incoming: int | None
     outgoing: int | None
+    image_ids: tuple[str, ...] = ()
+    image_scope: str = ""
 
 
 @dataclass
@@ -129,6 +131,15 @@ def read_projection(path: Path) -> Projection:
                 ids.add(run_id)
                 question = before.get("question", prompt)
                 ref = before.get("reference")
+                images = cast(list[str], before.get("image_ids", []))
+                scope = before.get("image_scope", "")
+                _require(type(images) is list and len(images) <= 4)
+                _require(all(check_id(i) == i for i in images))
+                _require(len(set(images)) == len(images))
+                _require(
+                    isinstance(scope, str)
+                    and (bool(re.fullmatch("[a-f0-9]{64}", scope)) if images else not scope)
+                )
                 stamp = before.get("created_at", start["timestamp"])
                 parse_utc_us(stamp)
                 _require(isinstance(question, str) and (ref is None or isinstance(ref, str)))
@@ -140,6 +151,7 @@ def read_projection(path: Path) -> Projection:
                         prev.run_id == retry
                         and prev.state != "completed"
                         and (prev.question, prev.reference) == (question, ref)
+                        and (prev.image_ids, prev.image_scope) == (tuple(images), scope)
                     )
                 reason = data["reason_type"]
                 states = {"success": "completed", "error": "failed", "interrupted": "interrupted"}
@@ -164,6 +176,8 @@ def read_projection(path: Path) -> Projection:
                         error,
                         _tokens(after.get("input_tokens")),
                         _tokens(after.get("output_tokens")),
+                        tuple(images),
+                        scope,
                     )
                 )
                 start = None
@@ -203,7 +217,10 @@ def rebuild(conn: sqlite3.Connection, p: Projection, digest: str) -> None:
                     "UPDATE chat_turns SET created_at=?,question=?,reference=? WHERE seq=?",
                     (run.created_at, run.question, run.reference, seq),
                 )
-        conn.execute("UPDATE chat_turns SET current_run=? WHERE seq=?", (run.run_id, seq))
+        conn.execute(
+            "UPDATE chat_turns SET current_run=?,image_ids=?,image_scope=? WHERE seq=?",
+            (run.run_id, ",".join(run.image_ids), run.image_scope, seq),
+        )
         if run.run_id in old:
             del old[run.run_id]
         elif conn.execute("SELECT 1 FROM chat_runs WHERE id=?", (run.run_id,)).fetchone():

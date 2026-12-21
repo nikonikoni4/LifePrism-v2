@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import secrets
+from base64 import b64encode
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -106,6 +108,61 @@ def configure(app: AppContainer, adapter: str, *, retries: int = 1) -> None:
     )
 
 
+@pytest.mark.parametrize("adapter", ["openai", "anthropic"])
+def test_chat_image_history_and_model_projection(tmp_path: Path, adapter: str) -> None:
+    requests: list[dict[str, Any]] = []
+    urls = [b64encode(b"\xff\xd8\xff" + name + b"\xff\xd9").decode() for name in (b"one", b"two")]
+
+    async def provider(_: object, request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        stream = (
+            'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}\n\n'
+            'data: {"type":"message_stop"}\n\n'
+            if adapter == "anthropic"
+            else 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
+        )
+        return httpx.Response(200, content=stream, headers={"content-type": "text/event-stream"})
+
+    with patch.object(httpx.AsyncHTTPTransport, "handle_async_request", provider):
+        for index in range(2):
+            with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+                if not index:
+                    configure(app, adapter)
+                token = secrets.token_urlsafe(24)
+                api = create_http_app(app, local_api_token=token, allowed_hosts=("testserver",))
+                with TestClient(api, headers={"X-LifePrism-Token": token}) as client:
+                    payload: dict[str, Any] = dict(
+                        instance_id=app.instance_id,
+                        question="比较" if not index else "上一张呢",
+                        run_id="pic" if not index else "follow",
+                        revision=1,
+                    )
+                    if not index:
+                        for invalid in [["invalid"], urls * 3]:
+                            bad = client.post(
+                                "/api/v1/chat/send", json=payload | {"images": invalid}
+                            )
+                            assert bad.status_code in (400, 422)
+                            assert urls[0] not in bad.text
+                        payload["images"] = urls
+                    sent = client.post("/api/v1/chat/send", json=payload)
+                    assert sent.is_success
+                    assert urls[0] not in sent.text
+                    turns = client.get("/api/v1/chat/history").json()["turns"]
+                    assert len(turns) == index + 1
+                    assert turns[-1]["state"] == "completed", turns
+                    assert len(turns[0]["image_ids"]) == 2
+                    assert urls[0] not in str(trace_rows(tmp_path))
+                    content = next(m for m in requests[-1]["messages"] if m["role"] == "user")[
+                        "content"
+                    ]
+                    assert content[-1]["text"] == "比较"
+                    if adapter == "anthropic":
+                        assert [b["source"]["data"] for b in content[:2]] == urls
+                    else:
+                        assert [b["image_url"]["url"].split(",")[1] for b in content[:2]] == urls
+
+
 @pytest.mark.parametrize("adapter", ["openai", "custom", "anthropic"])
 def test_http_chat(tmp_path: Path, adapter: str) -> None:
     requests: list[dict[str, Any]] = []
@@ -136,8 +193,14 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
             stream += 'data: {"type":"message_stop"}\n\n' if anthropic else "data: [DONE]\n\n"
         return httpx.Response(200, content=stream, headers={"content-type": "text/event-stream"})
 
+    # The system prompt includes the current minute. Crossing a minute boundary
+    # must not make the exact comparison of the two retry payloads flaky.
+    class FixedClock:
+        def now_utc(self) -> datetime:
+            return datetime(2026, 12, 21, 12, tzinfo=UTC)
+
     with (
-        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        AppContainer.build(Settings.for_testing(tmp_path), clock=FixedClock()) as app,
         patch.object(httpx.AsyncHTTPTransport, "handle_async_request", provider),
     ):
         configure(app, adapter)
@@ -155,6 +218,9 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
             assert empty["totals"]["input_tokens"] is None
             assert client.post(monitor_url, json={"start": 2, "end": 1}).status_code == 400
             assert client.get(path + "history").json()["turns"] == []
+            local = app.chat.create("unpublished")
+            hidden = client.get(path + "history", params={"session_id": local})
+            assert hidden.status_code == 409
             assert {route for route in api.openapi()["paths"] if route.startswith(path)} == {
                 path + "history",
                 path + "send",

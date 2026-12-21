@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import secrets
+from base64 import b64encode
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any, cast
@@ -11,7 +13,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from lifeprism.adapters.agent import AgentRuntime
+from lifeprism.adapters.agent import AgentRuntime, images
+from lifeprism.adapters.http.app import create_http_app
 from lifeprism.adapters.sync import HttpSyncTransport, claim_pairing_code, create_sync_app
 from lifeprism.bootstrap import AppContainer
 from lifeprism.infra.config import Settings
@@ -41,6 +44,71 @@ def send(app: AppContainer, run: str, text: str, retry: str | None = None) -> No
 def file(root: Path) -> Path:
     [trace] = list((root / "session" / "chat").glob("*.jsonl"))
     return trace
+
+
+def test_picture_session_moves_between_devices_with_retry_and_ownership(tmp_path: Path) -> None:
+    sent: list[str] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        sent.append(json.dumps(args[4]))
+        yield ChatTurnResult("" if len(sent) == 1 else "ok")
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path / "host")) as host,
+        AppContainer.build(Settings.for_testing(tmp_path / "peer")) as peer,
+        patch("lifeprism.adapters.agent.stream_chat", reply),
+    ):
+        configure(host, "openai")
+        configure(peer, "openai")
+        sid = host.chat.create("同步图文")
+        photo = b"\xff\xd8\xffphoto\xff\xd9"
+        value = b64encode(photo).decode()
+
+        async def start() -> None:
+            runtime = AgentRuntime(host.chat, host.models, app=host)
+            try:
+                _, run = await runtime.start(sid, "first", "picture", None, None, 1, [value])
+                assert run
+                assert run.task
+                await run.task
+            finally:
+                await runtime.close()
+
+        asyncio.run(start())
+        [first] = host.chat.history(sid)
+        assert first.state == "failed"
+        transport = InMemorySyncTransport(host.sync_engine)
+        peer.sync_engine.sync_with(transport)
+        assert peer.chat.history(sid) == [first]
+        assert images.load(peer, sid, first.image_ids[0]) == photo
+        assert images.load(peer, "default", first.image_ids[0]) is None
+        token = secrets.token_urlsafe(24)
+        api = create_http_app(peer, local_api_token=token, allowed_hosts=("testserver",))
+        with TestClient(api, headers={"X-LifePrism-Token": token}) as client:
+            history = client.get("/api/v1/chat/history").json()
+            assert history["sessions"][sid] == "同步图文"
+            assert not history["turns"]
+            item = client.get("/api/v1/chat/history", params={"session_id": sid}).json()
+            assert item["turns"][0]["image_ids"] == first.image_ids
+            cmd = dict(
+                instance_id=peer.instance_id,
+                session_id=sid,
+                revision=1,
+                run_id="second",
+                retry_of="first",
+                question="picture",
+            )
+            assert client.post("/api/v1/chat/send", json=cmd).is_success
+            assert value in sent[-1]
+            [completed] = peer.chat.history(sid)
+            assert completed.state == "completed"
+            assert completed.image_ids == first.image_ids
+        peer.sync_engine.sync_with(transport)
+        assert host.chat.history(sid) == [completed]
+        assert value.encode() not in file(tmp_path / "host").read_bytes()
+        old = images.recent(host, host.chat, sid, completed, "0" * 64)
+        assert old[0].omitted
+        assert not old[0].images
 
 
 def test_file_sync_and_file_only_restore(tmp_path: Path) -> None:

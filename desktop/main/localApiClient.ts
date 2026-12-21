@@ -228,7 +228,7 @@ export class LocalApiClient {
     };
     if (cmd.kind !== 'send') {
       const res = cmd.kind === 'history'
-        ? await this.requestJson(conn, 'GET', path + 'history' + (cmd.before ? '?before=' + cmd.before : ''))
+        ? await this.requestJson(conn, 'GET', path + 'history?session_id=' + encodeURIComponent(cmd.session_id ?? 'default') + (cmd.before ? '&before=' + cmd.before : ''))
         : cmd.kind === 'settings'
           ? await this.requestJson(conn, 'GET', path + 'settings')
           : cmd.kind === 'saveSettings'
@@ -240,9 +240,9 @@ export class LocalApiClient {
               })
             : cmd.kind === 'decision'
               ? await this.requestJson(conn, 'POST', path + 'decision', {
-                  instance_id: cmd.instance_id, run_id: cmd.run_id, action_id: cmd.action_id, approve: cmd.approve,
+                  instance_id: cmd.instance_id, session_id: cmd.session_id, run_id: cmd.run_id, action_id: cmd.action_id, approve: cmd.approve,
                 })
-              : await this.requestJson(conn, 'POST', path + 'stop', { instance_id: cmd.instance_id, run_id: cmd.run_id });
+              : await this.requestJson(conn, 'POST', path + 'stop', { instance_id: cmd.instance_id, session_id: cmd.session_id, run_id: cmd.run_id });
       this.verifyStillSameConnection(conn);
       if (res.status !== 200) throw failure(res.data);
       if (cmd.kind === 'stop' || cmd.kind === 'decision') return chatTurn.parse(res.data);
@@ -259,7 +259,7 @@ export class LocalApiClient {
     const res = await fetch(conn.localUrl + path + 'send', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(260_000),
       headers: { 'X-LifePrism-Token': conn.localApiToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ run_id, instance_id, question, reference, retry_of, revision }),
+      body: JSON.stringify({ run_id, instance_id, question, reference, retry_of, revision, images: cmd.images, session_id: cmd.session_id }),
     });
     this.verifyStillSameConnection(conn);
     if (!res.ok || !res.body) throw failure(await res.json());

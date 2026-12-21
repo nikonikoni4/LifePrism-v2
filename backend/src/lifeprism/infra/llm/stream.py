@@ -25,6 +25,7 @@ def _empty_str_parts() -> list[str]:
 
 
 class StreamFailure(StrEnum):
+    IMAGE_REJECTED = "模型未接受图文请求。请确认模型支持看图或减少图片后再试"
     MESSAGE_FORMAT = "无法组装对话消息。请重新生成"
     INVALID_TOOL_CALL = "模型返回的工具调用标识无效。请重新生成"
     EMPTY_RESPONSE = "模型未返回回复或工具调用。请重新生成"
@@ -188,6 +189,27 @@ def _extract_text_blocks(content: object) -> list[dict[str, Any]]:
     return blocks
 
 
+def _user_blocks(content: object) -> list[dict[str, Any]]:
+    blocks: list[dict[str, Any]] = []
+    for item in _as_dict_list(content):
+        if item.get("type") == "image_url":
+            url = _as_dict(item.get("image_url")).get("url")
+            prefix = "data:image/jpeg;base64,"
+            if not isinstance(url, str) or not url.startswith(prefix):
+                raise StreamError(StreamFailure.MESSAGE_FORMAT)
+            blocks.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": url[len(prefix) :],
+                    },
+                }
+            )
+    return blocks + _extract_text_blocks(content)
+
+
 def _parse_tool_input(raw_args: object) -> dict[str, Any]:
     if isinstance(raw_args, dict):
         return cast(dict[str, Any], raw_args)
@@ -235,7 +257,7 @@ def _to_anthropic_messages(
                 system_parts.append(content)
             continue
         if role == "user":
-            append_turn("user", _extract_text_blocks(msg.get("content")))
+            append_turn("user", _user_blocks(msg.get("content")))
             continue
         if role == "assistant":
             blocks = _extract_text_blocks(msg.get("content"))

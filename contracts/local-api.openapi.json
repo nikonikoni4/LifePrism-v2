@@ -59,6 +59,12 @@
             "pattern": "^[a-zA-Z0-9_-]{1,64}$",
             "title": "Run Id",
             "type": "string"
+          },
+          "session_id": {
+            "default": "default",
+            "pattern": "^(default|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$",
+            "title": "Session Id",
+            "type": "string"
           }
         },
         "required": [
@@ -527,6 +533,13 @@
             "default": 0,
             "title": "Session Generation",
             "type": "integer"
+          },
+          "sessions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Sessions",
+            "type": "object"
           },
           "target": {
             "anyOf": [
@@ -4521,6 +4534,16 @@
       "SendRequest": {
         "additionalProperties": false,
         "properties": {
+          "images": {
+            "items": {
+              "maxLength": 4194304,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 4,
+            "title": "Images",
+            "type": "array"
+          },
           "instance_id": {
             "title": "Instance Id",
             "type": "string"
@@ -4564,6 +4587,12 @@
             "pattern": "^[a-zA-Z0-9_-]{1,64}$",
             "title": "Run Id",
             "type": "string"
+          },
+          "session_id": {
+            "default": "default",
+            "pattern": "^(default|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$",
+            "title": "Session Id",
+            "type": "string"
           }
         },
         "required": [
@@ -4605,6 +4634,12 @@
           "run_id": {
             "pattern": "^[a-zA-Z0-9_-]{1,64}$",
             "title": "Run Id",
+            "type": "string"
+          },
+          "session_id": {
+            "default": "default",
+            "pattern": "^(default|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$",
+            "title": "Session Id",
             "type": "string"
           }
         },
@@ -5027,6 +5062,17 @@
           },
           "error": {
             "title": "Error",
+            "type": "string"
+          },
+          "image_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Image Ids",
+            "type": "array"
+          },
+          "image_scope": {
+            "title": "Image Scope",
             "type": "string"
           },
           "question": {
@@ -6066,6 +6112,17 @@
       "get": {
         "operationId": "history_api_v1_chat_history_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "default": "default",
+              "pattern": "^(default|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$",
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
           {
             "in": "query",
             "name": "before",

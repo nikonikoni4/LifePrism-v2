@@ -38,7 +38,12 @@ public final class ByokLlmClient: LlmClientProtocol, @unchecked Sendable {
                     let (bytes, response) = try await self.session.bytes(for: request)
                     defer { bytes.task.cancel() }
                     guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                        throw Self.httpFailure(status: (response as? HTTPURLResponse)?.statusCode)
+                        let status = (response as? HTTPURLResponse)?.statusCode
+                        if let status, [400, 413, 415, 422].contains(status), messages.contains(where: { !$0.images.isEmpty }) {
+                            throw SyncCoreError.network(statusCode: status, code: "CHAT_IMAGE_REJECTED",
+                                detail: "模型未接受图文请求。请确认模型支持看图，或减少图片后再试。")
+                        }
+                        throw Self.httpFailure(status: status)
                     }
                     var decoder = LlmEventDecoder(kind: config.providerKind)
                     for try await line in bytes.lines {
@@ -113,7 +118,20 @@ public final class ByokLlmClient: LlmClientProtocol, @unchecked Sendable {
             body["stream_options"] = ["include_usage": true]
         }
         body["messages"] = messages.filter { !anthropic || $0.role != "system" }
-            .map { ["role": $0.role, "content": $0.content] }
+            .map { message -> [String: Any] in
+                guard message.role == "user", !message.images.isEmpty else {
+                    return ["role": message.role, "content": message.content]
+                }
+                var blocks: [[String: Any]] = message.images.map { data in
+                    let value = data.base64EncodedString()
+                    if anthropic {
+                        return ["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": value]]
+                    }
+                    return ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + value]]
+                }
+                blocks.append(["type": "text", "text": message.content])
+                return ["role": message.role, "content": blocks]
+            }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         return req
     }

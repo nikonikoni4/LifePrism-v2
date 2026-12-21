@@ -36,6 +36,64 @@ final class ChatStreamingTests: XCTestCase {
         return app
     }
 
+    func testPhotosStayInTheirOwnSessionAndModelScope() async throws {
+        let app = try node()
+        let sid = try app.chat.createSession(name: "图片").sessionId
+        let photos = [Data([255, 216, 255, 11, 255, 217]), Data([255, 216, 255, 22, 255, 217])]
+        let initial = LlmMessage(role: "user", content: "比较", images: photos)
+        let first = try await app.chat.sendMessageStreaming(sessionId: sid, question: "比较", photos: photos,
+            config: config, llmClient: FixtureModel(events: complete, expected: [initial])) { _ in }
+        XCTAssertEqual(first.imageIds.count, 2)
+        XCTAssertEqual(first.imageScope, sha256Hex("openai\nhttps://api.example.com/v1\nfake"))
+        let firstId = try XCTUnwrap(first.imageIds.first)
+        XCTAssertEqual(try app.chat.image(id: firstId, session: sid), photos[0])
+        XCTAssertNil(try app.chat.image(id: firstId, session: defaultChatSessionId))
+        let second = LlmMessage(role: "user", content: "第二张呢")
+        let answer = LlmMessage(role: "assistant", content: "你好")
+        _ = try await app.chat.sendMessageStreaming(sessionId: sid, question: second.content, config: config,
+            llmClient: FixtureModel(events: complete, expected: [initial, answer, second])) { _ in }
+        let changed = LlmProviderConfig(baseURL: "https://another.example.com/v1", model: "fake", apiKey: "fixture")
+        let omitted = LlmMessage(role: "user", content: "比较\n[本轮未附带这条历史消息的图片。]")
+        _ = try await app.chat.sendMessageStreaming(sessionId: sid, question: "换模型", config: changed,
+            llmClient: FixtureModel(events: complete, expected: [
+                omitted, answer, second, answer, LlmMessage(role: "user", content: "换模型")
+            ])) { _ in }
+        let history = try app.chat.getHistory(sessionId: sid)
+        XCTAssertEqual(history.first?.imageIds, first.imageIds)
+        let trace = try XCTUnwrap(app.chat.listSessions().first?.traceId)
+        let bytes = try Data(contentsOf: app.chat.files.liveFileURL(traceId: trace))
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(photos[0].base64EncodedString()))
+        XCTAssertEqual(try SessionJournal.parseProjection(bytes: bytes).runs.first?.imageIds, first.imageIds)
+        try app.chat.deleteSession(sessionId: sid)
+        XCTAssertNil(try app.chat.image(id: firstId, session: sid))
+    }
+
+    func testProviderImageBlocksAndIncompletePhotoDraft() async throws {
+        let app = try node()
+        let photo = Data([255, 216, 255, 118, 255, 217])
+        let input = LlmMessage(role: "user", content: "[图片]", images: [photo])
+        for kind in LlmProviderKind.allCases {
+            let service = LlmProviderConfig(providerKind: kind, baseURL: config.baseURL, model: config.model, apiKey: config.apiKey)
+            let request = try ByokLlmClient.request(config: service, messages: [input])
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            let message = try XCTUnwrap((body["messages"] as? [[String: Any]])?.first)
+            let blocks = try XCTUnwrap(message["content"] as? [[String: Any]])
+            XCTAssertEqual(blocks.last?["text"] as? String, "[图片]")
+            let image = try XCTUnwrap(blocks.first)
+            if kind == .anthropic {
+                XCTAssertEqual((image["source"] as? [String: String])?["data"], photo.base64EncodedString())
+            } else {
+                XCTAssertEqual((image["image_url"] as? [String: String])?["url"], "data:image/jpeg;base64," + photo.base64EncodedString())
+            }
+        }
+        do {
+            _ = try await app.chat.sendMessageStreaming(question: "", photos: [photo], config: config,
+                llmClient: FixtureModel(events: [.delta("partial")], expected: [input])) { _ in }
+            XCTFail("Should reject a truncated stream")
+        } catch { XCTAssertEqual((error as? SyncCoreError)?.code, "INCOMPLETE_LLM_RESPONSE") }
+        XCTAssertTrue(try app.media.listActiveMedia(ownerType: "chat", ownerId: defaultChatSessionId).isEmpty)
+    }
+
     func testInterruptedStreamDoesNotPublishPartialTurn() async throws {
         let app = try node()
         do {

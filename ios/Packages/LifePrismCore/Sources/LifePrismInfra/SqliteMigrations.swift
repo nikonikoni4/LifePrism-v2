@@ -558,5 +558,13 @@ public enum SqliteMigrations {
             CREATE INDEX IF NOT EXISTS idx_time_blocks_sync_seq ON time_blocks(sync_seq);
             """
         ),
+        SqliteMigration(
+            version: 11,
+            name: "0011_chat_images",
+            sql: """
+            ALTER TABLE chat_turns ADD COLUMN image_ids TEXT NOT NULL DEFAULT '';
+            ALTER TABLE chat_turns ADD COLUMN image_scope TEXT NOT NULL DEFAULT '';
+            """
+        ),
     ]
 }

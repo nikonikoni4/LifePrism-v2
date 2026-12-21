@@ -131,14 +131,15 @@ public final class AppContainer: @unchecked Sendable {
         )
 
         self.diary = DiaryService(db: db)
-        self.media = MediaService(db: db, blobs: mediaBlobs)
+        let media = MediaService(db: db, blobs: mediaBlobs)
+        self.media = media
         self.mood = MoodService(db: db)
         self.values = ValuesService(db: db)
         self.commitments = CommitmentService(db: db)
         self.records = RecordsService(db: db)
         self.activity = ActivityQueryService(db: db)
         self.timeBlocks = TimeBlockService(db: db)
-        self.chat = ChatService(db: db, files: sessionFiles)
+        self.chat = ChatService(db: db, files: sessionFiles, images: ChatImageStorage(media: media))
         self.report = ReportService(db: db)
         self.homeLayout = HomeLayoutStore(db: db)
 

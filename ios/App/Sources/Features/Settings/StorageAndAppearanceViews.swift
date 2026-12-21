@@ -109,7 +109,7 @@ struct VoiceSettingsView: View {
                     Text("直接发送").tag(true)
                 }.pickerStyle(.inline)
             } footer: {
-                Text("长按输入语音，上移取消。直接发送只发送本次识别文字，保留已有草稿。")
+                Text("长按输入语音，上移取消。直接发送只发送本次识别文字，保留已有草稿。有待发图片时会先回填文字，确认后再发送。")
             }
         }
         .navigationTitle("语音转文字")

@@ -794,3 +794,32 @@
   @keyframes chat-slide { from { opacity: .4; transform: translateX(18px); } }
   @keyframes chat-fade { from { opacity: .4; } }
 }
+
+.chat-sessions {
+  margin: 0 auto 6px;
+  max-width: 80%;
+  padding: 5px 10px;
+  color: var(--secondary);
+  background: var(--chat-tile);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font-size: 13px;
+}
+.chat-add-photo { margin: 0 auto 0 4px; }
+.chat-photos { display: flex; gap: 8px; padding-block: 5px 10px; flex-wrap: wrap; }
+.chat-photos > div { position: relative; }
+.chat-panel .chat-thumbnail {
+  display: grid; place-items: center; padding: 0; width: 60px; height: 60px;
+  border-radius: 12px; overflow: hidden; background: var(--surface); font-size: 12px;
+}
+.chat-mine .chat-thumbnail { width: 90px; height: 90px; }
+.chat-thumbnail img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.chat-panel .chat-remove-photo {
+  position: absolute; right: -4px; top: -4px; width: 19px; height: 19px; background: var(--ink);
+  border: 1px solid var(--chat-tile); color: var(--chat-tile); border-radius: 50%;
+}
+.chat-photo-view { margin: auto; padding: 0; background: transparent; color: white; border: 0; }
+.chat-photo-view::backdrop { background: #101923e8; }
+.chat-photo-view img { display: block; margin: auto; max-width: 90vw; max-height: 80vh; border-radius: 10px; }
+.chat-photo-view > div { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 14px; }
+.chat-panel .chat-photo-view button { color: white; padding: 8px; background: #ffffff20; }

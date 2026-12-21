@@ -12,13 +12,18 @@ from lifeprism.shared import ConflictError, ValidationError, format_utc_us, new_
 
 __all__ = ["LocalChatSettingsStore", "SqliteChatHistory"]
 
-_SELECT = """SELECT t.seq, r.id, t.created_at, t.question, t.reference, r.state, r.answer, r.error
+_SELECT = """SELECT t.seq, r.id, t.created_at, t.question, t.reference, r.state, r.answer, r.error,
+             t.image_ids, t.image_scope
              FROM chat_turns t JOIN chat_runs r ON r.turn_seq=t.seq WHERE t.session_id=? AND r.archived=0"""
+
+
+def _turn(row: sqlite3.Row) -> Turn:
+    return Turn(*row[:8], image_ids=row[8].split(",") if row[8] else [], image_scope=row[9])
 
 
 def _find(conn: sqlite3.Connection, sid: str, run: str) -> Turn | None:
     row = conn.execute(_SELECT + " AND r.id=?", (sid, run)).fetchone()
-    return Turn(*row) if row else None
+    return _turn(row) if row else None
 
 
 class SqliteChatHistory:
@@ -69,6 +74,18 @@ class SqliteChatHistory:
             conn.execute("INSERT INTO chat_sessions(id,name) VALUES (?,?)", (sid, name))
         return sid
 
+    def synced_sessions(self) -> dict[str, str]:
+        """Only surface conversations with a locally installed portable snapshot."""
+        with self.db.read() as conn:
+            return {
+                row[0]: row[1]
+                for row in conn.execute(
+                    """SELECT s.id,s.name FROM chat_sessions s JOIN chat_session_files f ON f.id=s.id
+                   WHERE f.deleted_at IS NULL AND s.installed_sha IS NOT NULL
+                   ORDER BY (SELECT MAX(created_at) FROM chat_turns WHERE session_id=s.id) DESC"""
+                )
+            }
+
     def sessions(self) -> dict[str, str]:
         with self.db.read() as conn:
             return {row[0]: row[1] for row in conn.execute("SELECT id,name FROM chat_sessions")}
@@ -87,14 +104,22 @@ class SqliteChatHistory:
                 ORDER BY t.seq DESC LIMIT ?""",
                 (sid, before if before is not None else 2**63 - 1, limit),
             )
-            return int(version[0]) if version else 0, [Turn(*row) for row in rows][::-1]
+            return int(version[0]) if version else 0, [_turn(row) for row in rows][::-1]
 
     def get(self, sid: str, run_id: str) -> Turn | None:
         with self.db.read() as conn:
             return _find(conn, sid, run_id)
 
     def begin(
-        self, sid: str, run_id: str, question: str, reference: str | None, retry_of: str | None
+        self,
+        sid: str,
+        run_id: str,
+        question: str,
+        reference: str | None,
+        retry_of: str | None,
+        *,
+        image_ids: tuple[str, ...] = (),
+        image_scope: str = "",
     ) -> tuple[Turn, bool]:
         with self.db.transaction() as conn:
             if sid == DEFAULT_SESSION:
@@ -113,13 +138,14 @@ class SqliteChatHistory:
                     or previous.question != question
                     or previous.reference != reference
                     or existing[0] != retry_of
+                    or (retry_of is None and tuple(previous.image_ids) != image_ids)
                 ):
                     raise ConflictError("发送标识已被使用")
                 return previous, False
             last = conn.execute(
                 _SELECT + " AND r.id=t.current_run ORDER BY t.seq DESC LIMIT 1", (sid,)
             ).fetchone()
-            latest = Turn(*last) if last else None
+            latest = _turn(last) if last else None
             if latest and latest.state == "running":
                 raise ConflictError("请等待当前回复完成")
             if retry_of is not None:
@@ -129,6 +155,7 @@ class SqliteChatHistory:
                     or latest.state == "completed"
                     or latest.question != question
                     or latest.reference != reference
+                    or image_ids
                 ):
                     raise ConflictError("只能重试最后一条未完成的消息")
                 seq = latest.seq
@@ -136,9 +163,9 @@ class SqliteChatHistory:
             else:
                 stamp = format_utc_us(self.db.clock.now_utc())
                 seq = conn.execute(
-                    """INSERT INTO chat_turns(session_id,created_at,question,reference,current_run)
-                    VALUES (?,?,?,?,?) RETURNING seq""",
-                    (sid, stamp, question, reference, run_id),
+                    """INSERT INTO chat_turns(session_id,created_at,question,reference,current_run,image_ids,image_scope)
+                    VALUES (?,?,?,?,?,?,?) RETURNING seq""",
+                    (sid, stamp, question, reference, run_id, ",".join(image_ids), image_scope),
                 ).fetchone()[0]
             conn.execute(
                 "INSERT INTO chat_runs(id,turn_seq,state,retry_of) VALUES (?,?,'running',?)",
@@ -193,4 +220,6 @@ class SqliteChatHistory:
                 state,
                 answer,
                 error,
+                image_ids=turn.image_ids,
+                image_scope=turn.image_scope,
             )
