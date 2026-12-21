@@ -56,6 +56,7 @@ struct DiaryView: View {
         }
         .background(palette.diaryCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
+        .interactivePopGesture(enabled: !busy && !vm.hasUnsavedEdits && !showingCalendarSheet && !showingConflictsSheet && !showingMore && lightboxStartIndex == nil)
         .environment(\.colorScheme, palette.colorScheme)
         .sheet(isPresented: $showingMore, onDismiss: sheetDismissed) { moreSheet }
         .task(id: "\(store.dataVersion)-\(store.blobRefreshToken)") {
@@ -425,12 +426,8 @@ struct DiaryView: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: 24).onEnded { value in
                 let dx = value.translation.width
-                guard abs(dx) > 65, abs(dx) > 1.8 * abs(value.translation.height) else { return }
-                if value.startLocation.x < 24 {
-                    if dx > 0 { requestBack() }
-                } else {
-                    shiftDay(dx > 0 ? -1 : 1)
-                }
+                guard value.startLocation.x >= 24, abs(dx) > 65, abs(dx) > 1.8 * abs(value.translation.height) else { return }
+                shiftDay(dx > 0 ? -1 : 1)
             }
         )
     }

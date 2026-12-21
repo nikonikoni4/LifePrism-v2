@@ -1,6 +1,61 @@
 import Foundation
 import LifePrismShared
 
+public struct LocalClockTime: Sendable, Equatable {
+    public let hour: Int
+    public let minute: Int
+    public let second: Int
+
+    public var minutesOfDay: Int { hour * 60 + minute }
+    public var secondsOfDay: Int { hour * 3600 + minute * 60 + second }
+
+    public init(hour: Int, minute: Int, second: Int) {
+        self.hour = max(0, min(23, hour))
+        self.minute = max(0, min(59, minute))
+        self.second = max(0, min(59, second))
+    }
+
+    public static func from(date: Date = Date(), timeZone: TimeZone = .autoupdatingCurrent) -> LocalClockTime {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let c = cal.dateComponents([.hour, .minute, .second], from: date)
+        return LocalClockTime(hour: c.hour ?? 0, minute: c.minute ?? 0, second: c.second ?? 0)
+    }
+}
+
+/// Resolves a local civil day (`YYYY-MM-DD`) plus local time-of-day (`0...86400` seconds)
+/// into a canonical 27-char UTC ISO-8601 microsecond timestamp.
+/// The calendar date is always anchored to `dateString`, never to today's date.
+public func daySecondsToUtcIso(
+    dateString: String,
+    secondsOfDay: Int,
+    timeZone: TimeZone = .autoupdatingCurrent
+) -> String? {
+    let clamped = max(0, min(86_400, secondsOfDay))
+    guard let bounds = try? localDayUtcBounds(dateString: dateString, timeZone: timeZone) else {
+        return nil
+    }
+    if clamped == 0 { return bounds.startUtc }
+    if clamped == 86_400 { return bounds.endUtc }
+
+    let parts = dateString.split(separator: "-")
+    guard parts.count == 3,
+          let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2])
+    else { return nil }
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = timeZone
+    var comps = DateComponents()
+    comps.year = y
+    comps.month = m
+    comps.day = d
+    comps.hour = clamped / 3600
+    comps.minute = (clamped % 3600) / 60
+    comps.second = clamped % 60
+    guard let resolved = cal.date(from: comps) else { return nil }
+    let us = Int64((resolved.timeIntervalSince1970 * 1_000_000.0).rounded())
+    return formatUtcMicros(us)
+}
+
 public struct PositionedTimeBlock: Sendable, Equatable, Identifiable {
     public let block: TimeBlock
     /// Clipped start position in hours within the local day `[0.0, 24.0]`.

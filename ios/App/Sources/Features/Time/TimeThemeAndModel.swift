@@ -373,28 +373,7 @@ enum TimeFormatting {
         timeZone: TimeZone = .autoupdatingCurrent
     ) -> String? {
         let clamped = max(0, min(1440, minutes))
-        guard let bounds = try? localDayUtcBounds(dateString: dateString, timeZone: timeZone) else {
-            return nil
-        }
-        if clamped == 0 { return bounds.startUtc }
-        if clamped == 1440 { return bounds.endUtc }
-
-        let parts = dateString.split(separator: "-")
-        guard parts.count == 3,
-              let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2])
-        else { return nil }
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
-        var comps = DateComponents()
-        comps.year = y
-        comps.month = m
-        comps.day = d
-        comps.hour = clamped / 60
-        comps.minute = clamped % 60
-        comps.second = 0
-        guard let resolved = cal.date(from: comps) else { return nil }
-        let us = Int64((resolved.timeIntervalSince1970 * 1_000_000.0).rounded())
-        return formatUtcMicros(us)
+        return daySecondsToUtcIso(dateString: dateString, secondsOfDay: clamped * 60, timeZone: timeZone)
     }
 
     static func localDateForDayMinutes(
@@ -415,6 +394,12 @@ enum TimeFormatting {
         cal.timeZone = timeZone
         let c = cal.dateComponents([.hour, .minute], from: date)
         return (c.hour ?? 0) * 60 + (c.minute ?? 0)
+    }
+
+    static func secondsComponent(from date: Date, timeZone: TimeZone = .autoupdatingCurrent) -> Int {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        return cal.dateComponents([.second], from: date).second ?? 0
     }
 }
 

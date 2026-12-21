@@ -8,9 +8,13 @@ import { activityCommand } from '@bridge/activity';
 import { timeBlocksCommand } from '@bridge/timeBlocks';
 import {
   TIME_BLOCK_PALETTE,
+  clockToSeconds,
+  currentLocalClock,
+  dayClockToUtcIso,
   hexToRgba,
   layoutTimeBlocksForDay,
   snapYToMinutes,
+  utcIsoToDaySeconds,
 } from '@renderer/features/activity/timeBlockModel';
 import { requestTimeBlocks } from '@renderer/platform/timeBlocksAdapter';
 
@@ -276,4 +280,21 @@ it('provides a 10-color pastel palette, 50% wash rgba conversion, 5-minute snapp
   } finally {
     window.lifeprism = prevBridge;
   }
+});
+
+it('anchors default current HH:MM:SS end time strictly to the viewed day rather than today', () => {
+  // Wall clock is 2026-12-21 14:23:47 local time, while user is viewing yesterday 2026-12-20.
+  const now = new Date(2026, 11, 21, 14, 23, 47, 0);
+  const clock = currentLocalClock(now);
+  expect(clock).toEqual({ clock: '14:23', seconds: 47, minutes: 14 * 60 + 23 });
+
+  const startIso = dayClockToUtcIso('2026-12-20', '09:30', 0);
+  const endIso = dayClockToUtcIso('2026-12-20', clock.clock, clock.seconds);
+  expect(startIso).toBe(new Date(2026, 11, 20, 9, 30, 0, 0).toISOString());
+  expect(endIso).toBe(new Date(2026, 11, 20, 14, 23, 47, 0).toISOString());
+  expect(endIso).not.toBe(now.toISOString());
+
+  // Same-minute creation (14:23:00 -> 14:23:47) stays valid and preserves seconds on edit.
+  expect(clockToSeconds('14:23', 47)!).toBeGreaterThan(clockToSeconds('14:23', 0)!);
+  expect(utcIsoToDaySeconds(endIso!, '2026-12-20', true)).toBe(47);
 });

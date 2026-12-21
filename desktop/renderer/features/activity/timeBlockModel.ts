@@ -141,13 +141,33 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
+export interface LocalClockTime {
+  /** Local HH:MM clock string (00:00..23:59) */
+  clock: string;
+  /** Seconds component (0..59) */
+  seconds: number;
+  /** Total minutes since local midnight (0..1439) */
+  minutes: number;
+}
+
+export function currentLocalClock(now: Date = new Date()): LocalClockTime {
+  const h = now.getHours();
+  const m = now.getMinutes();
+  const s = now.getSeconds();
+  return {
+    clock: `${pad2(h)}:${pad2(m)}`,
+    seconds: s,
+    minutes: h * 60 + m,
+  };
+}
+
 export function minutesToClock(mins: number): string {
   const clamped = Math.max(0, Math.min(24 * 60, Math.round(mins)));
   return `${pad2(Math.floor(clamped / 60))}:${pad2(clamped % 60)}`;
 }
 
 export function clockToMinutes(hhmm: string): number | null {
-  const match = /^(\d{2}):(\d{2})$/.exec(hhmm.trim());
+  const match = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(hhmm.trim());
   if (!match) return null;
   const h = Number(match[1]);
   const m = Number(match[2]);
@@ -156,11 +176,29 @@ export function clockToMinutes(hhmm: string): number | null {
   return h * 60 + m;
 }
 
-export function dayClockToUtcIso(day: string, hhmm: string): string | null {
-  const mins = clockToMinutes(hhmm);
-  if (mins === null) return null;
+export function clockToSeconds(clock: string, fallbackSeconds = 0): number | null {
+  const match = /^(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(clock.trim());
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  const s = match[3] !== undefined ? Number(match[3]) : fallbackSeconds;
+  if (h === 24 && m === 0 && s === 0) return 24 * 3600;
+  if (h < 0 || h > 23 || m < 0 || m > 59 || s < 0 || s > 59) return null;
+  return h * 3600 + m * 60 + s;
+}
+
+/**
+ * Resolves a local civil day (`YYYY-MM-DD`) and local clock (`HH:MM` or `HH:MM:SS`)
+ * into a UTC ISO timestamp. The date is strictly anchored to `day`, never to today's date.
+ */
+export function dayClockToUtcIso(day: string, clock: string, fallbackSeconds = 0): string | null {
+  const totalSec = clockToSeconds(clock, fallbackSeconds);
+  if (totalSec === null) return null;
   const base = parseLocalDate(day);
-  base.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  base.setHours(h, m, s, 0);
   return base.toISOString();
 }
 
@@ -172,4 +210,13 @@ export function utcIsoToDayClock(iso: string, day: string, isEnd = false): strin
   if (!isEnd && ts <= dayStart) return '00:00';
   const dt = new Date(ts);
   return `${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
+}
+
+export function utcIsoToDaySeconds(iso: string, day: string, isEnd = false): number {
+  const { start: dayStart, end: dayEnd } = bounds(day);
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return 0;
+  if (isEnd && ts >= dayEnd) return 0;
+  if (!isEnd && ts <= dayStart) return 0;
+  return new Date(ts).getSeconds();
 }

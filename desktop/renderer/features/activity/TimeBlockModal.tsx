@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Clock, FileText, Save, Trash2, X } from 'lucide-react';
-import { TIME_BLOCK_PALETTE, clockToMinutes } from './timeBlockModel';
+import { TIME_BLOCK_PALETTE, clockToSeconds } from './timeBlockModel';
 
 export interface TimeBlockDraftValue {
   content: string;
   startClock: string;
   endClock: string;
+  startSeconds?: number;
+  endSeconds?: number;
   color: string;
 }
 
@@ -33,6 +35,8 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
   const [content, setContent] = useState(initial.content);
   const [startClock, setStartClock] = useState(initial.startClock);
   const [endClock, setEndClock] = useState(initial.endClock);
+  const [startSeconds, setStartSeconds] = useState(initial.startSeconds ?? 0);
+  const [endSeconds, setEndSeconds] = useState(initial.endSeconds ?? 0);
   const [color, setColor] = useState(initial.color);
   const [localError, setLocalError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -59,8 +63,8 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [busy, onCancel]);
 
-  const startMins = clockToMinutes(startClock);
-  const endMins = clockToMinutes(endClock);
+  const startSec = clockToSeconds(startClock, startSeconds);
+  const endSec = clockToSeconds(endClock, endSeconds);
   const displayError = localError ?? error;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -75,7 +79,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
       setLocalError('内容不能超过 200 个字符');
       return;
     }
-    if (startMins === null || endMins === null || endMins <= startMins) {
+    if (startSec === null || endSec === null || endSec <= startSec) {
       setLocalError('结束时间必须晚于开始时间');
       return;
     }
@@ -84,6 +88,8 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
       content: trimmed,
       startClock,
       endClock,
+      startSeconds,
+      endSeconds,
       color: color.toLowerCase(),
     });
   };
@@ -168,6 +174,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
                     value={startClock}
                     onChange={(e) => {
                       setStartClock(e.target.value);
+                      setStartSeconds(0);
                       setLocalError(null);
                     }}
                     className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300"
@@ -179,6 +186,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
                     value={endClock}
                     onChange={(e) => {
                       setEndClock(e.target.value);
+                      setEndSeconds(0);
                       setLocalError(null);
                     }}
                     className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300"

@@ -33,6 +33,11 @@ struct MoodView: View {
 
     private var wash: MoodWash { MoodWash(scene, score: vm.score) }
     private var busy: Bool { vm.isSaving || vm.isAttachingPhoto }
+    private var canInteractivePop: Bool {
+        guard !busy, !showingComposer, !showingLexiconSheet, !confirmLeave else { return false }
+        if vm.mode == .record { return true }
+        return !vm.hasDraft && !fromTimeline
+    }
     private var paused: Bool {
         scenePhase != .active || sourceTab != store.selectedTab || showingComposer || showingLexiconSheet || confirmLeave
     }
@@ -47,6 +52,7 @@ struct MoodView: View {
             }
         }
         .toolbar(.hidden, for: .navigationBar)
+        .interactivePopGesture(enabled: canInteractivePop)
         .environment(\.colorScheme, .light)
         .onAppear { if sourceTab == nil { sourceTab = store.selectedTab } }
         .onDisappear { sound.stop() }
@@ -140,20 +146,24 @@ struct MoodView: View {
     private var scoreControl: some View {
         GeometryReader { proxy in
             let bounds = proxy.frame(in: .local)
+            let edgeGuard: CGFloat = bounds.width > 120 ? 20 : 0
+            let accepts: (CGPoint) -> Bool = { pt in
+                bounds.contains(pt) && pt.x >= edgeGuard
+            }
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
                     .updating($dragging) { value, active, _ in
-                        active = bounds.contains(value.startLocation)
+                        active = accepts(value.startLocation)
                     }
                     .onChanged { value in
-                        guard bounds.contains(value.startLocation) else { return }
+                        guard accepts(value.startLocation) else { return }
                         let fraction = (Double(value.location.x / max(1, bounds.width)) - 0.1) / 0.8
                         adjustScore((100 * min(1, max(0, fraction))).rounded())
                         if value.time.timeIntervalSince(lastTouch) > 0.32 { lastTouch = value.time }
                     }
                     .onEnded { value in
-                        if bounds.contains(value.startLocation) { lastTouch = value.time }
+                        if accepts(value.startLocation) { lastTouch = value.time }
                     })
         }
         .accessibilityElement(children: .ignore)

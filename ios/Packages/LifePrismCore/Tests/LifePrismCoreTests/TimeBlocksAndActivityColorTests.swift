@@ -72,4 +72,23 @@ final class TimeBlocksAndActivityColorTests: XCTestCase {
         XCTAssertEqual(positioned[2].lane, 0)
         XCTAssertEqual(positioned[2].laneCount, 1)
     }
+
+    func testDaySecondsToUtcIsoAnchorsCurrentClockToViewedDate() throws {
+        let tz = TimeZone(secondsFromGMT: 8 * 3600)!
+        // System wall clock is 2026-12-21 14:23:47+08:00 (2026-12-21T06:23:47Z).
+        let nowUs = try parseUtcMicros("2026-12-21T06:23:47.000000Z")
+        let nowDate = Date(timeIntervalSince1970: Double(nowUs) / 1_000_000.0)
+        let clock = LocalClockTime.from(date: nowDate, timeZone: tz)
+        XCTAssertEqual(clock, LocalClockTime(hour: 14, minute: 23, second: 47))
+
+        // Viewing yesterday 2026-12-20 and clicking 10:00 -> must anchor both endpoints to 2026-12-20.
+        let startIso = daySecondsToUtcIso(dateString: "2026-12-20", secondsOfDay: 10 * 3600, timeZone: tz)
+        let endIso = daySecondsToUtcIso(dateString: "2026-12-20", secondsOfDay: clock.secondsOfDay, timeZone: tz)
+        XCTAssertEqual(startIso, "2026-12-20T02:00:00.000000Z")
+        XCTAssertEqual(endIso, "2026-12-20T06:23:47.000000Z")
+
+        let bounds = try localDayUtcBounds(dateString: "2026-12-20", timeZone: tz)
+        XCTAssertEqual(daySecondsToUtcIso(dateString: "2026-12-20", secondsOfDay: 0, timeZone: tz), bounds.startUtc)
+        XCTAssertEqual(daySecondsToUtcIso(dateString: "2026-12-20", secondsOfDay: 86_400, timeZone: tz), bounds.endUtc)
+    }
 }

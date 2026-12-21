@@ -17,6 +17,7 @@ vi.mock('@renderer/platform/activityAdapter', () => ({ requestActivity: vi.fn() 
 vi.mock('@renderer/platform/timeBlocksAdapter', () => ({ requestTimeBlocks: vi.fn() }));
 const initial = useBackendStatusStore.getState().status;
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   useBackendStatusStore.setState({ status: initial });
   vi.restoreAllMocks();
@@ -351,14 +352,19 @@ describe('Computer activity', () => {
   });
 
   it('uses 时间 as space heading and supports creating, editing, and deleting 时段记录 on the timeline', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 21, 14, 23, 47, 0));
+
     ready();
     vi.mocked(requestActivity).mockImplementation(async (cmd) =>
       cmd.kind === 'categories' ? [] : { items: [], total: 0 },
     );
     let stored: TimeBlockDto[] = [];
+    let lastCreatePayload: { started_at: string; ended_at: string } | null = null;
     vi.mocked(requestTimeBlocks).mockImplementation(async (cmd: TimeBlocksCommand) => {
       if (cmd.kind === 'list') return { items: stored, total: stored.length };
       if (cmd.kind === 'create') {
+        lastCreatePayload = { started_at: cmd.data.started_at, ended_at: cmd.data.ended_at };
         const created: TimeBlockDto = {
           id: 'tb-1',
           content: cmd.data.content,
@@ -394,6 +400,10 @@ describe('Computer activity', () => {
     // Top toolbar must stay clean single-row without an extra "+ 新建时段记录" button
     expect(screen.queryByRole('button', { name: '新建时段记录' })).toBeNull();
 
+    // Navigate to yesterday (2026-12-20) while wall-clock is 2026-12-21 14:23:47
+    fireEvent.click(await screen.findByLabelText('前一天'));
+    expect(await screen.findByText('2026年12月20日')).toBeInTheDocument();
+
     // Empty hint is visible in the left label column before hovering
     const labelArea = await screen.findByTestId('time-blocks-label-area');
     expect(screen.getByText(/移动到此处/)).toBeInTheDocument();
@@ -416,13 +426,13 @@ describe('Computer activity', () => {
     expect(hoverAddBtn).toHaveTextContent('09:30');
     expect(screen.queryByText(/移动到此处/)).toBeNull();
 
-    // Click hover capsule -> opens simplified 3-field modal with 09:30 -> 10:30 prefilled
+    // Click hover capsule -> opens simplified 3-field modal with clicked 09:30 -> current HH:MM (14:23) on viewed day 2026-12-20
     fireEvent.click(hoverAddBtn);
     const createDialog = await screen.findByRole('dialog', { name: '新建时段记录' });
     expect(within(createDialog).queryByText('绑定待办')).toBeNull();
     expect(within(createDialog).queryByText('子分类')).toBeNull();
     expect((within(createDialog).getByLabelText('开始时间') as HTMLInputElement).value).toBe('09:30');
-    expect((within(createDialog).getByLabelText('结束时间') as HTMLInputElement).value).toBe('10:30');
+    expect((within(createDialog).getByLabelText('结束时间') as HTMLInputElement).value).toBe('14:23');
     fireEvent.change(within(createDialog).getByPlaceholderText('输入活动描述...'), {
       target: { value: '咖啡馆阅读' },
     });
@@ -431,6 +441,11 @@ describe('Computer activity', () => {
 
     const blockBtn = await screen.findByRole('button', { name: '时段记录 咖啡馆阅读' });
     expect(blockBtn).toBeInTheDocument();
+    // Crucial check: ended_at preserves current HH:MM:SS (14:23:47) strictly on yesterday 2026-12-20, NOT today 2026-12-21
+    expect(lastCreatePayload).toEqual({
+      started_at: new Date(2026, 11, 20, 9, 30, 0, 0).toISOString(),
+      ended_at: new Date(2026, 11, 20, 14, 23, 47, 0).toISOString(),
+    });
     const bandEl = screen.getByTestId('time-block-band-tb-1');
     expect(bandEl.style.backgroundColor).toBe('rgba(165, 243, 252, 0.5)');
     expect(bandEl.style.borderLeft).toContain('3px solid');

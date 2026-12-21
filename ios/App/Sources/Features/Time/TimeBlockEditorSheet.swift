@@ -3,19 +3,19 @@ import SwiftUI
 import TimeBlocksContext
 
 enum TimeBlockEditorMode: Identifiable, Sendable {
-    case create(dateString: String, startMinutes: Int, endMinutes: Int)
+    case create(dateString: String, startMinutes: Int, endMinutes: Int, endSecond: Int = 0)
     case edit(dateString: String, block: TimeBlock)
 
     var id: String {
         switch self {
-        case .create(let d, let s, let e): return "create-\(d)-\(s)-\(e)"
+        case .create(let d, let s, let e, let sec): return "create-\(d)-\(s)-\(e)-\(sec)"
         case .edit(_, let b): return "edit-\(b.id)-\(b.syncSeq)"
         }
     }
 
     var dateString: String {
         switch self {
-        case .create(let d, _, _): return d
+        case .create(let d, _, _, _): return d
         case .edit(let d, _): return d
         }
     }
@@ -39,6 +39,8 @@ struct TimeBlockEditorSheet: View {
     @State private var content: String
     @State private var startDate: Date
     @State private var endDate: Date
+    @State private var startSecond: Int
+    @State private var endSecond: Int
     @State private var endIsMidnight24: Bool
     @State private var selectedColorHex: String
     @State private var activeTimeField: ActiveTimeField?
@@ -72,13 +74,16 @@ struct TimeBlockEditorSheet: View {
         self.onDismiss = onDismiss
 
         switch mode {
-        case .create(let day, let sMin, let eMin):
-            let clampedStart = max(0, min(1425, sMin))
-            let clampedEnd = max(clampedStart + 15, min(1440, eMin))
+        case .create(let day, let sMin, let eMin, let eSec):
+            let clampedStart = max(0, min(1439, sMin))
+            let clampedEnd = max(0, min(1440, eMin))
+            let isMidnight = clampedEnd >= 1440
             _content = State(initialValue: "")
             _startDate = State(initialValue: TimeFormatting.localDateForDayMinutes(dateString: day, minutes: clampedStart))
             _endDate = State(initialValue: TimeFormatting.localDateForDayMinutes(dateString: day, minutes: min(1439, clampedEnd)))
-            _endIsMidnight24 = State(initialValue: clampedEnd >= 1440)
+            _startSecond = State(initialValue: 0)
+            _endSecond = State(initialValue: isMidnight ? 0 : max(0, min(59, eSec)))
+            _endIsMidnight24 = State(initialValue: isMidnight)
             _selectedColorHex = State(initialValue: TimeBlockSwatch.palette[0].fillHex)
 
         case .edit(let day, let block):
@@ -88,12 +93,20 @@ struct TimeBlockEditorSheet: View {
             let sUs = try? parseUtcMicros(block.startedAt)
             let eUs = try? parseUtcMicros(block.endedAt)
 
+            let startClipped = (sUs != nil && dayStartUs != nil && sUs! <= dayStartUs!)
             let startMinutes: Int = {
-                if let s = sUs, let ds = dayStartUs, s <= ds { return 0 }
+                if startClipped { return 0 }
                 if let d = DateFormatters.utcMicrosToLocalDate(block.startedAt) {
                     return TimeFormatting.minutesOfDay(from: d)
                 }
                 return 9 * 60
+            }()
+            let startSec: Int = {
+                if startClipped { return 0 }
+                if let d = DateFormatters.utcMicrosToLocalDate(block.startedAt) {
+                    return TimeFormatting.secondsComponent(from: d)
+                }
+                return 0
             }()
             let isEnd24: Bool = {
                 if let e = eUs, let de = dayEndUs, e >= de { return true }
@@ -106,10 +119,19 @@ struct TimeBlockEditorSheet: View {
                 }
                 return 10 * 60
             }()
+            let endSec: Int = {
+                if isEnd24 { return 0 }
+                if let d = DateFormatters.utcMicrosToLocalDate(block.endedAt) {
+                    return TimeFormatting.secondsComponent(from: d)
+                }
+                return 0
+            }()
 
             _content = State(initialValue: block.content)
             _startDate = State(initialValue: TimeFormatting.localDateForDayMinutes(dateString: day, minutes: startMinutes))
             _endDate = State(initialValue: TimeFormatting.localDateForDayMinutes(dateString: day, minutes: endMinutes))
+            _startSecond = State(initialValue: startSec)
+            _endSecond = State(initialValue: endSec)
             _endIsMidnight24 = State(initialValue: isEnd24)
             _selectedColorHex = State(initialValue: block.color.lowercased())
         }
@@ -123,10 +145,22 @@ struct TimeBlockEditorSheet: View {
         endIsMidnight24 ? 1440 : TimeFormatting.minutesOfDay(from: endDate)
     }
 
+    private var startTotalSeconds: Int {
+        startMinutes * 60 + startSecond
+    }
+
+    private var endTotalSeconds: Int {
+        endIsMidnight24 ? 86_400 : (endMinutes * 60 + endSecond)
+    }
+
+    private var isTimeRangeValid: Bool {
+        endTotalSeconds > startTotalSeconds
+    }
+
     private var durationLabel: String {
-        let diff = endMinutes - startMinutes
+        let diff = endTotalSeconds - startTotalSeconds
         if diff > 0 {
-            return TimeFormatting.durationChinese(Double(diff * 60))
+            return TimeFormatting.durationChinese(Double(diff))
         }
         return "时间无效"
     }
@@ -287,7 +321,7 @@ struct TimeBlockEditorSheet: View {
                 Spacer()
                 Text(durationLabel)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(endMinutes > startMinutes ? palette.brand : palette.danger)
+                    .foregroundColor(isTimeRangeValid ? palette.brand : palette.danger)
                     .monospacedDigit()
             }
 
@@ -341,6 +375,7 @@ struct TimeBlockEditorSheet: View {
                         if field == .end {
                             Button {
                                 endIsMidnight24.toggle()
+                                endSecond = 0
                                 errorMessage = nil
                             } label: {
                                 Text("24:00")
@@ -383,6 +418,7 @@ struct TimeBlockEditorSheet: View {
                         .frame(height: 148)
                         .clipped()
                         .onChange(of: startDate) { _ in
+                            startSecond = 0
                             errorMessage = nil
                         }
                     } else {
@@ -392,6 +428,7 @@ struct TimeBlockEditorSheet: View {
                                 get: { endDate },
                                 set: { newVal in
                                     endIsMidnight24 = false
+                                    endSecond = 0
                                     endDate = newVal
                                     errorMessage = nil
                                 }
@@ -456,6 +493,7 @@ struct TimeBlockEditorSheet: View {
         Button {
             isContentFocused = false
             let nextEnd = min(1440, startMinutes + minutes)
+            endSecond = 0
             if nextEnd >= 1440 {
                 endIsMidnight24 = true
             } else {
@@ -588,14 +626,14 @@ struct TimeBlockEditorSheet: View {
             errorMessage = "请填写时段记录内容"
             return
         }
-        let sMin = startMinutes
-        let eMin = endMinutes
-        guard eMin > sMin else {
+        let sSec = startTotalSeconds
+        let eSec = endTotalSeconds
+        guard eSec > sSec else {
             errorMessage = "结束时间必须晚于开始时间"
             return
         }
-        guard let startIso = TimeFormatting.dayMinutesToUtcIso(dateString: mode.dateString, minutes: sMin),
-              let endIso = TimeFormatting.dayMinutesToUtcIso(dateString: mode.dateString, minutes: eMin)
+        guard let startIso = daySecondsToUtcIso(dateString: mode.dateString, secondsOfDay: sSec),
+              let endIso = daySecondsToUtcIso(dateString: mode.dateString, secondsOfDay: eSec)
         else {
             errorMessage = "无法解析时间范围"
             return

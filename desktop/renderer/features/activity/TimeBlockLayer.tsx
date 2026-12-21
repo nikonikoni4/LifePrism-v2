@@ -15,6 +15,7 @@ interface TimeBlockLayerProps {
   positionedBlocks: readonly PositionedTimeBlock[];
   hourHeight: number;
   isLoading: boolean;
+  onCreateAtMinute: (startMin: number) => void;
   onCreateRange: (startMin: number, endMin: number) => void;
   onEditBlock: (block: TimeBlockDto) => void;
 }
@@ -24,6 +25,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
   positionedBlocks,
   hourHeight,
   isLoading,
+  onCreateAtMinute,
   onCreateRange,
   onEditBlock,
 }) => {
@@ -62,11 +64,10 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
       e.stopPropagation();
       if (!labelAreaHover) return;
       const startMin = labelAreaHover.minutes;
-      const endMin = Math.min(24 * 60, startMin + 60);
       setLabelAreaHover(null);
-      onCreateRange(startMin, endMin);
+      onCreateAtMinute(startMin);
     },
-    [labelAreaHover, onCreateRange],
+    [labelAreaHover, onCreateAtMinute],
   );
 
   const handleRailPointerDown = useCallback(
@@ -108,12 +109,12 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
       if (active.moved) {
         const startMin = Math.min(active.startMin, active.currentMin);
         const endMin = Math.max(active.startMin, active.currentMin);
-        onCreateRange(startMin, endMin > startMin ? endMin : Math.min(24 * 60, startMin + 60));
+        onCreateRange(startMin, endMin > startMin ? endMin : Math.min(24 * 60, startMin + 15));
       } else {
-        onCreateRange(active.startMin, Math.min(24 * 60, active.startMin + 60));
+        onCreateAtMinute(active.startMin);
       }
     },
-    [onCreateRange],
+    [onCreateAtMinute, onCreateRange],
   );
 
   const handleRailPointerCancel = useCallback(() => {

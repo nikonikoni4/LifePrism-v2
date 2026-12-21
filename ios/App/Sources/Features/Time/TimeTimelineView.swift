@@ -72,6 +72,7 @@ struct TimeTimelineView: View {
             floatingGlassHeader
         }
         .navigationBarHidden(true)
+        .interactivePopGesture(enabled: true)
         .task(id: "\(selectedDate)-\(store.dataVersion)") {
             await loadDayData()
         }
@@ -434,13 +435,13 @@ struct TimeTimelineView: View {
                                 ZStack(alignment: .topLeading) {
                                     TimelineBlankLaneSurface(
                                         onTap: { localY in
-                                            let rawHour = max(0, min(23, Int(floor(localY / hourHeight))))
-                                            let sMin = rawHour * 60
-                                            let eMin = min(1440, sMin + 60)
+                                            let sMin = min(23 * 60 + 45, snapTo15(y: localY))
+                                            let now = LocalClockTime.from()
                                             editorMode = .create(
                                                 dateString: selectedDate,
                                                 startMinutes: sMin,
-                                                endMinutes: eMin
+                                                endMinutes: now.minutesOfDay,
+                                                endSecond: now.second
                                             )
                                         },
                                         onLongPressDragChanged: { anchorY, currentY in
@@ -518,7 +519,7 @@ struct TimeTimelineView: View {
                 .foregroundColor(palette.ink)
             Spacer()
             Button {
-                editorMode = .create(dateString: selectedDate, startMinutes: 9 * 60, endMinutes: 10 * 60 + 30)
+                openDefaultCreate()
             } label: {
                 Label("新建时段记录", systemImage: "plus")
                     .font(.system(size: 13, weight: .semibold))
@@ -974,12 +975,14 @@ struct TimeTimelineView: View {
     }
 
     private func openDefaultCreate() {
-        let nowMins = selectedDate == today ? TimeFormatting.minutesOfDay(from: Date()) : 9 * 60
-        let roundedStart = min(23 * 60, (nowMins / 30) * 30)
+        let now = LocalClockTime.from()
+        let endMin = now.minutesOfDay
+        let startMin = max(0, endMin - 60)
         editorMode = .create(
             dateString: selectedDate,
-            startMinutes: roundedStart,
-            endMinutes: min(1440, roundedStart + 60)
+            startMinutes: startMin,
+            endMinutes: endMin,
+            endSecond: now.second
         )
     }
 

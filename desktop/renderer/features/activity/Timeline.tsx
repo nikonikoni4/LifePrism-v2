@@ -21,11 +21,13 @@ import { Dialog } from './Dialog';
 import { TimeBlockLayer } from './TimeBlockLayer';
 import { TimeBlockModal, type TimeBlockDraftValue } from './TimeBlockModal';
 import {
+  currentLocalClock,
   dayClockToUtcIso,
   getRandomTimeBlockColor,
   layoutTimeBlocksForDay,
   minutesToClock,
   utcIsoToDayClock,
+  utcIsoToDaySeconds,
 } from './timeBlockModel';
 import { lazy, Suspense } from 'react';
 import {
@@ -143,6 +145,26 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     setSelectedTimeRange(null);
     setHoveredEventId(null);
   }, [currentDate, thumbnailConfig.hourGranularity]);
+  const openCreateAtMinute = useCallback(
+    (startMin: number) => {
+      timeBlockMutation.reset();
+      const clampedStart = Math.max(0, Math.min(23 * 60 + 55, startMin));
+      const nowClock = currentLocalClock();
+      setBlockModal({
+        mode: 'create',
+        initial: {
+          content: '',
+          startClock: minutesToClock(clampedStart),
+          endClock: nowClock.clock,
+          startSeconds: 0,
+          endSeconds: nowClock.seconds,
+          color: getRandomTimeBlockColor(),
+        },
+      });
+    },
+    [timeBlockMutation],
+  );
+
   const openCreateBlockModal = useCallback(
     (startMin: number, endMin: number) => {
       timeBlockMutation.reset();
@@ -155,6 +177,8 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
           content: '',
           startClock: minutesToClock(clampedStart),
           endClock: minutesToClock(clampedEnd),
+          startSeconds: 0,
+          endSeconds: 0,
           color: getRandomTimeBlockColor(),
         },
       });
@@ -173,6 +197,8 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
           content: block.content,
           startClock: utcIsoToDayClock(block.started_at, currentDate, false),
           endClock: endRaw === '24:00' ? '23:59' : endRaw,
+          startSeconds: utcIsoToDaySeconds(block.started_at, currentDate, false),
+          endSeconds: utcIsoToDaySeconds(block.ended_at, currentDate, true),
           color: block.color,
         },
       });
@@ -182,8 +208,8 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
 
   const handleSaveTimeBlock = (draft: TimeBlockDraftValue) => {
     if (!blockModal) return;
-    const started_at = dayClockToUtcIso(currentDate, draft.startClock);
-    const ended_at = dayClockToUtcIso(currentDate, draft.endClock);
+    const started_at = dayClockToUtcIso(currentDate, draft.startClock, draft.startSeconds ?? 0);
+    const ended_at = dayClockToUtcIso(currentDate, draft.endClock, draft.endSeconds ?? 0);
     if (!started_at || !ended_at) return;
     if (blockModal.mode === 'create') {
       timeBlockMutation.mutate(
@@ -449,6 +475,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
           <div className="flex items-center gap-2 bg-gray-50 p-1 rounded-lg border border-gray-200 relative">
             <button
               onClick={handlePrevDay}
+              aria-label="前一天"
               className="p-1.5 hover:bg-white rounded-md shadow-sm transition-all z-10"
             >
               <ChevronLeft size={16} className="text-gray-500" />
@@ -471,6 +498,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
             </div>
             <button
               onClick={handleNextDay}
+              aria-label="后一天"
               className="p-1.5 hover:bg-white rounded-md shadow-sm transition-all z-10"
             >
               <ChevronRight size={16} className="text-gray-500" />
@@ -661,6 +689,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                   positionedBlocks={positionedBlocks}
                   hourHeight={HOUR_HEIGHT}
                   isLoading={timeBlocksQuery.isPending}
+                  onCreateAtMinute={openCreateAtMinute}
                   onCreateRange={openCreateBlockModal}
                   onEditBlock={openEditBlockModal}
                 />
@@ -1101,7 +1130,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
           key={
             blockModal.mode === 'edit'
               ? blockModal.block.id
-              : `create-${blockModal.initial.startClock}-${blockModal.initial.endClock}`
+              : `create-${blockModal.initial.startClock}-${blockModal.initial.endClock}-${blockModal.initial.endSeconds ?? 0}`
           }
           mode={blockModal.mode}
           day={currentDate}
