@@ -11,7 +11,7 @@ func copyTextToPasteboard(_ text: String) {
 
 /// UIKit pan gesture installer for `ChatView` enabling smooth left-to-right swipe-to-exit
 /// from either the left screen edge or the message canvas without being swallowed by `UIScrollView`.
-private final class ChatExitSwipeController: UIViewController, UIGestureRecognizerDelegate {
+final class ChatExitSwipeController: UIViewController, UIGestureRecognizerDelegate {
     private static let leftEdgeThreshold: CGFloat = 36
     private static let commitDistanceThreshold: CGFloat = 64
     private static let commitVelocityThreshold: CGFloat = 450
