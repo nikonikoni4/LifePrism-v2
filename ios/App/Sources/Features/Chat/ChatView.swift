@@ -341,8 +341,6 @@ struct ChatView: View {
         if toVoice {
             typing = false
             dismissKeyboard()
-        } else {
-            typing = true
         }
     }
 
