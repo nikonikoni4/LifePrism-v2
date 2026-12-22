@@ -1029,8 +1029,9 @@ public enum ChatMarkdownParser {
     }
 
     private static func parseBareAutolink(in chars: [Character], from start: Int) -> (URL, String, Int)? {
-        // Must not be mid-word.
+        // Must not be mid-word or inside an unclosed Markdown link destination `](https://...`.
         if start > 0, isAsciiWordChar(chars[start - 1]) { return nil }
+        if start >= 2, chars[start - 1] == "(", chars[start - 2] == "]" { return nil }
         let remaining = chars.count - start
         guard remaining >= 8 else { return nil }
         let prefix = String(chars[start..<min(chars.count, start + 8)]).lowercased()
