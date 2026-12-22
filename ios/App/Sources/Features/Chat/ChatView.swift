@@ -13,6 +13,8 @@ struct ChatView: View {
     @State private var modelsOpen = false
     @State private var following = true
     @State private var holding = false
+    @State private var exitDragX: CGFloat = 0
+    @State private var inputBarMinY: CGFloat = 0
     @FocusState private var typing: Bool
 
     private var id: String { store.activeChatSessionID }
@@ -26,13 +28,42 @@ struct ChatView: View {
     private var currentTurn: ChatComposer.Turn? { composer.pending[id] }
     private var historyKey: String { "\(id)/\(store.dataVersion)/\(store.isChatRoot)" }
 
+    private var exitVisualOffset: CGFloat {
+        guard exitDragX > 0 else { return 0 }
+        return min(140, exitDragX * 0.55)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header
             conversation
             inputBar
+                .background(
+                    GeometryReader { geo in
+                        Color.clear.preference(key: InputBarMinYKey.self, value: geo.frame(in: .global).minY)
+                    }
+                )
         }
         .background(palette.paper.ignoresSafeArea())
+        .offset(x: exitVisualOffset)
+        .shadow(color: exitDragX > 0 ? Color.black.opacity(0.14) : .clear, radius: 14, x: -4, y: 0)
+        .background(
+            ChatExitSwipeAnchor(
+                isEnabled: store.isChatRoot && !voice.isVisible && !holding && !modelsOpen,
+                excludedBottomMinY: inputBarMinY,
+                onDragChanged: { dx in exitDragX = dx },
+                onCommitExit: { goBack() },
+                onDragCancelled: {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.86)) {
+                        exitDragX = 0
+                    }
+                }
+            )
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        )
+        .onPreferenceChange(InputBarMinYKey.self) { inputBarMinY = $0 }
         .foregroundColor(palette.ink)
         .tint(palette.brand)
         .toolbar(.hidden, for: .navigationBar)
@@ -51,7 +82,12 @@ struct ChatView: View {
         .onChange(of: composer.focusRequest) { _ in
             if store.isChatRoot && !composer.voiceMode { typing = true }
         }
-        .onChange(of: store.isChatRoot) { active in if !active { typing = false } }
+        .onChange(of: store.isChatRoot) { active in
+            if !active {
+                typing = false
+                exitDragX = 0
+            }
+        }
         .onChange(of: id) { _ in following = true; composer.voiceMode = false }
     }
 
@@ -119,25 +155,25 @@ struct ChatView: View {
                     }
                     .padding(.horizontal, 18)
                     .frame(minHeight: bounds.size.height, alignment: .top)
-                    .background(ContinuousLongPressSurface(
-                        onTap: { typing = false },
-                        onLongPressBegin: { holding = true; voice.beginHold(store: store) },
-                        onCancelZoneChanged: { voice.setCancelZone($0) },
-                        onLongPressEnd: { cancelled in
-                            holding = false
-                            voice.finishHold(cancelled: cancelled, store: store)
+                    .background(
+                        ZStack {
+                            ContinuousLongPressSurface(
+                                onTap: { typing = false },
+                                onLongPressBegin: { holding = true; voice.beginHold(store: store) },
+                                onCancelZoneChanged: { voice.setCancelZone($0) },
+                                onLongPressEnd: { cancelled in
+                                    holding = false
+                                    voice.finishHold(cancelled: cancelled, store: store)
+                                }
+                            )
+                            ChatScrollUpObserver(isHolding: holding) {
+                                if following { following = false }
+                            }
+                            .allowsHitTesting(false)
                         }
-                    ))
+                    )
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .simultaneousGesture(DragGesture(minimumDistance: 14).onChanged { drag in
-                    if drag.translation.height > 14 && !holding { following = false }
-                }.onEnded { drag in
-                    let d = drag.translation
-                    if !voice.isVisible && !holding && d.width < -64 && -d.width > abs(d.height) * 1.5 {
-                        goBack()
-                    }
-                })
                 .overlay(alignment: .bottom) {
                     if !following {
                         Button {
@@ -175,7 +211,9 @@ struct ChatView: View {
                     if !keys.isEmpty || !selected.isEmpty {
                         ChatPhotoStrip(store: store, session: id, ids: keys, draft: selected)
                     }
-                    if question != "[图片]" || keys.isEmpty && selected.isEmpty { Text(verbatim: question) }
+                    if question != "[图片]" || keys.isEmpty && selected.isEmpty {
+                        ChatMarkdownView(text: question, palette: palette, isUserBubble: true).equatable()
+                    }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(palette.soft, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -183,7 +221,9 @@ struct ChatView: View {
             HStack(alignment: .top, spacing: 10) {
                 ChatAvatar(size: 29)
                 VStack(alignment: .leading, spacing: 8) {
-                    if !answer.isEmpty { Text(verbatim: answer).lineSpacing(5) }
+                    if !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        ChatMarkdownView(text: answer, palette: palette).equatable()
+                    }
                     else if problem == nil { ProgressView().controlSize(.small) }
                     if let problem {
                         Text(problem).foregroundColor(palette.mute).font(.caption)
@@ -196,8 +236,9 @@ struct ChatView: View {
                             Button("放回输入框") { composer.restore(pending) }.font(.subheadline)
                         }
                     }
-                }.padding(.top, 3)
-                Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 3)
             }
         }.font(.body)
     }
@@ -260,7 +301,9 @@ struct ChatView: View {
     }
 
     private func goBack() {
+        exitDragX = 0
         typing = false
+        dismissKeyboard()
         store.leaveChat()
     }
 
@@ -311,5 +354,13 @@ private struct ChatModelsView: View {
             .navigationTitle("聊天模型").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }.presentationDetents([.medium, .large]).tint(store.palette.brand)
+    }
+}
+
+private struct InputBarMinYKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
     }
 }
