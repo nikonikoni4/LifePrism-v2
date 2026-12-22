@@ -24,6 +24,7 @@ struct HomeSnapshot: Sendable {
     let recentSevenDays: [HomeDiaryDayDot]
     let todayMoods: [MoodEntry]
     let activitySummary: ActivityDailySummary?
+    let activitySunburst: SunburstTreeResult?
     let activeCommitmentCount: Int
     let topCommitmentTitle: String?
     let coreValueCount: Int
@@ -127,6 +128,18 @@ final class HomeViewModel: ObservableObject {
 
                 // Today's Windows computer activity (read-only)
                 let activity = try? c.activity.dailySummary(dateString: today)
+                let activitySunburst: SunburstTreeResult? = {
+                    guard let segs = try? c.activity.listTimeline(startUtc: bounds.startUtc, endUtc: bounds.endUtc),
+                          let cats = try? c.activity.listCategories()
+                    else { return nil }
+                    let events = DayActivityEvent.fromSegments(segs, dateString: today)
+                    let lookup = TimeCategoryLookup(categories: cats)
+                    return SunburstTreeBuilder.build(
+                        events: events,
+                        lookup: lookup,
+                        includeIdle: false
+                    )
+                }()
 
                 // Active commitments
                 let commitments = try c.commitments.listCommitments(status: .active)
@@ -147,6 +160,7 @@ final class HomeViewModel: ObservableObject {
                     recentSevenDays: dots,
                     todayMoods: todayMoods,
                     activitySummary: activity,
+                    activitySunburst: activitySunburst,
                     activeCommitmentCount: commitments.count,
                     topCommitmentTitle: commitments.first?.content,
                     coreValueCount: universe.values.count,

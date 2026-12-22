@@ -370,22 +370,55 @@ struct HomeMoodWidgetCard: View {
     }
 }
 
-// MARK: - 3. Computer Activity Card (Read-only from Windows)
+// MARK: - 3. Computer Activity Card (Read-only from Windows, 3-layer Sunburst)
 
 struct HomeActivityWidgetCard: View {
     let summary: ActivityDailySummary?
+    let sunburst: SunburstTreeResult?
     let palette: LifePrismPalette
     let onTap: () -> Void
 
-    private var totalSeconds: Double {
-        summary?.totalSeconds ?? 0
+    @State private var focusGroupId: String?
+    @State private var inspectedNode: SunburstNode?
+
+    private var groups: [SunburstNode] {
+        sunburst?.groups ?? []
     }
 
-    private var categories: [CategoryDurationSummary] {
-        Array((summary?.categories ?? []).prefix(5))
+    private var totalSeconds: Double {
+        let treeSec = sunburst?.activeSeconds ?? 0
+        return treeSec > 0 ? treeSec : (summary?.totalSeconds ?? 0)
+    }
+
+    private var focusedHit: SunburstNodeHit? {
+        guard let fid = focusGroupId else { return nil }
+        return SunburstTreeBuilder.findNode(in: groups, targetId: fid)
+    }
+
+    private func drillToParent() {
+        guard let hit = focusedHit else {
+            focusGroupId = nil
+            inspectedNode = nil
+            return
+        }
+        if hit.ancestorIds.count <= 1 {
+            focusGroupId = nil
+        } else {
+            focusGroupId = hit.ancestorIds[hit.ancestorIds.count - 2]
+        }
+        inspectedNode = nil
     }
 
     var body: some View {
+        let activeHit = focusedHit
+        let focused = activeHit?.node
+        let rootNodes: [SunburstNode] = {
+            guard let f = focused else { return groups }
+            return f.children.isEmpty ? [f] : f.children
+        }()
+        let rootTotal = focused?.seconds ?? totalSeconds
+        let visibleRows = Array(rootNodes.prefix(5))
+
         HomeCardFrame(
             title: "电脑活动",
             systemImage: "desktopcomputer",
@@ -395,40 +428,107 @@ struct HomeActivityWidgetCard: View {
             palette: palette,
             onTap: onTap
         ) {
-            if totalSeconds > 0, !categories.isEmpty {
-                HStack(spacing: 14) {
-                    ZStack {
-                        ActivityRingCanvas(categories: categories, totalSeconds: totalSeconds, cardColor: palette.card)
-                            .frame(width: 118, height: 118)
-                        Text(DateFormatters.formatCompactClock(seconds: totalSeconds))
-                            .font(.system(size: 13, weight: .bold))
-                            .monospacedDigit()
-                            .foregroundColor(palette.ink)
-                    }
-
-                    VStack(spacing: 0) {
-                        ForEach(Array(categories.enumerated()), id: \.element.id) { idx, cat in
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(Color(lpHex: cat.color))
-                                    .frame(width: 8, height: 8)
-                                Text(cat.name)
-                                    .font(.system(size: 13))
-                                    .foregroundColor(palette.text)
-                                    .lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(DateFormatters.formatDuration(seconds: cat.durationSeconds))
-                                    .font(.system(size: 12))
-                                    .foregroundColor(palette.mute)
-                                    .monospacedDigit()
+            if totalSeconds > 0, !groups.isEmpty {
+                HStack(alignment: .center, spacing: 12) {
+                    ActivitySunburstView(
+                        rootNodes: rootNodes,
+                        totalSeconds: rootTotal,
+                        selectedId: inspectedNode?.id,
+                        isDrilled: focused != nil,
+                        palette: palette,
+                        compact: true,
+                        onTapNode: { node in
+                            inspectedNode = (inspectedNode?.id == node.id) ? nil : node
+                        },
+                        onCenterTap: {
+                            if focused != nil {
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    drillToParent()
+                                }
+                            } else if inspectedNode != nil {
+                                inspectedNode = nil
+                            } else {
+                                onTap()
                             }
-                            .padding(.vertical, 6)
-                            if idx < categories.count - 1 {
+                        }
+                    )
+                    .id(focused?.id ?? "root")
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    .frame(width: 132, height: 132)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        if let f = focused {
+                            HStack(spacing: 6) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        focusGroupId = nil
+                                        inspectedNode = nil
+                                    }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "arrow.uturn.backward")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("全部")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    .foregroundColor(palette.brand)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Capsule(style: .continuous).fill(palette.soft))
+                                }
+                                .buttonStyle(.plain)
+
+                                Text(f.name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(palette.ink)
+                                    .lineLimit(1)
+                            }
+                            .padding(.bottom, 5)
+                        }
+
+                        ForEach(Array(visibleRows.enumerated()), id: \.element.id) { idx, item in
+                            let pct = rootTotal > 0 ? (item.seconds / rootTotal) * 100.0 : 0.0
+                            let isSelected = inspectedNode?.id == item.id
+                            Button {
+                                inspectedNode = isSelected ? nil : item
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color(lpHex: item.colorHex))
+                                        .frame(width: 7.5, height: 7.5)
+                                    Text(item.name)
+                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                                        .foregroundColor(isSelected ? palette.brand : palette.text)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 4)
+                                    Text(TimeFormatting.durationCompact(item.seconds))
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(palette.mute)
+                                        .monospacedDigit()
+                                    Text(String(format: "%.0f%%", pct))
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(palette.mute.opacity(0.82))
+                                        .monospacedDigit()
+                                        .frame(width: 30, alignment: .trailing)
+                                }
+                                .padding(.vertical, 5.5)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            if idx < visibleRows.count - 1 {
                                 Divider().background(palette.line)
                             }
                         }
+
+                        if rootNodes.count > visibleRows.count {
+                            Text("还有 \(rootNodes.count - visibleRows.count) 项，点击图表查看")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(palette.mute)
+                                .padding(.top, 5)
+                        }
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.top, 2)
             } else {
@@ -454,33 +554,30 @@ struct HomeActivityWidgetCard: View {
                 .padding(.vertical, 6)
             }
         }
-    }
-}
-
-private struct ActivityRingCanvas: View {
-    let categories: [CategoryDurationSummary]
-    let totalSeconds: Double
-    let cardColor: Color
-
-    var body: some View {
-        Canvas { context, size in
-            let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let outerR = min(size.width, size.height) * 0.48
-            let innerR = outerR * 0.52
-            guard totalSeconds > 0 else { return }
-
-            var startAngle = -Double.pi / 2
-            for cat in categories {
-                let sweep = max(0.03, (cat.durationSeconds / totalSeconds) * Double.pi * 2)
-                let endAngle = startAngle + sweep
-                var path = Path()
-                path.addArc(center: center, radius: outerR, startAngle: .radians(startAngle), endAngle: .radians(endAngle), clockwise: false)
-                path.addArc(center: center, radius: innerR, startAngle: .radians(endAngle), endAngle: .radians(startAngle), clockwise: true)
-                path.closeSubpath()
-                context.fill(path, with: .color(Color(lpHex: cat.color)))
-                context.stroke(path, with: .color(cardColor), lineWidth: 1.5)
-                startAngle = endAngle
-            }
+        .sheet(item: $inspectedNode) { node in
+            SunburstNodeDetailSheet(
+                node: node,
+                viewTotalSeconds: rootTotal,
+                dayTotalSeconds: totalSeconds,
+                isCurrentFocus: focused?.id == node.id,
+                palette: palette,
+                leafActionLabel: "前往概览",
+                onDismiss: {
+                    inspectedNode = nil
+                },
+                onDrill: { target in
+                    inspectedNode = nil
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        focusGroupId = target.id
+                    }
+                },
+                onJumpToBars: {
+                    inspectedNode = nil
+                    onTap()
+                }
+            )
+            .presentationDetents([.fraction(0.48), .large])
+            .presentationDragIndicator(.visible)
         }
     }
 }

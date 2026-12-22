@@ -279,11 +279,12 @@ private enum SunburstMath {
 
     static func computeLayout(
         rootNodes: [SunburstNode],
-        side: CGFloat
+        side: CGFloat,
+        compact: Bool = false
     ) -> (arcs: [SunburstArcLayout], depth: Int, rStart: CGFloat, ringWidth: CGFloat) {
         let depth = max(1, SunburstTreeBuilder.maxDepth(of: rootNodes))
-        let rStart = side * 0.145
-        let rEnd = side * 0.472
+        let rStart = side * (compact ? 0.21 : 0.145)
+        let rEnd = side * (compact ? 0.49 : 0.472)
         let ringWidth = max(1, (rEnd - rStart) / CGFloat(depth))
         var arcs: [SunburstArcLayout] = []
 
@@ -452,6 +453,7 @@ struct ActivitySunburstView: View {
     let selectedId: String?
     let isDrilled: Bool
     let palette: LifePrismPalette
+    var compact: Bool = false
     let onTapNode: (SunburstNode) -> Void
     let onCenterTap: () -> Void
 
@@ -466,11 +468,14 @@ struct ActivitySunburstView: View {
         let ancestors = selectedAncestors
         let hasSelection = !ancestors.isEmpty
         let parts = SunburstMath.centerDurationParts(totalSeconds)
+        let separatorWidth: CGFloat = compact ? 1.25 : 2.0
+        let selectedStrokeWidth: CGFloat = compact ? 1.8 : 2.4
+        let maxCornerRadius: CGFloat = compact ? 2.5 : 4.0
 
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
             let center = CGPoint(x: geo.size.width / 2.0, y: geo.size.height / 2.0)
-            let layout = SunburstMath.computeLayout(rootNodes: rootNodes, side: side)
+            let layout = SunburstMath.computeLayout(rootNodes: rootNodes, side: side, compact: compact)
 
             ZStack {
                 Canvas { context, _ in
@@ -484,7 +489,8 @@ struct ActivitySunburstView: View {
                             rInner: arc.rInner,
                             rOuter: arc.rOuter,
                             startAngle: arc.startAngle,
-                            endAngle: arc.endAngle
+                            endAngle: arc.endAngle,
+                            maxCornerRadius: maxCornerRadius
                         )
                         let baseColor = Color(lpHex: arc.node.colorHex)
                         context.fill(path, with: .color(baseColor.opacity(isActive ? 1.0 : 0.28)))
@@ -494,7 +500,7 @@ struct ActivitySunburstView: View {
                             context.stroke(
                                 path,
                                 with: .color(palette.card),
-                                style: StrokeStyle(lineWidth: 2, lineJoin: .round)
+                                style: StrokeStyle(lineWidth: separatorWidth, lineJoin: .round)
                             )
                         }
                     }
@@ -506,36 +512,39 @@ struct ActivitySunburstView: View {
                             rInner: sel.rInner,
                             rOuter: sel.rOuter,
                             startAngle: sel.startAngle,
-                            endAngle: sel.endAngle
+                            endAngle: sel.endAngle,
+                            maxCornerRadius: maxCornerRadius
                         )
                         context.stroke(
                             selPath,
                             with: .color(palette.ink),
-                            style: StrokeStyle(lineWidth: 2.4, lineJoin: .round)
+                            style: StrokeStyle(lineWidth: selectedStrokeWidth, lineJoin: .round)
                         )
                     }
 
-                    // 3. Radial labels (min angle 10 deg, truncated at 5 chars + ellipsis)
-                    let fontSize: CGFloat = layout.depth >= 3 ? (layout.ringWidth < 34 ? 8.8 : 9.6) : 10.5
-                    for arc in layout.arcs where arc.span >= SunburstMath.minLabelAngleRad && layout.ringWidth >= 22 {
-                        let isActive = !hasSelection || ancestors.contains(arc.id)
-                        let rMid = (arc.rInner + arc.rOuter) / 2.0
-                        let pt = SunburstMath.polar(center: center, radius: rMid, angle: arc.midAngle)
-                        var deg = arc.midAngle * 180.0 / Double.pi
-                        if deg > 90.0 && deg < 270.0 { deg += 180.0 }
-                        if deg <= -90.0 && deg > -270.0 { deg += 180.0 }
+                    // 3. Radial labels (full mode only; min angle 10 deg, truncated at 5 chars + ellipsis)
+                    if !compact {
+                        let fontSize: CGFloat = layout.depth >= 3 ? (layout.ringWidth < 34 ? 8.8 : 9.6) : 10.5
+                        for arc in layout.arcs where arc.span >= SunburstMath.minLabelAngleRad && layout.ringWidth >= 22 {
+                            let isActive = !hasSelection || ancestors.contains(arc.id)
+                            let rMid = (arc.rInner + arc.rOuter) / 2.0
+                            let pt = SunburstMath.polar(center: center, radius: rMid, angle: arc.midAngle)
+                            var deg = arc.midAngle * 180.0 / Double.pi
+                            if deg > 90.0 && deg < 270.0 { deg += 180.0 }
+                            if deg <= -90.0 && deg > -270.0 { deg += 180.0 }
 
-                        let labelText = Text(SunburstMath.truncatedLabel(arc.node.name))
-                            .font(.system(size: fontSize, weight: .semibold))
-                            .foregroundColor(
-                                SunburstMath.contrastTextColor(forHex: arc.node.colorHex)
-                                    .opacity(isActive ? 1.0 : 0.28)
-                            )
-                        let resolved = context.resolve(labelText)
-                        context.drawLayer { layer in
-                            layer.translateBy(x: pt.x, y: pt.y)
-                            layer.rotate(by: .degrees(deg))
-                            layer.draw(resolved, at: .zero, anchor: .center)
+                            let labelText = Text(SunburstMath.truncatedLabel(arc.node.name))
+                                .font(.system(size: fontSize, weight: .semibold))
+                                .foregroundColor(
+                                    SunburstMath.contrastTextColor(forHex: arc.node.colorHex)
+                                        .opacity(isActive ? 1.0 : 0.28)
+                                )
+                            let resolved = context.resolve(labelText)
+                            context.drawLayer { layer in
+                                layer.translateBy(x: pt.x, y: pt.y)
+                                layer.rotate(by: .degrees(deg))
+                                layer.draw(resolved, at: .zero, anchor: .center)
+                            }
                         }
                     }
                 }
@@ -562,25 +571,34 @@ struct ActivitySunburstView: View {
 
                 // Interactive Center Readout / Back Button
                 Button(action: onCenterTap) {
-                    VStack(spacing: 1) {
-                        Text(parts.number)
-                            .font(.system(size: max(12, side * 0.068), weight: .bold, design: .monospaced))
-                            .foregroundColor(palette.ink)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                        Text(parts.unit)
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(palette.mute)
-                        if isDrilled {
-                            Text("点此返回")
-                                .font(.system(size: 9.2, weight: .semibold))
-                                .foregroundColor(palette.brand)
-                                .padding(.top, 1)
+                    if compact && isDrilled {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: max(12, side * 0.12), weight: .semibold))
+                            .foregroundColor(palette.brand)
+                            .frame(width: layout.rStart * 1.84, height: layout.rStart * 1.84)
+                            .background(Circle().fill(palette.soft.opacity(0.85)))
+                            .contentShape(Circle())
+                    } else {
+                        VStack(spacing: compact ? 0 : 1) {
+                            Text(parts.number)
+                                .font(.system(size: max(11, side * (compact ? 0.105 : 0.068)), weight: .bold, design: .monospaced))
+                                .foregroundColor(palette.ink)
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                            Text(parts.unit)
+                                .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
+                                .foregroundColor(palette.mute)
+                            if isDrilled && !compact {
+                                Text("点此返回")
+                                    .font(.system(size: 9.2, weight: .semibold))
+                                    .foregroundColor(palette.brand)
+                                    .padding(.top, 1)
+                            }
                         }
+                        .frame(width: layout.rStart * 1.88, height: layout.rStart * 1.88)
+                        .contentShape(Circle())
                     }
-                    .frame(width: layout.rStart * 1.88, height: layout.rStart * 1.88)
-                    .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isDrilled ? "返回上一级" : "当前总时长 \(parts.number)\(parts.unit)")
@@ -600,6 +618,7 @@ struct SunburstNodeDetailSheet: View {
     let dayTotalSeconds: Double
     let isCurrentFocus: Bool
     let palette: LifePrismPalette
+    var leafActionLabel: String = "查看时段分布"
     let onDismiss: () -> Void
     let onDrill: (SunburstNode) -> Void
     let onJumpToBars: () -> Void
@@ -770,7 +789,7 @@ struct SunburstNodeDetailSheet: View {
                         .buttonStyle(.plain)
                     } else {
                         Button(action: onJumpToBars) {
-                            Text("查看时段分布")
+                            Text(leafActionLabel)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundColor(palette.onBrand)
                                 .frame(maxWidth: .infinity)

@@ -257,6 +257,7 @@ struct HomeView: View {
         case .activitySunburst:
             HomeActivityWidgetCard(
                 summary: snapshot.activitySummary,
+                sunburst: snapshot.activitySunburst,
                 palette: palette,
                 onTap: {
                     store.push(.timeOverview(date: snapshot.todayKey), in: .home)
