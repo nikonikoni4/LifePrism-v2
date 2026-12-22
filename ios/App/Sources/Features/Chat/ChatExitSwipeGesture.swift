@@ -9,6 +9,38 @@ func copyTextToPasteboard(_ text: String) {
     UIImpactFeedbackGenerator(style: .light).impactOccurred()
 }
 
+/// Reference holder that reads the chat input bar's current window `minY` lazily on touch,
+/// avoiding `GeometryReader` preference `@State` updates during keyboard animations.
+final class ChatInputBarBoundsRef {
+    weak var anchorView: UIView?
+
+    @MainActor
+    var windowMinY: CGFloat {
+        guard let view = anchorView, view.window != nil else { return 0 }
+        return view.convert(view.bounds, to: nil).minY
+    }
+}
+
+struct ChatInputBarFrameAnchor: UIViewRepresentable {
+    let boundsRef: ChatInputBarBoundsRef
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        boundsRef.anchorView = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        boundsRef.anchorView = uiView
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: ()) {
+        // Weak reference clears automatically on deallocation; keep anchor decoupled if view leaves hierarchy.
+    }
+}
+
 /// UIKit pan gesture installer for `ChatView` enabling smooth left-to-right swipe-to-exit
 /// from either the left screen edge or the message canvas without being swallowed by `UIScrollView`.
 final class ChatExitSwipeController: UIViewController, UIGestureRecognizerDelegate {
@@ -24,7 +56,7 @@ final class ChatExitSwipeController: UIViewController, UIGestureRecognizerDelega
             }
         }
     }
-    var excludedBottomMinY: CGFloat = 0
+    weak var inputBarBounds: ChatInputBarBoundsRef?
     var onDragChanged: (CGFloat) -> Void = { _ in }
     var onCommitExit: () -> Void = {}
     var onDragCancelled: () -> Void = {}
@@ -124,6 +156,7 @@ final class ChatExitSwipeController: UIViewController, UIGestureRecognizerDelega
     }
 
     private func isInsideExcludedBottomArea(_ recognizer: UIGestureRecognizer) -> Bool {
+        let excludedBottomMinY = inputBarBounds?.windowMinY ?? 0
         guard excludedBottomMinY > 0 else { return false }
         let windowY: CGFloat
         if let pan = recognizer as? UIPanGestureRecognizer {
@@ -257,7 +290,7 @@ final class ChatExitSwipeController: UIViewController, UIGestureRecognizerDelega
 
 struct ChatExitSwipeAnchor: UIViewControllerRepresentable {
     let isEnabled: Bool
-    let excludedBottomMinY: CGFloat
+    let inputBarBounds: ChatInputBarBoundsRef
     let onDragChanged: (CGFloat) -> Void
     let onCommitExit: () -> Void
     let onDragCancelled: () -> Void
@@ -280,7 +313,7 @@ struct ChatExitSwipeAnchor: UIViewControllerRepresentable {
     }
 
     private func apply(to controller: ChatExitSwipeController) {
-        controller.excludedBottomMinY = excludedBottomMinY
+        controller.inputBarBounds = inputBarBounds
         controller.onDragChanged = onDragChanged
         controller.onCommitExit = onCommitExit
         controller.onDragCancelled = onDragCancelled

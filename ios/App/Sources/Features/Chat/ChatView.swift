@@ -14,7 +14,7 @@ struct ChatView: View {
     @State private var following = true
     @State private var holding = false
     @State private var exitDragX: CGFloat = 0
-    @State private var inputBarMinY: CGFloat = 0
+    @State private var inputBarBounds = ChatInputBarBoundsRef()
     @FocusState private var typing: Bool
 
     private var id: String { store.activeChatSessionID }
@@ -39,9 +39,9 @@ struct ChatView: View {
             conversation
             inputBar
                 .background(
-                    GeometryReader { geo in
-                        Color.clear.preference(key: InputBarMinYKey.self, value: geo.frame(in: .global).minY)
-                    }
+                    ChatInputBarFrameAnchor(boundsRef: inputBarBounds)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 )
         }
         .background(palette.paper.ignoresSafeArea())
@@ -50,7 +50,7 @@ struct ChatView: View {
         .background(
             ChatExitSwipeAnchor(
                 isEnabled: store.isChatRoot && !voice.isVisible && !holding && !modelsOpen,
-                excludedBottomMinY: inputBarMinY,
+                inputBarBounds: inputBarBounds,
                 onDragChanged: { dx in exitDragX = dx },
                 onCommitExit: { goBack() },
                 onDragCancelled: {
@@ -63,7 +63,6 @@ struct ChatView: View {
             .allowsHitTesting(false)
             .accessibilityHidden(true)
         )
-        .onPreferenceChange(InputBarMinYKey.self) { inputBarMinY = $0 }
         .foregroundColor(palette.ink)
         .tint(palette.brand)
         .toolbar(.hidden, for: .navigationBar)
@@ -158,6 +157,7 @@ struct ChatView: View {
                     .background(
                         ZStack {
                             ContinuousLongPressSurface(
+                                minimumPressDuration: 0.22,
                                 onTap: { typing = false },
                                 onLongPressBegin: { holding = true; voice.beginHold(store: store) },
                                 onCancelZoneChanged: { voice.setCancelZone($0) },
@@ -193,7 +193,11 @@ struct ChatView: View {
                     if following { proxy.scrollTo("bottom", anchor: .bottom) }
                 }
                 .onChange(of: bounds.size.height) { _ in
-                    if following { proxy.scrollTo("bottom", anchor: .bottom) }
+                    if following {
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                    }
                 }
             }
         }
@@ -244,7 +248,11 @@ struct ChatView: View {
     }
 
     private var inputBar: some View {
-        VStack(spacing: 6) {
+        let voiceMode = composer.voiceMode
+        let hasInput = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty
+        let showSend = composer.running || (!voiceMode && hasInput)
+
+        return VStack(spacing: 6) {
             if current?.hasKey != true {
                 Button(current == nil ? "选择聊天模型后即可发送 ›" : "补充 API Key 后即可发送 ›") { modelsOpen = true }
                     .font(.subheadline)
@@ -255,31 +263,51 @@ struct ChatView: View {
                 }).padding(.horizontal, 8).padding(.vertical, 4).frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack(alignment: .bottom, spacing: 4) {
-                Button {
-                    composer.voiceMode.toggle()
-                    typing = !composer.voiceMode
-                } label: {
-                    Image(systemName: composer.voiceMode ? "keyboard" : "waveform")
-                        .font(.system(size: 21)).frame(width: 44, height: 44)
-                }.accessibilityLabel(composer.voiceMode ? "切换到键盘输入" : "切换到语音输入")
-                if composer.voiceMode {
-                    Text("长按输入语音").font(.body.weight(.semibold))
+                Button(action: toggleVoiceMode) {
+                    ZStack {
+                        Image(systemName: "waveform")
+                            .opacity(voiceMode ? 0 : 1)
+                        Image(systemName: "keyboard")
+                            .opacity(voiceMode ? 1 : 0)
+                    }
+                    .font(.system(size: 21))
+                    .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(voiceMode ? "切换到键盘输入" : "切换到语音输入")
+
+                ZStack {
+                    TextField("和小屿聊聊…", text: draft, axis: .vertical)
+                        .lineLimit(1...5)
+                        .focused($typing)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: 44)
+                        .frame(maxHeight: voiceMode ? 44 : nil, alignment: .top)
+                        .clipped()
+                        .opacity(voiceMode ? 0 : 1)
+                        .accessibilityHidden(voiceMode)
+
+                    Text("长按输入语音")
+                        .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(palette.soft, in: Capsule())
+                        .contentShape(Rectangle())
                         .overlay(ContinuousLongPressSurface(
+                            longPressEnabled: voiceMode,
+                            isInteractive: voiceMode,
+                            minimumPressDuration: 0.15,
                             onTap: { store.showToast("按住说话，松手结束") },
                             onLongPressBegin: { voice.beginHold(store: store) },
                             onCancelZoneChanged: { voice.setCancelZone($0) },
                             onLongPressEnd: { voice.finishHold(cancelled: $0, store: store) }
                         ))
-                } else {
-                    TextField("和小屿聊聊…", text: draft, axis: .vertical)
-                        .lineLimit(1...5).focused($typing).padding(.vertical, 10)
-                        .frame(minHeight: 44)
+                        .opacity(voiceMode ? 1 : 0)
+                        .allowsHitTesting(voiceMode)
+                        .accessibilityHidden(!voiceMode)
                 }
+
                 ChatPhotoButton(store: store, composer: composer, session: id).id(id)
-                let hasInput = !draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !photos.isEmpty
-                if composer.running || (!composer.voiceMode && hasInput) {
+
+                if showSend {
                     let enabled = !composer.preparing && current?.hasKey == true && loaded == id && !loadFailed
                     Button {
                         if composer.running { composer.stop() }
@@ -293,11 +321,29 @@ struct ChatView: View {
                     }
                     .disabled(!composer.running && !enabled)
                     .accessibilityLabel(composer.running ? "停止回复" : "发送消息")
+                    .transition(.identity)
                 }
             }
+            .animation(nil, value: voiceMode)
+            .animation(nil, value: showSend)
             .padding(4).background(palette.card, in: RoundedRectangle(cornerRadius: 27))
-            .overlay(RoundedRectangle(cornerRadius: 27).stroke(typing ? palette.brand.opacity(0.5) : palette.line))
+            .overlay(RoundedRectangle(cornerRadius: 27).stroke(typing && !voiceMode ? palette.brand.opacity(0.5) : palette.line))
         }.padding(.horizontal, 14).padding(.vertical, 10)
+    }
+
+    private func toggleVoiceMode() {
+        let toVoice = !composer.voiceMode
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            composer.voiceMode = toVoice
+        }
+        if toVoice {
+            typing = false
+            dismissKeyboard()
+        } else {
+            typing = true
+        }
     }
 
     private func goBack() {
@@ -354,13 +400,5 @@ private struct ChatModelsView: View {
             .navigationTitle("聊天模型").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }.presentationDetents([.medium, .large]).tint(store.palette.brand)
-    }
-}
-
-private struct InputBarMinYKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        let next = nextValue()
-        if next > 0 { value = next }
     }
 }

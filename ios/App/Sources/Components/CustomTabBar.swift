@@ -81,7 +81,7 @@ struct CustomTabBar: View {
 
             ContinuousLongPressSurface(
                 longPressEnabled: centerLongPressEnabled,
-                minimumPressDuration: 0.35,
+                minimumPressDuration: 0.22,
                 cancelThresholdPoints: 64,
                 onTap: {
                     store.selectTab(.chat)

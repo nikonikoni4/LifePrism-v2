@@ -26,10 +26,15 @@ struct RootTabView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            isKeyboardVisible = true
+            // Chat hides CustomTabBar unconditionally, so avoid triggering full RootTabView rebuilds during chat keyboard animations.
+            if store.selectedTab != .chat && !isKeyboardVisible {
+                isKeyboardVisible = true
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            isKeyboardVisible = false
+            if isKeyboardVisible {
+                isKeyboardVisible = false
+            }
         }
     }
 

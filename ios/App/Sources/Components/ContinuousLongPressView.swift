@@ -2,13 +2,14 @@ import SwiftUI
 import UIKit
 
 /// Transparent UIKit overlay recognizer guaranteeing a single press takes strictly one path:
-/// - Short tap (< 0.35s) fires `onTap` without starting audio.
-/// - Hold (>= 0.35s) fires `onLongPressBegin`, continuously tracks upward finger drag
+/// - Short tap (< `minimumPressDuration`) fires `onTap` without starting audio.
+/// - Hold (>= `minimumPressDuration`) fires `onLongPressBegin`, continuously tracks upward finger drag
 ///   (passing `isInCancelZone = (startY - currentY >= cancelThresholdPoints)`), and finishes
 ///   with `onLongPressEnd(cancelled:)` without ever triggering `onTap`.
-/// Used on both the Home bottom-center "聊天" pod AND the full Chat canvas.
+/// Used on the Home bottom-center "聊天" pod, the full Chat canvas, and the Chat voice hold bar.
 struct ContinuousLongPressSurface: UIViewRepresentable {
     let longPressEnabled: Bool
+    let isInteractive: Bool
     let minimumPressDuration: TimeInterval
     let cancelThresholdPoints: CGFloat
     let onTap: (() -> Void)?
@@ -18,7 +19,8 @@ struct ContinuousLongPressSurface: UIViewRepresentable {
 
     init(
         longPressEnabled: Bool = true,
-        minimumPressDuration: TimeInterval = 0.35,
+        isInteractive: Bool = true,
+        minimumPressDuration: TimeInterval = 0.22,
         cancelThresholdPoints: CGFloat = 64,
         onTap: (() -> Void)? = nil,
         onLongPressBegin: @escaping () -> Void,
@@ -26,6 +28,7 @@ struct ContinuousLongPressSurface: UIViewRepresentable {
         onLongPressEnd: @escaping (Bool) -> Void
     ) {
         self.longPressEnabled = longPressEnabled
+        self.isInteractive = isInteractive
         self.minimumPressDuration = minimumPressDuration
         self.cancelThresholdPoints = cancelThresholdPoints
         self.onTap = onTap
@@ -41,7 +44,7 @@ struct ContinuousLongPressSurface: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
         view.backgroundColor = .clear
-        view.isUserInteractionEnabled = true
+        view.isUserInteractionEnabled = isInteractive
 
         let longPress = UILongPressGestureRecognizer(
             target: context.coordinator,
@@ -50,7 +53,7 @@ struct ContinuousLongPressSurface: UIViewRepresentable {
         longPress.minimumPressDuration = minimumPressDuration
         longPress.allowableMovement = 20
         longPress.cancelsTouchesInView = true
-        longPress.isEnabled = longPressEnabled
+        longPress.isEnabled = isInteractive && longPressEnabled
         view.addGestureRecognizer(longPress)
         context.coordinator.longPressRecognizer = longPress
 
@@ -59,10 +62,9 @@ struct ContinuousLongPressSurface: UIViewRepresentable {
             action: #selector(Coordinator.handleTap(_:))
         )
         tap.cancelsTouchesInView = false
-        tap.isEnabled = (onTap != nil)
-        if longPressEnabled {
-            tap.require(toFail: longPress)
-        }
+        tap.isEnabled = isInteractive && (onTap != nil)
+        // Always wire failure requirement so toggling `longPressEnabled` dynamically never leaks taps.
+        tap.require(toFail: longPress)
         view.addGestureRecognizer(tap)
         context.coordinator.tapRecognizer = tap
 
@@ -71,9 +73,10 @@ struct ContinuousLongPressSurface: UIViewRepresentable {
 
     func updateUIView(_ uiView: UIView, context: Context) {
         context.coordinator.parent = self
-        context.coordinator.longPressRecognizer?.isEnabled = longPressEnabled
+        uiView.isUserInteractionEnabled = isInteractive
+        context.coordinator.longPressRecognizer?.isEnabled = isInteractive && longPressEnabled
         context.coordinator.longPressRecognizer?.minimumPressDuration = minimumPressDuration
-        context.coordinator.tapRecognizer?.isEnabled = (onTap != nil)
+        context.coordinator.tapRecognizer?.isEnabled = isInteractive && (onTap != nil)
     }
 
     final class Coordinator: NSObject {
