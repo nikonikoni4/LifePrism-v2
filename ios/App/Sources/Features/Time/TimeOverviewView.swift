@@ -21,6 +21,8 @@ struct TimeOverviewView: View {
     // Filters & Drilldown
     @State private var selectedFilterId: String = ""
     @State private var focusGroupId: String?
+    @State private var inspectedNode: SunburstNode?
+    @State private var scrollToBarsTrigger: Int = 0
     @State private var selectedBarIndex: Int?
     @State private var expandedRankKeys: Set<String> = []
     @State private var showingDatePicker = false
@@ -65,25 +67,6 @@ struct TimeOverviewView: View {
 
     // MARK: - Overview Aggregation Models
 
-    private struct OverviewSubGroup: Identifiable {
-        let id: String
-        let rawId: String
-        let name: String
-        let colorHex: String
-        let seconds: Double
-        let entries: [DayActivityEvent]
-    }
-
-    private struct OverviewGroup: Identifiable {
-        let id: String
-        let rawId: String
-        let name: String
-        let colorHex: String
-        let seconds: Double
-        let entries: [DayActivityEvent]
-        let children: [OverviewSubGroup]
-    }
-
     private struct RankEntry: Identifiable {
         let id: String
         let name: String
@@ -94,13 +77,12 @@ struct TimeOverviewView: View {
     private struct OverviewModel {
         let activeTotal: Double
         let filteredSeconds: Double
-        let groups: [OverviewGroup]
+        let groups: [SunburstNode]
         let topApps: [RankEntry]
         let topTitles: [RankEntry]
     }
 
     private var model: OverviewModel {
-        let activeTotal = dayEvents.reduce(0.0) { $0 + $1.durationSec }
         let filteredSec = dayEvents
             .filter { ev in
                 guard let f = activeFilter else { return true }
@@ -108,57 +90,21 @@ struct TimeOverviewView: View {
             }
             .reduce(0.0) { $0 + $1.durationSec }
 
-        var catBuckets: [String: (name: String, color: String, sec: Double, entries: [DayActivityEvent], subs: [String: (name: String, color: String, sec: Double, entries: [DayActivityEvent])])] = [:]
+        let tree = SunburstTreeBuilder.build(
+            events: dayEvents,
+            lookup: categoryLookup,
+            includeIdle: false
+        )
+        let activeTotal = tree.activeSeconds
+
         var appTotals: [String: Double] = [:]
         var titleTotals: [String: Double] = [:]
-
         for ev in dayEvents {
             appTotals[ev.app, default: 0] += ev.durationSec
             if !ev.title.isEmpty {
                 titleTotals[ev.title, default: 0] += ev.durationSec
             }
-
-            let cid = ev.categoryId ?? "__uncat__"
-            let cInfo = ev.categoryId.flatMap { categoryLookup.info(for: $0) }
-            let cName = cInfo?.name ?? ev.categoryName
-            let cColor = cInfo?.color ?? "#94A3B8"
-
-            var bucket = catBuckets[cid] ?? (name: cName, color: cColor, sec: 0, entries: [], subs: [:])
-            bucket.sec += ev.durationSec
-            bucket.entries.append(ev)
-
-            let sid = ev.subcategoryId ?? "__sub_other__"
-            let sInfo = ev.subcategoryId.flatMap { categoryLookup.info(for: $0) }
-            let sName = sInfo?.name ?? ev.subcategoryName ?? "其他"
-            let sColor = sInfo?.color ?? cColor
-            var subBucket = bucket.subs[sid] ?? (name: sName, color: sColor, sec: 0, entries: [])
-            subBucket.sec += ev.durationSec
-            subBucket.entries.append(ev)
-            bucket.subs[sid] = subBucket
-
-            catBuckets[cid] = bucket
         }
-
-        let groups = catBuckets.map { cid, b in
-            OverviewGroup(
-                id: "cat:\(cid)",
-                rawId: cid,
-                name: b.name,
-                colorHex: b.color,
-                seconds: b.sec,
-                entries: b.entries,
-                children: b.subs.map { sid, sb in
-                    OverviewSubGroup(
-                        id: "cat:\(cid)-sub:\(sid)",
-                        rawId: sid,
-                        name: sb.name,
-                        colorHex: sb.color,
-                        seconds: sb.sec,
-                        entries: sb.entries
-                    )
-                }.sorted { $0.seconds > $1.seconds }
-            )
-        }.sorted { $0.seconds > $1.seconds }
 
         func rank(_ map: [String: Double]) -> [RankEntry] {
             map.map { name, sec in
@@ -173,57 +119,31 @@ struct TimeOverviewView: View {
         return OverviewModel(
             activeTotal: activeTotal,
             filteredSeconds: filteredSec,
-            groups: groups,
+            groups: tree.groups,
             topApps: rank(appTotals),
             topTitles: rank(titleTotals)
         )
     }
 
-    private struct OverviewSeriesItem: Identifiable {
-        let id: String
-        let name: String
-        let colorHex: String
-        let seconds: Double
-        let entries: [DayActivityEvent]
-    }
-
-    private struct FocusedChartNode {
-        let id: String
-        let name: String
-        let colorHex: String
-        let seconds: Double
-        let entries: [DayActivityEvent]
-        let ringItems: [OverviewSeriesItem]
-    }
-
-    private func resolveFocusedNode(in groups: [OverviewGroup]) -> FocusedChartNode? {
+    private func resolveFocusedHit(in groups: [SunburstNode]) -> SunburstNodeHit? {
         guard let fid = focusGroupId else { return nil }
-        for g in groups {
-            if g.id == fid {
-                let items: [OverviewSeriesItem] = g.children.isEmpty
-                    ? [OverviewSeriesItem(id: g.id, name: g.name, colorHex: g.colorHex, seconds: g.seconds, entries: g.entries)]
-                    : g.children.map { OverviewSeriesItem(id: $0.id, name: $0.name, colorHex: $0.colorHex, seconds: $0.seconds, entries: $0.entries) }
-                return FocusedChartNode(
-                    id: g.id,
-                    name: g.name,
-                    colorHex: g.colorHex,
-                    seconds: g.seconds,
-                    entries: g.entries,
-                    ringItems: items
-                )
-            }
-            if let sub = g.children.first(where: { $0.id == fid }) {
-                return FocusedChartNode(
-                    id: sub.id,
-                    name: sub.name,
-                    colorHex: sub.colorHex,
-                    seconds: sub.seconds,
-                    entries: sub.entries,
-                    ringItems: [OverviewSeriesItem(id: sub.id, name: sub.name, colorHex: sub.colorHex, seconds: sub.seconds, entries: sub.entries)]
-                )
-            }
+        return SunburstTreeBuilder.findNode(in: groups, targetId: fid)
+    }
+
+    private func drillToParent(in groups: [SunburstNode]) {
+        guard let hit = resolveFocusedHit(in: groups) else {
+            focusGroupId = nil
+            inspectedNode = nil
+            selectedBarIndex = nil
+            return
         }
-        return nil
+        if hit.ancestorIds.count <= 1 {
+            focusGroupId = nil
+        } else {
+            focusGroupId = hit.ancestorIds[hit.ancestorIds.count - 2]
+        }
+        inspectedNode = nil
+        selectedBarIndex = nil
     }
 
     // MARK: - Body
@@ -243,31 +163,38 @@ struct TimeOverviewView: View {
                         .padding(18)
                 }
             } else {
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        summaryCard
-                        distributionCard
-                        rankingCard(
-                            title: "常用应用",
-                            icon: "app.dashed",
-                            accentHex: "#5b8ff9",
-                            items: model.topApps,
-                            prefix: "app"
-                        )
-                        rankingCard(
-                            title: "常用窗口",
-                            icon: "macwindow",
-                            accentHex: "#fa8c16",
-                            items: model.topTitles,
-                            prefix: "title"
-                        )
+                ScrollViewReader { scrollProxy in
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 14) {
+                            summaryCard
+                            distributionCard
+                            rankingCard(
+                                title: "常用应用",
+                                icon: "app.dashed",
+                                accentHex: "#5b8ff9",
+                                items: model.topApps,
+                                prefix: "app"
+                            )
+                            rankingCard(
+                                title: "常用窗口",
+                                icon: "macwindow",
+                                accentHex: "#fa8c16",
+                                items: model.topTitles,
+                                prefix: "title"
+                            )
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.top, 12)
+                        .padding(.bottom, 28)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
-                    .padding(.bottom, 28)
-                }
-                .refreshable {
-                    await loadOverviewData()
+                    .refreshable {
+                        await loadOverviewData()
+                    }
+                    .onChange(of: scrollToBarsTrigger) { _ in
+                        withAnimation(.easeOut(duration: 0.28)) {
+                            scrollProxy.scrollTo("twoHourBarsSection", anchor: .center)
+                        }
+                    }
                 }
             }
         }
@@ -279,6 +206,7 @@ struct TimeOverviewView: View {
         }
         .onChange(of: selectedDate) { _ in
             focusGroupId = nil
+            inspectedNode = nil
             selectedBarIndex = nil
             expandedRankKeys.removeAll()
         }
@@ -655,7 +583,7 @@ struct TimeOverviewView: View {
         .background(cardBackground)
     }
 
-    // MARK: - Card 2: Sunburst Drilldown + 12-Slot 2-Hour Stacked Bar Chart
+    // MARK: - Card 2: 3-Layer Sunburst + Detail Sheet + 12-Slot 2-Hour Stacked Bar Chart
 
     private var distributionCard: some View {
         let ov = model
@@ -668,27 +596,38 @@ struct TimeOverviewView: View {
                     .padding(.vertical, 28)
                     .background(cardBackground)
             } else {
-                let focused = resolveFocusedNode(in: ov.groups)
-                let legendItems: [OverviewSeriesItem] = focused?.ringItems
-                    ?? ov.groups.map { OverviewSeriesItem(id: $0.id, name: $0.name, colorHex: $0.colorHex, seconds: $0.seconds, entries: $0.entries) }
+                let focusedHit = resolveFocusedHit(in: ov.groups)
+                let focused = focusedHit?.node
+                let rootNodes: [SunburstNode] = {
+                    guard let f = focused else { return ov.groups }
+                    return f.children.isEmpty ? [f] : f.children
+                }()
+                let rootTotal = focused?.seconds ?? ov.activeTotal
+                let visibleDepth = max(1, SunburstTreeBuilder.maxDepth(of: rootNodes))
 
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(focused?.name ?? "时间概览")
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundColor(palette.ink)
-                            Text(focused.map { "「\($0.name)」的时间分布" } ?? "活动分类与全天时间分布")
-                                .font(.system(size: 12.5))
-                                .foregroundColor(palette.mute)
+                            Text(
+                                focused.map { "「\($0.name)」的 \(visibleDepth) 层分布" }
+                                    ?? "主分类 › 子分类 › 应用（最多 3 层）"
+                            )
+                            .font(.system(size: 12.5))
+                            .foregroundColor(palette.mute)
                         }
                         Spacer()
                         if focused != nil {
                             Button {
-                                focusGroupId = nil
-                                selectedBarIndex = nil
+                                withAnimation(.easeInOut(duration: 0.22)) {
+                                    focusGroupId = nil
+                                    inspectedNode = nil
+                                    selectedBarIndex = nil
+                                }
                             } label: {
-                                Label("返回", systemImage: "arrow.uturn.backward")
+                                Label("返回根", systemImage: "arrow.uturn.backward")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(palette.brand)
                                     .padding(.horizontal, 10)
@@ -699,14 +638,75 @@ struct TimeOverviewView: View {
                         }
                     }
 
-                    // Legend Pills
+                    // Breadcrumb navigation when drilled down
+                    if let hit = focusedHit, let f = focused {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 5) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        focusGroupId = nil
+                                        inspectedNode = nil
+                                        selectedBarIndex = nil
+                                    }
+                                } label: {
+                                    Text("全部")
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .foregroundColor(palette.ink)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 4)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(palette.base)
+                                                .overlay(
+                                                    Capsule(style: .continuous)
+                                                        .stroke(palette.line, lineWidth: 0.8)
+                                                )
+                                        )
+                                }
+                                .buttonStyle(.plain)
+
+                                ForEach(Array(hit.ancestorIds.enumerated()), id: \.offset) { idx, ancId in
+                                    let isLast = idx == hit.ancestorIds.count - 1
+                                    let label = idx < f.path.count ? f.path[idx] : f.name
+                                    Text("›")
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(palette.mute)
+                                    Button {
+                                        guard !isLast else { return }
+                                        withAnimation(.easeInOut(duration: 0.22)) {
+                                            focusGroupId = ancId
+                                            inspectedNode = nil
+                                            selectedBarIndex = nil
+                                        }
+                                    } label: {
+                                        Text(label)
+                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .foregroundColor(isLast ? palette.brand : palette.ink)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(
+                                                Capsule(style: .continuous)
+                                                    .fill(isLast ? palette.soft : palette.base)
+                                                    .overlay(
+                                                        Capsule(style: .continuous)
+                                                            .stroke(isLast ? Color.clear : palette.line, lineWidth: 0.8)
+                                                    )
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isLast)
+                                }
+                            }
+                        }
+                    }
+
+                    // Legend Pills (tap to inspect sector detail sheet)
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 7) {
-                            ForEach(legendItems) { item in
-                                let isSelected = focusGroupId == item.id
+                            ForEach(rootNodes) { item in
+                                let isSelected = inspectedNode?.id == item.id
                                 Button {
-                                    focusGroupId = (focusGroupId == item.id) ? nil : item.id
-                                    selectedBarIndex = nil
+                                    inspectedNode = (inspectedNode?.id == item.id) ? nil : item
                                 } label: {
                                     HStack(spacing: 5) {
                                         Circle()
@@ -714,16 +714,16 @@ struct TimeOverviewView: View {
                                             .frame(width: 8, height: 8)
                                         Text(item.name)
                                             .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                                            .foregroundColor(isSelected ? palette.onBrand : palette.ink)
+                                            .foregroundColor(isSelected ? palette.brand : palette.ink)
                                     }
                                     .padding(.horizontal, 10)
                                     .frame(height: 28)
                                     .background(
                                         Capsule(style: .continuous)
-                                            .fill(isSelected ? palette.brand : palette.base)
+                                            .fill(isSelected ? palette.soft : palette.base)
                                             .overlay(
                                                 Capsule(style: .continuous)
-                                                    .stroke(isSelected ? Color.clear : palette.line, lineWidth: 0.8)
+                                                    .stroke(isSelected ? palette.brand : palette.line, lineWidth: 0.8)
                                             )
                                     )
                                 }
@@ -732,173 +732,85 @@ struct TimeOverviewView: View {
                         }
                     }
 
-                    // Interactive 2-Ring Sunburst
+                    // Interactive 3-Layer Native Canvas Sunburst
                     VStack(spacing: 6) {
-                        sunburstView(groups: ov.groups, focused: focused)
-                            .frame(width: 214, height: 214)
+                        ActivitySunburstView(
+                            rootNodes: rootNodes,
+                            totalSeconds: rootTotal,
+                            selectedId: inspectedNode?.id,
+                            isDrilled: focused != nil,
+                            palette: palette,
+                            onTapNode: { node in
+                                inspectedNode = (inspectedNode?.id == node.id) ? nil : node
+                            },
+                            onCenterTap: {
+                                if focused != nil {
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        drillToParent(in: ov.groups)
+                                    }
+                                } else if inspectedNode != nil {
+                                    inspectedNode = nil
+                                }
+                            }
+                        )
+                        .id(focused?.id ?? "root")
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                        .frame(maxWidth: 312)
+                        .padding(.horizontal, 6)
 
-                        if focused == nil {
-                            Text("点击扇区查看明细")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(palette.mute)
-                        }
+                        Text("点按任意扇区查看详情")
+                            .font(.system(size: 11.5))
+                            .foregroundColor(palette.mute)
                     }
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(palette.base.opacity(isDark ? 0.52 : 0.7))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(palette.line, style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                            )
+                    )
 
                     // 12-Slot 2-Hour Stacked Bar Chart
-                    twoHourStackedChart(groups: ov.groups, focused: focused)
+                    twoHourStackedChart(rootNodes: rootNodes)
+                        .id("twoHourBarsSection")
                 }
                 .padding(16)
                 .background(cardBackground)
-            }
-        }
-    }
-
-    private struct SunburstArcHit {
-        let id: String
-        let rInner: CGFloat
-        let rOuter: CGFloat
-        let startAngle: Double
-        let endAngle: Double
-        let colorHex: String
-        let opacity: Double
-    }
-
-    private func buildSunburstArcs(groups: [OverviewGroup], focused: FocusedChartNode?) -> [SunburstArcHit] {
-        let rInner1: CGFloat = 42
-        let rOuter1: CGFloat = 72
-        let rInner2: CGFloat = 75
-        let rOuter2: CGFloat = 98
-
-        let totalVal = max(1.0, focused?.seconds ?? groups.reduce(0.0) { $0 + $1.seconds })
-        var arcs: [SunburstArcHit] = []
-        var angle = -Double.pi / 2.0
-
-        if let f = focused {
-            for item in f.ringItems {
-                let span = (item.seconds / totalVal) * Double.pi * 2.0
-                guard span >= 0.015 else { continue }
-                let endA = angle + max(0.01, min(Double.pi * 1.999, span - 0.02))
-                arcs.append(SunburstArcHit(
-                    id: item.id,
-                    rInner: rInner1,
-                    rOuter: rOuter1,
-                    startAngle: angle,
-                    endAngle: endA,
-                    colorHex: item.colorHex,
-                    opacity: 0.92
-                ))
-                angle += span
-            }
-        } else {
-            for g in groups {
-                let span = (g.seconds / totalVal) * Double.pi * 2.0
-                guard span >= 0.015 else { continue }
-                let endA = angle + max(0.01, min(Double.pi * 1.999, span - 0.02))
-                arcs.append(SunburstArcHit(
-                    id: g.id,
-                    rInner: rInner1,
-                    rOuter: rOuter1,
-                    startAngle: angle,
-                    endAngle: endA,
-                    colorHex: g.colorHex,
-                    opacity: 0.92
-                ))
-
-                var subAngle = angle
-                for sub in g.children {
-                    let sSpan = (sub.seconds / totalVal) * Double.pi * 2.0
-                    guard sSpan >= 0.015 else { continue }
-                    let sEnd = subAngle + max(0.01, min(Double.pi * 1.999, sSpan - 0.015))
-                    arcs.append(SunburstArcHit(
-                        id: sub.id,
-                        rInner: rInner2,
-                        rOuter: rOuter2,
-                        startAngle: subAngle,
-                        endAngle: sEnd,
-                        colorHex: sub.colorHex,
-                        opacity: 0.78
-                    ))
-                    subAngle += sSpan
-                }
-                angle += span
-            }
-        }
-        return arcs
-    }
-
-    private func sunburstView(groups: [OverviewGroup], focused: FocusedChartNode?) -> some View {
-        let arcs = buildSunburstArcs(groups: groups, focused: focused)
-        let activeTotal = focused?.seconds ?? groups.reduce(0.0) { $0 + $1.seconds }
-        let numText: String = {
-            if activeTotal < 60 { return "\(Int(activeTotal.rounded()))" }
-            if activeTotal < 3600 { return "\(Int(floor(activeTotal / 60.0)))" }
-            let hrs = (activeTotal / 3600.0 * 10.0).rounded() / 10.0
-            return hrs.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(hrs))" : String(format: "%.1f", hrs)
-        }()
-        let unitText = activeTotal < 60 ? "秒" : (activeTotal < 3600 ? "分钟" : "小时")
-
-        return ZStack {
-            Canvas { context, size in
-                let center = CGPoint(x: size.width / 2, y: size.height / 2)
-                for arc in arcs {
-                    var path = Path()
-                    path.addArc(
-                        center: center,
-                        radius: arc.rOuter,
-                        startAngle: .radians(arc.startAngle),
-                        endAngle: .radians(arc.endAngle),
-                        clockwise: false
+                .sheet(item: $inspectedNode) { node in
+                    let viewTotal = focused?.seconds ?? ov.activeTotal
+                    SunburstNodeDetailSheet(
+                        node: node,
+                        viewTotalSeconds: viewTotal,
+                        dayTotalSeconds: ov.activeTotal,
+                        isCurrentFocus: focused?.id == node.id,
+                        palette: palette,
+                        onDismiss: {
+                            inspectedNode = nil
+                        },
+                        onDrill: { target in
+                            inspectedNode = nil
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                focusGroupId = target.id
+                                selectedBarIndex = nil
+                            }
+                        },
+                        onJumpToBars: {
+                            inspectedNode = nil
+                            scrollToBarsTrigger &+= 1
+                        }
                     )
-                    path.addArc(
-                        center: center,
-                        radius: arc.rInner,
-                        startAngle: .radians(arc.endAngle),
-                        endAngle: .radians(arc.startAngle),
-                        clockwise: true
-                    )
-                    path.closeSubpath()
-                    context.fill(path, with: .color(Color(lpHex: arc.colorHex).opacity(arc.opacity)))
+                    .presentationDetents([.fraction(0.48), .large])
+                    .presentationDragIndicator(.visible)
                 }
             }
-            .contentShape(Circle())
-            .onTapGesture(coordinateSpace: .local) { pt in
-                let dx = pt.x - 107.0
-                let dy = pt.y - 107.0
-                let r = sqrt(dx * dx + dy * dy)
-                if r < 40 {
-                    if focusGroupId != nil {
-                        focusGroupId = nil
-                        selectedBarIndex = nil
-                    }
-                    return
-                }
-                var theta = atan2(Double(dy), Double(dx))
-                if theta < -Double.pi / 2.0 { theta += Double.pi * 2.0 }
-                for arc in arcs {
-                    if r >= arc.rInner && r <= arc.rOuter && theta >= arc.startAngle && theta <= arc.endAngle {
-                        focusGroupId = (focusGroupId == arc.id) ? nil : arc.id
-                        selectedBarIndex = nil
-                        break
-                    }
-                }
-            }
-
-            VStack(spacing: 1) {
-                Text(numText)
-                    .font(.system(size: 21, weight: .bold, design: .monospaced))
-                    .foregroundColor(palette.ink)
-                Text(unitText)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(palette.mute)
-            }
-            .allowsHitTesting(false)
         }
     }
 
-    private func twoHourStackedChart(groups: [OverviewGroup], focused: FocusedChartNode?) -> some View {
-        let activeSeries: [OverviewSeriesItem] = focused?.ringItems
-            ?? groups.map { OverviewSeriesItem(id: $0.id, name: $0.name, colorHex: $0.colorHex, seconds: $0.seconds, entries: $0.entries) }
+    private func twoHourStackedChart(rootNodes: [SunburstNode]) -> some View {
+        let activeSeries = rootNodes
 
         struct SlotSeg: Identifiable {
             let id: String
