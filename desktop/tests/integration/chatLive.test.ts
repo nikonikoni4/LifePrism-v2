@@ -82,11 +82,15 @@ it('keeps private sessions out of IPC and resumes the same streamed chat after a
     });
     expect(JSON.stringify(report)).not.toMatch(/提问|摘要|接着说|你好/);
     // This test restarts a real backend process. Only its local clock can change between requests.
-    const clock = /本机当前时间 \d{4}-\d\d-\d\dT\d\d:\d\d(?=[+-]\d\d:\d\d)/u;
+    const clock = /本机当前时间：\d{4}-\d\d-\d\dT\d\d:\d\d/u;
     const retryPayload = (raw: string) => {
-      const prompt: string = JSON.parse(raw).messages[0].content;
-      expect(prompt).toMatch(clock);
-      return raw.replace(clock, '本机当前时间 <minute>');
+      const { messages } = JSON.parse(raw) as { messages: { role: string; content: string }[] };
+      expect(messages.slice(0, -1).every(m => !m.content.includes('<environment>'))).toBe(true);
+      const current = messages.at(-1)!;
+      expect(current.role).toBe('user');
+      expect(current.content).toMatch(clock);
+      expect(current.content).toMatch(/时区：UTC[+-]\d\d:\d\d\n<\/environment>$/u);
+      return raw.replace(clock, '本机当前时间：<minute>');
     };
     expect(retryPayload(requests[2]!)).toBe(retryPayload(requests[1]!));
     expect(JSON.parse(requests[2]!).messages[1].content).toContain('摘要');
@@ -125,11 +129,12 @@ it('keeps private sessions out of IPC and resumes the same streamed chat after a
     expect(resultWithImage).toMatchObject({ state: 'completed', image_ids: [expect.any(String)] });
     expect(JSON.parse(requests[4]!).messages.at(-1).content).toEqual([
       { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + jpeg } },
-      { type: 'text', text: '描述这张图' },
+      { type: 'text', text: expect.stringMatching(/^描述这张图\n\n<environment>\n当前运行平台：Windows\n/u) },
     ]);
     const page = await api.chat({ ...context, generation, kind: 'history' }, ignore);
     expect('turns' in page && page.turns.at(-1)).toEqual(resultWithImage);
     expect(JSON.stringify(page)).not.toContain(jpeg);
+    expect(JSON.stringify(page)).not.toContain('<environment>');
     expect(fourthMessages[1]).toEqual({
       role: 'user',
       content: '<system-reminder># 习惯\n简洁回复</system-reminder>',
