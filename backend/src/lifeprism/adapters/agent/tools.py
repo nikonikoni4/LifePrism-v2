@@ -256,11 +256,15 @@ def _edit_file_sync(
     return f"已更新 agent/{rel}（替换 {count} 处）。"
 
 
-class AgentListFilesTool(Tool):
+class WorkspaceTool(Tool):
+    prompt_files: tuple[str, ...] = ("windows/workspace",)
+
     def __init__(self, agent_dir: Path) -> None:
         super().__init__()
         self._agent_dir = agent_dir
 
+
+class AgentListFilesTool(WorkspaceTool):
     @property
     @override
     def name(self) -> str:
@@ -293,11 +297,7 @@ class AgentListFilesTool(Tool):
         return await _workspace_call(_list_files_sync, self._agent_dir, subdir)
 
 
-class AgentReadFileTool(Tool):
-    def __init__(self, agent_dir: Path) -> None:
-        super().__init__()
-        self._agent_dir = agent_dir
-
+class AgentReadFileTool(WorkspaceTool):
     @property
     @override
     def name(self) -> str:
@@ -330,10 +330,8 @@ class AgentReadFileTool(Tool):
         return await _workspace_call(_read_file_sync, self._agent_dir, path)
 
 
-class AgentWriteFileTool(Tool):
-    def __init__(self, agent_dir: Path) -> None:
-        super().__init__()
-        self._agent_dir = agent_dir
+class AgentWriteFileTool(WorkspaceTool):
+    prompt_files = (*WorkspaceTool.prompt_files, "windows/workspace_write")
 
     @property
     @override
@@ -371,10 +369,8 @@ class AgentWriteFileTool(Tool):
         return await _workspace_call(_write_file_sync, self._agent_dir, path, content)
 
 
-class AgentEditFileTool(Tool):
-    def __init__(self, agent_dir: Path) -> None:
-        super().__init__()
-        self._agent_dir = agent_dir
+class AgentEditFileTool(WorkspaceTool):
+    prompt_files = (*WorkspaceTool.prompt_files, "windows/workspace_write")
 
     @property
     @override
@@ -428,10 +424,8 @@ class AgentEditFileTool(Tool):
         )
 
 
-def build_agent_workspace_tools(agent_dir: Path) -> list[Tool]:
+def build_agent_workspace_tools(agent_dir: Path) -> list[WorkspaceTool]:
+    """Only direct workspace implementations in this module are built-ins."""
     return [
-        AgentListFilesTool(agent_dir),
-        AgentReadFileTool(agent_dir),
-        AgentWriteFileTool(agent_dir),
-        AgentEditFileTool(agent_dir),
+        tool(agent_dir) for tool in WorkspaceTool.__subclasses__() if tool.__module__ == __name__
     ]

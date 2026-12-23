@@ -251,7 +251,7 @@ def write(app: AppContainer, turn: Turn, name: str, args: Args, access: Access) 
     fingerprint = sha256_text(name + dump(args))
     with app.db.transaction():
         store.require_running(turn)
-        mode = access.recheck(app).mode(TOOLS[name][1])
+        mode = access.recheck(app).mode(TOOLS[name].source)
         if mode not in ("direct", "confirm"):
             raise PermissionError
         prior = store.lookup(turn, fingerprint=fingerprint)
@@ -298,7 +298,7 @@ def decide(app: AppContainer, turn: Turn, key: str, approve: bool) -> Turn:
             if not approve:
                 store.resolve(key, "cancelled", [], dump({"status": "cancelled", "action_id": key}))
             else:
-                if Access.load(app).mode(TOOLS[found.name][1]) not in ("confirm", "direct"):
+                if Access.load(app).mode(TOOLS[found.name].source) not in ("confirm", "direct"):
                     raise ConflictError("当前模块未开放写入")
                 pending = json.loads(found.pending)
                 writer = WRITERS[found.name]

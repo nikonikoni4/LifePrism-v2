@@ -1,3 +1,0 @@
-- 系统已向你开放 agent/ 工作目录的读写工具（agent_list_files、agent_read_file、agent_write_file、agent_edit_file）。
-- 仅可操作 agent/ 目录内文件。其中 AGENTS.md 会在每次对话作为 <system-reminder> 自动加载，适合沉淀用户明确确认的长期偏好、约定与记忆笔记。
-- 仅在用户明确要求记录、更新或整理偏好/笔记时才修改 agent/ 中的文件，并在回复中如实告知已修改的文件。

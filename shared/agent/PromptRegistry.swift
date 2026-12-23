@@ -1,5 +1,10 @@
 import Foundation
 
+/// Implemented by the tools offered to the model for the current turn.
+public protocol ToolPromptSource {
+    var promptFiles: [String] { get }
+}
+
 public struct RenderedPrompt: Sendable {
     public let systemIDs: [String]
     public let system: String
@@ -21,8 +26,6 @@ public struct PromptRegistry: Sendable {
         let file: String?
         let source: String?
         let params: [String]?
-        let requires_tools: Bool?
-        let requires_any_tool: [String]?
         let when_present: String?
     }
 
@@ -36,6 +39,7 @@ public struct PromptRegistry: Sendable {
     }
 
     private let templates: [(Section, String)]
+    private let toolText: [String: String]
 
     private static let bundled = Result {
         guard let root = Bundle.module.url(forResource: "prompts", withExtension: nil) else {
@@ -84,6 +88,22 @@ public struct PromptRegistry: Sendable {
             items.append((section, body))
         }
         templates = items
+        // Only common and native resources can be referenced. No file names from
+        // the user, model or session are used to read the file system.
+        var guides = [String: String]()
+        for scope in ["common", "ios"] {
+            let directory = root.deletingLastPathComponent().appendingPathComponent(scope)
+            if !FileManager.default.fileExists(atPath: directory.path) { continue }
+            for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                where url.pathExtension == "md" {
+                let key = scope + "/" + url.deletingPathExtension().lastPathComponent
+                guides[key] = try String(contentsOf: url, encoding: .utf8)
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        toolText = guides
     }
 
     private static func replace(_ body: String, value: (String) throws -> String) throws -> String {
@@ -99,14 +119,18 @@ public struct PromptRegistry: Sendable {
         return result + text.substring(from: cursor)
     }
 
-    public func render(tools: Set<String>, values: [String: String]) throws -> RenderedPrompt {
-        var ids = [String]()
-        var system = [String]()
+    public func render(tools: [any ToolPromptSource], values: [String: String]) throws -> RenderedPrompt {
+        var system = [(id: String, order: Int, text: String)]()
+        let policy = tools.isEmpty ? "common/text_only" : "common/tool_policy"
+        var seen = Set<String>()
+        let keys = [policy] + tools.flatMap { $0.promptFiles }
+        for key in keys where seen.insert(key).inserted {
+            guard let text = toolText[key], !text.isEmpty else { throw Invalid.section(key) }
+            system.append((key, 10, text))
+        }
         var reminders = [String]()
         var runtime = [String]()
         for (section, body) in templates {
-            if let needsTools = section.requires_tools, needsTools != (!tools.isEmpty) { continue }
-            if let any = section.requires_any_tool, !any.isEmpty, tools.isDisjoint(with: any) { continue }
             if let key = section.when_present,
                (values[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
             let text: String
@@ -121,14 +145,15 @@ public struct PromptRegistry: Sendable {
             }
             switch section.type {
             case .system:
-                ids.append(section.id)
-                system.append(text)
+                system.append((section.id, section.order, text))
             case .system_reminder: reminders.append(text)
             case .runtime: runtime.append(text)
             }
         }
+        system.sort { $0.order < $1.order }
+        let ids = system.map { $0.id }
         guard ids.contains("identity"), ids.contains("safety_guardrails") else { throw Invalid.registry }
-        return RenderedPrompt(systemIDs: ids, system: system.joined(separator: "\n"),
+        return RenderedPrompt(systemIDs: ids, system: system.map { $0.text }.joined(separator: "\n"),
                               reminder: reminders.joined(separator: "\n"), runtime: runtime.joined(separator: "\n"))
     }
 }

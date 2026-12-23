@@ -1177,6 +1177,15 @@ def test_record_routing_and_decision_through_chat_http(tmp_path: Path) -> None:
             assert {"tool": "write_mood"} in first
             assert first[-1]["result"]["actions"][0]["status"] == "saved"
             assert len(requests[0]["tools"]) == 14
+            system = requests[0]["messages"][0]["content"]
+            for rule in (
+                "写日记前",
+                "普通聊天不必查记录",
+                "文件操作仅限",
+                "修改文件",
+                "只对 saved",
+            ):
+                assert system.count(rule) == 1
             receipt = json.loads(requests[1]["messages"][-1]["content"])
             assert receipt["status"] == "saved"
             set_access("read")
@@ -1281,4 +1290,7 @@ def test_record_routing_and_decision_through_chat_http(tmp_path: Path) -> None:
             assert disabled.status_code == 200
             send("r8")
             assert len(requests[-1]["tools"]) == 4
-            assert "search_records" not in requests[-1]["messages"][0]["content"]
+            system = requests[-1]["messages"][0]["content"]
+            assert "文件操作仅限" in system
+            for rule in ("search_records", "写日记前", "普通聊天不必查记录", "只对 saved"):
+                assert rule not in system

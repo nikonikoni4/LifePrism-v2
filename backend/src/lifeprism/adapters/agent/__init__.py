@@ -28,9 +28,9 @@ from myagent.infra.events.payload import RequestErrorPayLoad, SessionEventPayloa
 
 from lifeprism.adapters.agent import images as chat_images
 from lifeprism.adapters.agent.monitor import RunMonitor
-from lifeprism.adapters.agent.prompts import render_prompt, windows_values
+from lifeprism.adapters.agent.prompts import ToolPromptSource, render_prompt, windows_values
 from lifeprism.adapters.agent.records import business_tools
-from lifeprism.adapters.agent.records.schema import TOOLS, Access
+from lifeprism.adapters.agent.records.schema import TOOLS, Access, available
 from lifeprism.adapters.agent.sessions import (
     SessionError,
     check_trace,
@@ -39,7 +39,7 @@ from lifeprism.adapters.agent.sessions import (
     reserve_trace,
     start_extra,
 )
-from lifeprism.adapters.agent.tools import build_agent_workspace_tools
+from lifeprism.adapters.agent.tools import WorkspaceTool, build_agent_workspace_tools
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.chat.application import (
     DEFAULT_BOT_NAME,
@@ -236,7 +236,7 @@ class _Slot:
     def __init__(self, session: Session, generation: int) -> None:
         self.generation = generation
         self.client = _ChatLLMClient()
-        self.names: set[str] = set()
+        self.workspace: list[WorkspaceTool] = []
         self.ctx = AgentContext(
             "chat",
             session,
@@ -247,9 +247,7 @@ class _Slot:
 
     def register(self, agent_dir: Path | None) -> None:
         if agent_dir is not None:
-            tools = build_agent_workspace_tools(agent_dir)
-            self.ctx.agent_loop.tool_register.register(tools)
-            self.names = {tool.name for tool in tools}
+            self.workspace = build_agent_workspace_tools(agent_dir)
         cast(Any, self.ctx.event_service).register(SESSION_EVENT.name, self.client.observe)
         cast(Any, self.ctx).register_policy(
             [AgentPolicySpec(REQUEST_ERROR, [self.client.retry], self.client)]
@@ -266,22 +264,21 @@ class _Slot:
         ctx = self.ctx
         session = ctx.session
         decisions: list[dict[str, object]] = []
+        records = await asyncio.to_thread(business_tools, app, turn) if app else []
+        tools = (*self.workspace, *records)
+        registry = ctx.agent_loop.tool_register
+        registry.unregister(registry.tool_list())
+        registry.register([*tools])
         if app is not None:
-            registry = ctx.agent_loop.tool_register
-            registry.unregister([name for name in registry.tool_list() if name in TOOLS])
-            tools = await asyncio.to_thread(business_tools, app, turn)
-            if tools:
-                registry.register(tools)
-            self.names = set(registry.tool_list())
             # Pending calls stay immutable in JSONL. Supply local outcomes on later turns.
             recent = await asyncio.to_thread(app.record_actions.recent_decisions, turn)
             readable = (await asyncio.to_thread(Access.load, app)).readable() if recent else []
             for name, result in recent:
-                if name in TOOLS and TOOLS[name][1] in readable:
+                if name in TOOLS and TOOLS[name].source in readable:
                     decisions.append({"tool": name, **json.loads(result)})
         if decisions:
             values["recent_decisions"] = json.dumps(decisions, ensure_ascii=False)
-        prompt = render_prompt(tools=self.names, values=values)
+        prompt = render_prompt(tools=tools, values=values)
         request.runtime = prompt.runtime
         ctx.system_prompt.clear()
         for section in prompt.sections:
@@ -293,7 +290,7 @@ class _Slot:
         ctx.agent_loop.agent_config = AgentConfig(
             step_limit=_MAX_AGENT_STEPS, max_retry_count=request.provider.retries
         )
-        request.execution.monitor.names = self.names
+        request.execution.monitor.names = set(registry.tool_list())
         self.client.request = request
         try:
             await cast(Any, ctx.agent_loop).turn(
@@ -380,12 +377,13 @@ class AgentRuntime:
             self.clock.now_utc(),
             "",
         )
-        # Conservative preview before claiming the turn. The actual tool register
-        # determines the enabled sections after the permission check.
-        names = set(TOOLS) if self.app else set[str]()
+        # Preview the same declarations before a Turn exists to bind executors to.
+        tools: list[ToolPromptSource] = []
         if self.agent_dir is not None:
-            names.update(tool.name for tool in build_agent_workspace_tools(self.agent_dir))
-        preview = render_prompt(tools=names, values=values)
+            tools.extend(build_agent_workspace_tools(self.agent_dir))
+        if self.app:
+            tools.extend(TOOLS[name] for name in available(Access.load(self.app)))
+        preview = render_prompt(tools=tools, values=values)
         size = sum(len(s.text.encode()) for s in preview.sections)
         return values, size + len(preview.runtime.encode())
 

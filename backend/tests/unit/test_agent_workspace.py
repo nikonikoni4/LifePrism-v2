@@ -14,6 +14,8 @@ from lifeprism.adapters.agent.tools import (
     AgentPathError,
     AgentReadFileTool,
     AgentWriteFileTool,
+    WorkspaceTool,
+    build_agent_workspace_tools,
     resolve_agent_path,
 )
 from lifeprism.contexts.chat.application import DEFAULT_BOT_NAME, MAX_AGENTS_MD_CHARS
@@ -23,9 +25,25 @@ from lifeprism.infra.preferences import Preferences
 from lifeprism.shared import ValidationError
 
 
-def test_internal_prompt_sections_separate_identity_and_non_overridable_guardrails() -> None:
+def test_workspace_registration_only_includes_local_implementations(tmp_path: Path) -> None:
+    class ExternalTool(WorkspaceTool):
+        pass
+
+    assert ExternalTool in WorkspaceTool.__subclasses__()
+    tools = build_agent_workspace_tools(tmp_path)
+    assert [type(tool) for tool in tools] == [
+        AgentListFilesTool,
+        AgentReadFileTool,
+        AgentWriteFileTool,
+        AgentEditFileTool,
+    ]
+
+
+def test_internal_prompt_sections_separate_identity_and_non_overridable_guardrails(
+    tmp_path: Path,
+) -> None:
     sections = render_prompt(
-        tools={"agent_list_files", "agent_read_file", "agent_edit_file", "agent_write_file"},
+        tools=build_agent_workspace_tools(tmp_path),
         values={
             "bot_name": "阿默",
             "platform": "Windows",
@@ -35,10 +53,17 @@ def test_internal_prompt_sections_separate_identity_and_non_overridable_guardrai
     ).sections
     names = [s.name for s in sections]
     assert len(sections) >= 2
-    assert names == ["identity", "tool_policy", "workspace", "safety_guardrails"]
+    assert names == [
+        "identity",
+        "common/tool_policy",
+        "windows/workspace",
+        "windows/workspace_write",
+        "safety_guardrails",
+    ]
     assert [s.order for s in sections] == sorted(s.order for s in sections)
     assert "阿默" in sections[0].text
-    assert "agent_write_file" in sections[2].text
+    assert "agent/" in sections[2].text
+    assert "修改文件" in sections[3].text
     guardrails = sections[-1].text
     assert "严禁侮辱" in guardrails
     assert "心理危机" in guardrails

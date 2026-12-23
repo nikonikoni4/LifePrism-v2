@@ -17,58 +17,6 @@
       "source": "model_prompt"
     },
     {
-      "id": "text_only",
-      "type": "system",
-      "order": 10,
-      "file": "text_only.md",
-      "requires_tools": false
-    },
-    {
-      "id": "tool_policy",
-      "type": "system",
-      "order": 15,
-      "file": "tools/policy.md",
-      "requires_tools": true
-    },
-    {
-      "id": "records",
-      "type": "system",
-      "order": 20,
-      "file": "tools/records.md",
-      "requires_any_tool": [
-        "search_records"
-      ]
-    },
-    {
-      "id": "writes",
-      "type": "system",
-      "order": 25,
-      "file": "tools/writes.md",
-      "requires_any_tool": [
-        "write_diary",
-        "write_mood",
-        "write_custom_record"
-      ]
-    },
-    {
-      "id": "diary",
-      "type": "system",
-      "order": 30,
-      "file": "tools/diary.md",
-      "requires_any_tool": [
-        "write_diary"
-      ]
-    },
-    {
-      "id": "workspace",
-      "type": "system",
-      "order": 40,
-      "file": "tools/workspace.md",
-      "requires_any_tool": [
-        "agent_list_files"
-      ]
-    },
-    {
       "id": "safety_guardrails",
       "type": "system",
       "order": 100,

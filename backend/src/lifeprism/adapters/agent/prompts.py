@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -22,8 +23,6 @@ class Section(BaseModel):
     file: str | None = None
     source: Literal["agents_md", "model_prompt"] | None = None
     params: tuple[str, ...] = ()
-    requires_tools: bool | None = None
-    requires_any_tool: tuple[str, ...] = ()
     when_present: str | None = None
 
 
@@ -70,23 +69,42 @@ def load_templates(root: Path) -> tuple[tuple[Section, str], ...]:
     return tuple(templates)
 
 
+class ToolPromptSource(Protocol):
+    @property
+    def prompt_files(self) -> tuple[str, ...]: ...
+
+
 @cache
-def bundled_templates() -> tuple[tuple[Section, str], ...]:
+def resource_root() -> Path:
     # Installed wheels carry their own copy. Editable checkouts use the source directly.
     path = Path(__file__).resolve()
-    bundled = path.with_name("_prompts")
-    return load_templates(bundled if bundled.is_dir() else path.parents[5] / "shared/agent/prompts")
+    bundled = path.with_name("_resources")
+    return bundled if bundled.is_dir() else path.parents[5] / "shared/agent"
 
 
-def render_prompt(*, tools: set[str], values: dict[str, str]) -> Prompt:
-    sections: list[RenderedSection] = []
+@cache
+def bundled_templates() -> tuple[tuple[Section, str], ...]:
+    return load_templates(resource_root() / "prompts")
+
+
+@cache
+def tool_section(key: str) -> RenderedSection:
+    if not re.fullmatch(r"(common|windows)/[a-z][a-z0-9_]*", key):
+        raise ValueError(f"Invalid tool prompt: {key}")
+    body = (resource_root() / "tools" / f"{key}.md").read_text(encoding="utf-8").strip()
+    if not body:
+        raise ValueError(f"Empty tool prompt: {key}")
+    return RenderedSection(key, 10, body)
+
+
+def render_prompt(*, tools: Sequence[ToolPromptSource], values: dict[str, str]) -> Prompt:
+    # Only the active implementations contribute instructions, in registration order.
+    keys = ["common/tool_policy" if tools else "common/text_only"]
+    keys.extend(key for tool in tools for key in tool.prompt_files)
+    sections = [tool_section(key) for key in dict.fromkeys(keys)]
     reminders: list[str] = []
     runtime: list[str] = []
     for s, body in bundled_templates():
-        if s.requires_tools is not None and s.requires_tools != bool(tools):
-            continue
-        if s.requires_any_tool and tools.isdisjoint(s.requires_any_tool):
-            continue
         if s.when_present and not values.get(s.when_present, "").strip():
             continue
         if s.source:
@@ -104,6 +122,7 @@ def render_prompt(*, tools: set[str], values: dict[str, str]) -> Prompt:
             runtime.append(text)
     if not {"identity", "safety_guardrails"}.issubset(s.name for s in sections):
         raise ValueError("Missing required system sections")
+    sections.sort(key=lambda section: section.order)
     return Prompt(tuple(sections), "\n".join(reminders), "\n".join(runtime))
 
 

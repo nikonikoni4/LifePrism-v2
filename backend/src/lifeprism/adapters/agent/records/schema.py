@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import AfterValidator, Field, StringConstraints, field_validator, model_validator
 from pydantic import ValidationError as SchemaError
@@ -195,44 +195,63 @@ class CustomWrite(CustomPatch):
 
 
 OPTIONS = {"record_types": "custom", "mood_options": "mood", "activity_categories": "activity"}
-TOOLS: dict[str, tuple[type[LocalModel], str, str]] = {
-    "search_records": (Search, "", "跨模块按关键词找片段，或按日期查日记。统计请用模块查询。"),
-    "get_record": (Detail, "", "按返回的 ref 获取一条记录的详情，长文本按字符 offset 续读。"),
-    "list_options": (Options, "", "读取自定义类型及字段键和单位、心情词和因素或活动分类。"),
-    "query_activity": (
+
+
+class RecordSpec(NamedTuple):
+    model: type[LocalModel]
+    source: str
+    description: str
+    prompt_files: tuple[str, ...] = ("common/records",)
+
+
+_WRITE_PROMPTS = ("common/records", "common/writes")
+TOOLS: dict[str, RecordSpec] = {
+    "search_records": RecordSpec(
+        Search, "", "跨模块按关键词找片段，或按日期查日记。统计请用模块查询。"
+    ),
+    "get_record": RecordSpec(
+        Detail, "", "按返回的 ref 获取一条记录的详情，长文本按字符 offset 续读。"
+    ),
+    "list_options": RecordSpec(
+        Options, "", "读取自定义类型及字段键和单位、心情词和因素或活动分类。"
+    ),
+    "query_activity": RecordSpec(
         Activity,
         "activity",
         "按本地日期和每日时段查电脑活动。传 metrics 统计时长秒数，可按天、应用、分类分组。",
     ),
-    "query_mood": (
+    "query_mood": RecordSpec(
         Mood,
         "mood",
         "查心情记录。传 metrics 统计百分制分数和条数，可按日期、词或因素分组。",
     ),
-    "query_custom_records": (
+    "query_custom_records": RecordSpec(
         Custom,
         "custom",
         "按类型和字段筛选记录。传 metrics 汇总数值，先用 list_options 取得真实字段键和 type_ref。",
     ),
-    "query_values_and_commitments": (
+    "query_values_and_commitments": RecordSpec(
         Values,
         "values",
         "只读查询价值、情境、关联和独立承诺及状态。",
     ),
-    "write_diary": (
+    "write_diary": RecordSpec(
         DiaryWrite,
         "diary",
         "用户明确要求时，append 传 date 和 content_md，按日追加或新建。edit 仅传 ref、old_text 和 new_text，精确替换唯一片段，禁止整篇重写。",
+        (*_WRITE_PROMPTS, "common/diary"),
     ),
-    "write_mood": (
+    "write_mood": RecordSpec(
         MoodWrite,
         "mood",
         "明确要求记录心情时 create 传 0～100 整数 score 等字段。update 只传 ref 和 patch 变更字段。",
+        _WRITE_PROMPTS,
     ),
-    "write_custom_record": (
+    "write_custom_record": RecordSpec(
         CustomWrite,
         "custom",
         "用户要求记录时 create 传 type_ref 和 fields 或正文。update 只传记录 ref 和 patch，fields 按键合并。",
+        _WRITE_PROMPTS,
     ),
 }
 
@@ -241,16 +260,16 @@ def available(access: Access) -> list[str]:
     allowed = access.readable()
     return [
         name
-        for name, (_, source, _) in TOOLS.items()
-        if (source in allowed if source else allowed)
+        for name, spec in TOOLS.items()
+        if (spec.source in allowed if spec.source else allowed)
         and (name != "list_options" or any(s in allowed for s in OPTIONS.values()))
-        and (not name.startswith("write_") or access.mode(source) in ("confirm", "direct"))
+        and (not name.startswith("write_") or access.mode(spec.source) in ("confirm", "direct"))
     ]
 
 
 def parse(name: str, raw: Args) -> Args:
     try:
-        data = TOOLS[name][0].model_validate(raw).model_dump(exclude_none=True)
+        data = TOOLS[name].model.model_validate(raw).model_dump(exclude_none=True)
     except SchemaError as exc:
         first = exc.errors(include_input=False, include_url=False)[0]
         loc = ".".join(map(str, first["loc"]))
@@ -285,7 +304,7 @@ def parse(name: str, raw: Args) -> Args:
 
 
 def parameters(name: str, access: Access) -> Args:
-    schema = TOOLS[name][0].model_json_schema()
+    schema = TOOLS[name].model.model_json_schema()
     defs = schema.pop("$defs", {})
 
     def expand(node: Args) -> Args:

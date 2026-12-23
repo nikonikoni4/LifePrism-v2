@@ -40,7 +40,11 @@ class RecordTool(Tool):
     @property
     @override
     def description(self) -> str:
-        return TOOLS[self.name][2]
+        return TOOLS[self.name].description
+
+    @property
+    def prompt_files(self) -> tuple[str, ...]:
+        return TOOLS[self.name].prompt_files
 
     @property
     @override
@@ -82,6 +86,6 @@ class RecordTool(Tool):
             )
 
 
-def business_tools(app: AppContainer, turn: Turn) -> list[Tool]:
+def business_tools(app: AppContainer, turn: Turn) -> list[RecordTool]:
     access = Access.load(app)
     return [RecordTool(app, turn, name, access) for name in available(access)]

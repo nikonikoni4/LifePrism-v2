@@ -12,7 +12,7 @@
     "systemIDs": [
       "identity",
       "model_prompt",
-      "text_only",
+      "common/text_only",
       "safety_guardrails"
     ],
     "reminder": "",
@@ -20,8 +20,16 @@
   },
   {
     "tools": [
-      "search_records",
-      "get_record"
+      {
+        "promptFiles": [
+          "common/records"
+        ]
+      },
+      {
+        "promptFiles": [
+          "common/records"
+        ]
+      }
     ],
     "values": {
       "bot_name": "小屿🌱 {{platform}}",
@@ -32,8 +40,8 @@
     },
     "systemIDs": [
       "identity",
-      "tool_policy",
-      "records",
+      "common/tool_policy",
+      "common/records",
       "safety_guardrails"
     ],
     "reminder": "用中文 {{bot_name}}",
@@ -41,9 +49,22 @@
   },
   {
     "tools": [
-      "write_mood",
-      "get_record",
-      "search_records"
+      {
+        "promptFiles": [
+          "common/records",
+          "common/writes"
+        ]
+      },
+      {
+        "promptFiles": [
+          "common/records"
+        ]
+      },
+      {
+        "promptFiles": [
+          "common/records"
+        ]
+      }
     ],
     "values": {
       "bot_name": "小屿🌱 {{platform}}",
@@ -54,9 +75,9 @@
     },
     "systemIDs": [
       "identity",
-      "tool_policy",
-      "records",
-      "writes",
+      "common/tool_policy",
+      "common/records",
+      "common/writes",
       "safety_guardrails"
     ],
     "reminder": "",
@@ -64,13 +85,24 @@
   },
   {
     "tools": [
-      "search_records",
-      "get_record",
-      "write_diary",
-      "agent_list_files",
-      "agent_read_file",
-      "agent_write_file",
-      "agent_edit_file"
+      {
+        "promptFiles": [
+          "common/records"
+        ]
+      },
+      {
+        "promptFiles": [
+          "common/records",
+          "common/writes",
+          "common/diary"
+        ]
+      },
+      {
+        "promptFiles": [
+          "common/records",
+          "common/writes"
+        ]
+      }
     ],
     "values": {
       "bot_name": "小屿🌱 {{platform}}",
@@ -81,11 +113,10 @@
     },
     "systemIDs": [
       "identity",
-      "tool_policy",
-      "records",
-      "writes",
-      "diary",
-      "workspace",
+      "common/tool_policy",
+      "common/records",
+      "common/writes",
+      "common/diary",
       "safety_guardrails"
     ],
     "reminder": "$1\\n",

@@ -3,8 +3,12 @@ import Foundation
 import XCTest
 
 final class PromptRegistryTests: XCTestCase {
+    private struct ExampleTool: Decodable, ToolPromptSource {
+        let promptFiles: [String]
+    }
+
     private struct Example: Decodable {
-        let tools: Set<String>
+        let tools: [ExampleTool]
         let values: [String: String]
         let systemIDs: [String]
         let reminder: String
@@ -26,9 +30,11 @@ final class PromptRegistryTests: XCTestCase {
             XCTAssertTrue(prompt.system.contains(bot))
             if let model = example.values["model_prompt"] { XCTAssertTrue(prompt.system.contains(model)) }
             XCTAssertFalse(prompt.system.contains("<environment>"))
-            for tool in ["write_diary", "search_records"] {
-                XCTAssertEqual(prompt.system.contains(tool), example.tools.contains(tool))
-            }
+            XCTAssertFalse(prompt.system.contains("agent/"))
+            XCTAssertEqual(Set(prompt.systemIDs).count, prompt.systemIDs.count)
+            XCTAssertThrowsError(try registry.render(
+                tools: [ExampleTool(promptFiles: ["windows/workspace"])], values: example.values
+            ))
         }
         XCTAssertThrowsError(try registry.render(tools: [], values: ["bot_name": "test"]))
     }

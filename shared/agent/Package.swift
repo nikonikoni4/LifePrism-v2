@@ -6,6 +6,9 @@ let package = Package(
     platforms: [.iOS(.v16), .macOS(.v13)],
     products: [.library(name: "AgentPrompts", targets: ["AgentPrompts"])],
     targets: [
-        .target(name: "AgentPrompts", path: ".", resources: [.copy("prompts")])
+        .target(
+            name: "AgentPrompts", path: ".", exclude: ["tools/windows"],
+            resources: [.copy("prompts"), .copy("tools/common")]
+        )
     ]
 )
