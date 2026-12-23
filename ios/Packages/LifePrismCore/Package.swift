@@ -30,6 +30,9 @@ let package = Package(
         .library(name: "LifePrismBootstrap", targets: ["LifePrismBootstrap"]),
         .library(name: "LifePrismShared", targets: ["LifePrismShared"]),
     ],
+    dependencies: [
+        .package(path: "../../../shared/agent"),
+    ],
     targets: [
         // MARK: - Core Shared Kernel (zero internal dependencies)
         .target(
@@ -81,7 +84,10 @@ let package = Package(
         ),
         .target(
             name: "ChatContext",
-            dependencies: ["LifePrismShared", "LifePrismInfra"]
+            dependencies: [
+                "LifePrismShared", "LifePrismInfra",
+                .product(name: "AgentPrompts", package: "agent"),
+            ]
         ),
         .target(
             name: "ReportContext",
@@ -118,6 +124,7 @@ let package = Package(
         .testTarget(
             name: "LifePrismCoreTests",
             dependencies: [
+                .product(name: "AgentPrompts", package: "agent"),
                 "LifePrismShared",
                 "LifePrismInfra",
                 "SyncContext",

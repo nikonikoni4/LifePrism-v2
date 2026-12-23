@@ -1,0 +1,94 @@
+[
+  {
+    "tools": [],
+    "values": {
+      "bot_name": "小屿🌱 {{platform}}",
+      "platform": "iOS",
+      "local_time": "2026-12-23T09:05",
+      "timezone": "UTC+08:00",
+      "agents_md": " \n",
+      "model_prompt": "本机设置 {{bot_name}}"
+    },
+    "systemIDs": [
+      "identity",
+      "model_prompt",
+      "text_only",
+      "safety_guardrails"
+    ],
+    "reminder": "",
+    "runtime": "<environment>\n当前运行平台：iOS\n本机当前时间：2026-12-23T09:05\n时区：UTC+08:00\n</environment>"
+  },
+  {
+    "tools": [
+      "search_records",
+      "get_record"
+    ],
+    "values": {
+      "bot_name": "小屿🌱 {{platform}}",
+      "platform": "iOS",
+      "local_time": "2026-12-23T09:05",
+      "timezone": "UTC+08:00",
+      "agents_md": "  用中文 {{bot_name}}\n"
+    },
+    "systemIDs": [
+      "identity",
+      "tool_policy",
+      "records",
+      "safety_guardrails"
+    ],
+    "reminder": "用中文 {{bot_name}}",
+    "runtime": "<environment>\n当前运行平台：iOS\n本机当前时间：2026-12-23T09:05\n时区：UTC+08:00\n</environment>"
+  },
+  {
+    "tools": [
+      "write_mood",
+      "get_record",
+      "search_records"
+    ],
+    "values": {
+      "bot_name": "小屿🌱 {{platform}}",
+      "platform": "iOS",
+      "local_time": "2026-12-23T09:05",
+      "timezone": "UTC+08:00",
+      "recent_decisions": "saved #1"
+    },
+    "systemIDs": [
+      "identity",
+      "tool_policy",
+      "records",
+      "writes",
+      "safety_guardrails"
+    ],
+    "reminder": "",
+    "runtime": "<environment>\n当前运行平台：iOS\n本机当前时间：2026-12-23T09:05\n时区：UTC+08:00\n</environment>\n本会话近期写入确认结果（用 action_id 关联此前的 pending，最新在前）\nsaved #1"
+  },
+  {
+    "tools": [
+      "search_records",
+      "get_record",
+      "write_diary",
+      "agent_list_files",
+      "agent_read_file",
+      "agent_write_file",
+      "agent_edit_file"
+    ],
+    "values": {
+      "bot_name": "小屿🌱 {{platform}}",
+      "platform": "Windows",
+      "local_time": "2026-12-23T09:05",
+      "timezone": "UTC+08:00",
+      "agents_md": "$1\\n"
+    },
+    "systemIDs": [
+      "identity",
+      "tool_policy",
+      "records",
+      "writes",
+      "diary",
+      "workspace",
+      "safety_guardrails"
+    ],
+    "reminder": "$1\\n",
+    "runtime": "<environment>\n当前运行平台：Windows\n本机当前时间：2026-12-23T09:05\n时区：UTC+08:00\n</environment>"
+  }
+]

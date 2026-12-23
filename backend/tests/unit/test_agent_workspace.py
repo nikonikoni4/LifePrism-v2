@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 from myagent.agent.core.tool.tool import ToolErrorType, ToolResult
 
-from lifeprism.adapters.agent.prompts import build_internal_prompt_sections
+from lifeprism.adapters.agent.prompts import render_prompt
 from lifeprism.adapters.agent.tools import (
     AgentEditFileTool,
     AgentListFilesTool,
@@ -25,14 +24,22 @@ from lifeprism.shared import ValidationError
 
 
 def test_internal_prompt_sections_separate_identity_and_non_overridable_guardrails() -> None:
-    sections = build_internal_prompt_sections(bot_name="阿默", has_agent_tools=True)
+    sections = render_prompt(
+        tools={"agent_list_files", "agent_read_file", "agent_edit_file", "agent_write_file"},
+        values={
+            "bot_name": "阿默",
+            "platform": "Windows",
+            "timezone": "UTC",
+            "local_time": "09:00",
+        },
+    ).sections
     names = [s.name for s in sections]
     assert len(sections) >= 2
-    assert names == ["core_identity", "context_and_tools", "safety_guardrails"]
+    assert names == ["identity", "tool_policy", "workspace", "safety_guardrails"]
     assert [s.order for s in sections] == sorted(s.order for s in sections)
-    assert "阿默" in str(cast(Any, sections[0]).text)
-    assert "agent_write_file" in str(cast(Any, sections[1]).text)
-    guardrails = str(cast(Any, sections[2]).text)
+    assert "阿默" in sections[0].text
+    assert "agent_write_file" in sections[2].text
+    guardrails = sections[-1].text
     assert "严禁侮辱" in guardrails
     assert "心理危机" in guardrails
     assert "紧急医疗" in guardrails

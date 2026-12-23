@@ -22,12 +22,13 @@ from myagent.agent.core.provider import (
 )
 from myagent.agent.core.session import Session, SessionRecordData
 from myagent.agent.core.session.types import TurnEndData
+from myagent.agent.core.systemprompt import PrompSection
 from myagent.infra.events.eventspec import REQUEST_ERROR, SESSION_EVENT
 from myagent.infra.events.payload import RequestErrorPayLoad, SessionEventPayload
 
 from lifeprism.adapters.agent import images as chat_images
 from lifeprism.adapters.agent.monitor import RunMonitor
-from lifeprism.adapters.agent.prompts import build_internal_prompt_sections
+from lifeprism.adapters.agent.prompts import render_prompt, windows_values
 from lifeprism.adapters.agent.records import business_tools
 from lifeprism.adapters.agent.records.schema import TOOLS, Access
 from lifeprism.adapters.agent.sessions import (
@@ -58,7 +59,7 @@ from lifeprism.infra.llm.stream import (
     stream_chat,
 )
 from lifeprism.infra.preferences import ModelConfig, ProviderConfig
-from lifeprism.shared import ConflictError, ValidationError
+from lifeprism.shared import ClockPort, ConflictError, SystemClock, ValidationError
 
 # Conservative input budget for question + reference + system prompt.
 _INPUT_BYTES = 48 * 1024
@@ -99,6 +100,7 @@ class _Request:
     photos: list[chat_images.InlineTurn] = field(
         default_factory=list[chat_images.InlineTurn], repr=False
     )
+    runtime: str = field(default="", repr=False)
 
 
 class _ChatLLMClient:
@@ -167,6 +169,11 @@ class _ChatLLMClient:
             raise StreamError(StreamFailure.MESSAGE_FORMAT)
         for prior in wire_messages[:last_user]:
             prior.pop("reasoning_content", None)
+        # Only the transport copy gets the live environment. Keep JSONL v1 messages
+        # as strings, and never replay another device's time or pending decisions.
+        if request.runtime:
+            current = wire_messages[last_user]
+            current["content"] = current["content"] + "\n\n" + request.runtime
         chat_images.apply_images(wire_messages, request.photos)
         step_parts: list[str] = []
         step_usage = TokenUsage()
@@ -253,8 +260,7 @@ class _Slot:
         request: _Request,
         turn: Turn,
         retry_of: str | None,
-        bot_name: str,
-        agents_md: str,
+        values: dict[str, str],
         app: AppContainer | None,
     ) -> str:
         ctx = self.ctx
@@ -273,20 +279,17 @@ class _Slot:
             for name, result in recent:
                 if name in TOOLS and TOOLS[name][1] in readable:
                     decisions.append({"tool": name, **json.loads(result)})
-            today = app.db.clock.now_utc().astimezone()
-        else:
-            today = None
+        if decisions:
+            values["recent_decisions"] = json.dumps(decisions, ensure_ascii=False)
+        prompt = render_prompt(tools=self.names, values=values)
+        request.runtime = prompt.runtime
         ctx.system_prompt.clear()
-        for section in build_internal_prompt_sections(
-            bot_name=bot_name,
-            has_agent_tools="agent_list_files" in self.names,
-            has_record_tools="search_records" in self.names,
-            local_time=today.isoformat(timespec="minutes") if today else "",
-            decisions=json.dumps(decisions, ensure_ascii=False) if decisions else "",
-        ):
-            ctx.system_prompt.register_section(section)
-        if agents_md.strip():
-            cast(Any, ctx.system_prompt).register_system_reminder(agents_md.strip())
+        for section in prompt.sections:
+            ctx.system_prompt.register_section(
+                PrompSection(section.name, section.order, section.text)
+            )
+        if prompt.reminder:
+            cast(Any, ctx.system_prompt).register_system_reminder(prompt.reminder)
         ctx.agent_loop.agent_config = AgentConfig(
             step_limit=_MAX_AGENT_STEPS, max_retry_count=request.provider.retries
         )
@@ -324,8 +327,10 @@ class AgentRuntime:
         agent_dir: Path | None = None,
         monitor: ChatMonitor | None = None,
         app: AppContainer | None = None,
+        clock: ClockPort | None = None,
     ) -> None:
         self.app = app
+        self.clock = clock if clock is not None else (app.db.clock if app else SystemClock())
         self.history = history
         self.models = models
         self.chat_settings = chat_settings
@@ -367,10 +372,22 @@ class AgentRuntime:
             self.history.index_turn(turn.run_id, slot.ctx.session.turn + 1)
         return slot
 
-    def _load_bot_context(self) -> tuple[str, str]:
-        if self.chat_settings is None:
-            return DEFAULT_BOT_NAME, ""
-        return self.chat_settings.bot_name(), self.chat_settings.read_agents_md()
+    def _load_bot_context(self) -> tuple[dict[str, str], int]:
+        settings = self.chat_settings
+        values = windows_values(
+            settings.bot_name() if settings else DEFAULT_BOT_NAME,
+            settings.read_agents_md() if settings else "",
+            self.clock.now_utc(),
+            "",
+        )
+        # Conservative preview before claiming the turn. The actual tool register
+        # determines the enabled sections after the permission check.
+        names = set(TOOLS) if self.app else set[str]()
+        if self.agent_dir is not None:
+            names.update(tool.name for tool in build_agent_workspace_tools(self.agent_dir))
+        preview = render_prompt(tools=names, values=values)
+        size = sum(len(s.text.encode()) for s in preview.sections)
+        return values, size + len(preview.runtime.encode())
 
     async def start(
         self,
@@ -387,18 +404,8 @@ class AgentRuntime:
             return self.history.begin(sid, run_id, question, reference, retry_of)[0], None
         # Resolve key & local AGENTS.md off the event loop before claiming the turn.
         provider, model, key = await asyncio.to_thread(self.models.chat_model, revision)
-        bot_name, agents_md = await asyncio.to_thread(self._load_bot_context)
-        sections = build_internal_prompt_sections(
-            bot_name=bot_name,
-            has_agent_tools=self.agent_dir is not None,
-            has_record_tools=self.app is not None,
-        )
-        system_bytes = sum(
-            len(section_text.encode("utf-8"))
-            for section in sections
-            if isinstance((section_text := cast(object, cast(Any, section).text)), str)
-        )
-        agents_bytes = len(agents_md.strip().encode("utf-8"))
+        values, system_bytes = await asyncio.to_thread(self._load_bot_context)
+        agents_bytes = len(values["agents_md"].strip().encode("utf-8"))
         if agents_bytes > _AGENTS_MD_BUDGET_BYTES:
             raise ValidationError("AGENTS.md 内容过长，请精简后再试")
         if (
@@ -449,8 +456,7 @@ class AgentRuntime:
                         _Request(execution, provider, model, key, photos),
                         turn,
                         retry_of,
-                        bot_name,
-                        agents_md,
+                        values,
                         self.app,
                     )
                 self.history.finish(

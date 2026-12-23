@@ -41,6 +41,9 @@ dev = [
 packages = ["src/lifeprism"]
 artifacts = ["src/lifeprism/infra/db/migrations/*.sql"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"../shared/agent/prompts" = "lifeprism/adapters/agent/_prompts"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

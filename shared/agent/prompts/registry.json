@@ -1,0 +1,105 @@
+{
+  "version": 1,
+  "sections": [
+    {
+      "id": "identity",
+      "type": "system",
+      "order": 0,
+      "file": "identity.md",
+      "params": [
+        "bot_name"
+      ]
+    },
+    {
+      "id": "model_prompt",
+      "type": "system",
+      "order": 5,
+      "source": "model_prompt"
+    },
+    {
+      "id": "text_only",
+      "type": "system",
+      "order": 10,
+      "file": "text_only.md",
+      "requires_tools": false
+    },
+    {
+      "id": "tool_policy",
+      "type": "system",
+      "order": 15,
+      "file": "tools/policy.md",
+      "requires_tools": true
+    },
+    {
+      "id": "records",
+      "type": "system",
+      "order": 20,
+      "file": "tools/records.md",
+      "requires_any_tool": [
+        "search_records"
+      ]
+    },
+    {
+      "id": "writes",
+      "type": "system",
+      "order": 25,
+      "file": "tools/writes.md",
+      "requires_any_tool": [
+        "write_diary",
+        "write_mood",
+        "write_custom_record"
+      ]
+    },
+    {
+      "id": "diary",
+      "type": "system",
+      "order": 30,
+      "file": "tools/diary.md",
+      "requires_any_tool": [
+        "write_diary"
+      ]
+    },
+    {
+      "id": "workspace",
+      "type": "system",
+      "order": 40,
+      "file": "tools/workspace.md",
+      "requires_any_tool": [
+        "agent_list_files"
+      ]
+    },
+    {
+      "id": "safety_guardrails",
+      "type": "system",
+      "order": 100,
+      "file": "safety.md"
+    },
+    {
+      "id": "user_preferences",
+      "type": "system_reminder",
+      "order": 0,
+      "source": "agents_md"
+    },
+    {
+      "id": "environment",
+      "type": "runtime",
+      "order": 0,
+      "file": "runtime.md",
+      "params": [
+        "platform",
+        "local_time",
+        "timezone"
+      ]
+    },
+    {
+      "id": "decisions",
+      "type": "runtime",
+      "order": 10,
+      "file": "decisions.md",
+      "params": [
+        "recent_decisions"
+      ],
+      "when_present": "recent_decisions"
+    }
+  ]
+}

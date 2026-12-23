@@ -1,3 +1,4 @@
+import AgentPrompts
 import Foundation
 import LifePrismInfra
 import LifePrismShared
@@ -231,6 +232,22 @@ public final class ChatService: @unchecked Sendable {
         return value
     }
 
+    private func renderPrompt(config: LlmProviderConfig, agentsMD: String) throws -> RenderedPrompt {
+        let now = Date(timeIntervalSince1970: Double(db.clock.nowUtcMicros()) / 1_000_000)
+        let zone = TimeZone.current
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        let minutes = zone.secondsFromGMT(for: now) / 60
+        let offset = String(format: "UTC%@%02d:%02d", minutes < 0 ? "-" : "+", abs(minutes) / 60, abs(minutes) % 60)
+        return try PromptRegistry.load().render(tools: [], values: [
+            "platform": "iOS", "local_time": formatter.string(from: now), "timezone": offset,
+            "bot_name": "小屿", "model_prompt": config.systemPrompt, "agents_md": agentsMD,
+        ])
+    }
+
     /// Take a read snapshot without holding a database lock during network activity.
     @discardableResult
     public func sendMessageStreaming(
@@ -241,6 +258,7 @@ public final class ChatService: @unchecked Sendable {
         photos: [Data] = [],
         retry: ChatTurnRecord? = nil,
         config: LlmProviderConfig,
+        agentsMD: String = "",
         llmClient: any LlmClientProtocol,
         onDelta: @escaping @Sendable (String) async -> Void
     ) async throws -> ChatTurnRecord {
@@ -277,12 +295,15 @@ public final class ChatService: @unchecked Sendable {
                 }
             }
         }
-        var messages: [LlmMessage] = []
-        if !config.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            messages.append(LlmMessage(role: "system", content: config.systemPrompt))
+        let prompt = try renderPrompt(config: config, agentsMD: agentsMD)
+        var messages = [LlmMessage(role: "system", content: prompt.system)]
+        if !prompt.reminder.isEmpty {
+            messages.append(LlmMessage(role: "user", content: "<system-reminder>\(prompt.reminder)</system-reminder>"))
         }
         messages += ChatImages.messages(history: history, scope: scope, remaining: ChatImages.limit - currentPhotos.count, store: images)
-        messages.append(LlmMessage(role: "user", content: question, images: currentPhotos))
+        // Attach only to the outgoing request. JSONL and retries keep the original question.
+        let current = prompt.runtime.isEmpty ? question : question + "\n\n" + prompt.runtime
+        messages.append(LlmMessage(role: "user", content: current, images: currentPhotos))
 
         var result: (text: String, usage: LlmUsage)?
         let stream = llmClient.streamCompletion(config: config, messages: messages)

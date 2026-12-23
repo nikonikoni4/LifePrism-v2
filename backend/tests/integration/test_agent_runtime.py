@@ -156,11 +156,19 @@ def test_chat_image_history_and_model_projection(tmp_path: Path, adapter: str) -
                     content = next(m for m in requests[-1]["messages"] if m["role"] == "user")[
                         "content"
                     ]
-                    assert content[-1]["text"] == "比较"
+                    assert content[-1]["text"].split("\n\n")[0] == "比较"
+                    assert ("<environment>" in content[-1]["text"]) == (index == 0)
                     if adapter == "anthropic":
                         assert [b["source"]["data"] for b in content[:2]] == urls
                     else:
                         assert [b["image_url"]["url"].split(",")[1] for b in content[:2]] == urls
+
+
+class FixedClock:
+    """Keep request payload comparisons stable across retries and restarts."""
+
+    def now_utc(self) -> datetime:
+        return datetime(2026, 12, 21, 12, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("adapter", ["openai", "custom", "anthropic"])
@@ -192,12 +200,6 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
                 )
             stream += 'data: {"type":"message_stop"}\n\n' if anthropic else "data: [DONE]\n\n"
         return httpx.Response(200, content=stream, headers={"content-type": "text/event-stream"})
-
-    # The system prompt includes the current minute. Crossing a minute boundary
-    # must not make the exact comparison of the two retry payloads flaky.
-    class FixedClock:
-        def now_utc(self) -> datetime:
-            return datetime(2026, 12, 21, 12, tzinfo=UTC)
 
     with (
         AppContainer.build(Settings.for_testing(tmp_path), clock=FixedClock()) as app,
@@ -283,6 +285,12 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
             else:
                 assert messages[0]["role"] == "system"
             assert "引文" in messages[-3]["content"]
+            system = requests[-1]["system"] if adapter == "anthropic" else messages[0]["content"]
+            assert "你是一个个人助手" not in system
+            assert "本机当前时间" not in system
+            assert "<environment>" not in messages[-3]["content"]
+            assert "当前运行平台\uff1aWindows" in messages[-1]["content"]
+            assert "<environment>" not in str(trace_rows(tmp_path))
             assert messages[-2] == {"role": "assistant", "content": "你好"}
             rows = client.get(path + "history").json()["turns"]
             assert len(rows) == 2
@@ -296,7 +304,12 @@ def test_http_chat(tmp_path: Path, adapter: str) -> None:
 def run_with_tools(app: AppContainer, run_id: str = "r1") -> None:
     async def exercise() -> None:
         runtime = AgentRuntime(
-            app.chat, app.models, app.chat_settings, app.settings.paths.agent_dir, app.chat_monitor
+            app.chat,
+            app.models,
+            app.chat_settings,
+            app.settings.paths.agent_dir,
+            app.chat_monitor,
+            clock=FixedClock(),
         )
         _, execution = await runtime.start("default", run_id, "测试工具", None, None, 1)
         assert execution
@@ -774,7 +787,7 @@ def test_stop_cancels_inference_and_shutdown_isolated(tmp_path: Path) -> None:
                 yield ChatTextDelta("partial")
                 await asyncio.Event().wait()
             finally:
-                stopped.append(question)
+                stopped.append(question.partition("\n\n<environment>")[0])
 
         with patch("lifeprism.adapters.agent.stream_chat", hang):
             _, one = await runtime.start(a, "1", "one", None, None, 1)
@@ -1004,12 +1017,12 @@ def test_chat_settings_system_reminder_and_agent_file_tools(tmp_path: Path, adap
                 assert "严禁侮辱" in first_req["system"]
                 assert len(first_req["messages"]) == 1
                 assert first_req["messages"][0]["role"] == "user"
-                blocks = first_req["messages"][0]["content"]
-                assert isinstance(blocks, list)
+                blocks: list[dict[str, Any]] = first_req["messages"][0]["content"]
+                assert len(blocks) == 2
                 assert (
                     blocks[0]["text"] == "<system-reminder># 长期规则\n请先给结论</system-reminder>"
                 )
-                assert blocks[1]["text"] == "帮我把偏好更新成先给结论"
+                assert blocks[1]["text"].startswith("帮我把偏好更新成先给结论\n\n<environment>")
                 tool_names = {t["name"] for t in first_req["tools"]}
                 # Step 2 tool results merged into one alternating user turn.
                 assert second_req["messages"][-1]["role"] == "user"
@@ -1025,10 +1038,9 @@ def test_chat_settings_system_reminder_and_agent_file_tools(tmp_path: Path, adap
                     "role": "user",
                     "content": "<system-reminder># 长期规则\n请先给结论</system-reminder>",
                 }
-                assert first_req["messages"][2] == {
-                    "role": "user",
-                    "content": "帮我把偏好更新成先给结论",
-                }
+                current = first_req["messages"][2]
+                assert current["role"] == "user"
+                assert current["content"].startswith("帮我把偏好更新成先给结论\n\n<environment>")
                 tool_names = {t["function"]["name"] for t in first_req["tools"]}
                 tool_msgs = [m for m in second_req["messages"] if m["role"] == "tool"]
                 assert len(tool_msgs) == 2
@@ -1220,13 +1232,15 @@ def test_record_routing_and_decision_through_chat_http(tmp_path: Path) -> None:
             assert report.by_tool[0].success == 2
             assert "合成心情" not in str(report)
             send("r4")
-            assert action["id"] in requests[-1]["messages"][0]["content"]
+            assert action["id"] not in requests[-1]["messages"][0]["content"]
+            assert action["id"] in requests[-1]["messages"][-1]["content"]
             assert (
                 "mood:" + app.mood_service.list_entries()[0].id
-                in requests[-1]["messages"][0]["content"]
+                in requests[-1]["messages"][-1]["content"]
             )
             set_access("off")
             send("r5")
+            assert action["id"] not in requests[-1]["messages"][-1]["content"]
             assert action["id"] not in requests[-1]["messages"][0]["content"]
             permissions = client.put(
                 path + "settings",

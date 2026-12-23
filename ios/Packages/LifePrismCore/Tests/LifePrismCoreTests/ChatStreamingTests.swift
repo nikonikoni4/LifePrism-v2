@@ -11,7 +11,21 @@ private struct FixtureModel: LlmClientProtocol {
     var expected: [LlmMessage]? = nil
 
     func streamCompletion(config: LlmProviderConfig, messages: [LlmMessage]) -> AsyncThrowingStream<LlmStreamEvent, Error> {
-        if let expected { XCTAssertEqual(messages, expected) }
+        if let expected {
+            XCTAssertEqual(messages.first?.role, "system")
+            let system = messages.first?.content ?? ""
+            XCTAssertTrue(system.contains("小屿") && system.contains("心理危机"))
+            XCTAssertFalse(system.contains("write_diary") || system.contains("<environment>"))
+            if !config.systemPrompt.isEmpty { XCTAssertTrue(system.contains(config.systemPrompt)) }
+            XCTAssertEqual(messages.count, expected.count + 1)
+            XCTAssertEqual(Array(messages.dropFirst().dropLast()), Array(expected.dropLast()))
+            XCTAssertEqual(messages.last?.images, expected.last?.images)
+            XCTAssertEqual(messages.last?.role, "user")
+            let parts = messages.last?.content.components(separatedBy: "\n\n<environment>") ?? []
+            XCTAssertEqual(parts.first, expected.last?.content)
+            XCTAssertEqual(parts.count, 2)
+            XCTAssertTrue(parts.last?.contains("当前运行平台：iOS") == true)
+        }
         return AsyncThrowingStream { stream in
             for event in events { stream.yield(event) }
             stream.finish()
@@ -34,6 +48,25 @@ final class ChatStreamingTests: XCTestCase {
             try FileManager.default.removeItem(at: root)
         }
         return app
+    }
+
+    func testPromptSourcesStayOutOfPortableQuestion() async throws {
+        let app = try node()
+        let local = LlmProviderConfig(baseURL: config.baseURL, model: config.model,
+                                      apiKey: config.apiKey, systemPrompt: "模型专属约定")
+        let model = FixtureModel(events: complete, expected: [
+            LlmMessage(role: "user", content: "<system-reminder>用户偏好 {{platform}}</system-reminder>"),
+            LlmMessage(role: "user", content: "继续"),
+        ])
+        let turn = try await app.chat.sendMessageStreaming(question: "继续", config: local,
+            agentsMD: "用户偏好 {{platform}}", llmClient: model) { _ in }
+        XCTAssertEqual(turn.question, "继续")
+        let trace = try XCTUnwrap(app.chat.listSessions().first?.traceId)
+        let bytes = try Data(contentsOf: app.chat.files.liveFileURL(traceId: trace))
+        let json = String(decoding: bytes, as: UTF8.self)
+        for fragment in ["<environment>", "用户偏好", "模型专属约定"] {
+            XCTAssertFalse(json.contains(fragment))
+        }
     }
 
     func testPhotosStayInTheirOwnSessionAndModelScope() async throws {
