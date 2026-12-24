@@ -13,6 +13,8 @@ from typing import Any, override
 
 from myagent.agent.core.tool.tool import Tool, ToolErrorType, ToolResult
 
+from lifeprism.contexts.chat.application import MAX_AGENTS_MD_CHARS
+
 _MAX_FILE_BYTES = 64 * 1024
 _MAX_LIST_ENTRIES = 200
 _TMP_PREFIX = ".lifeprism-tmp-"
@@ -126,7 +128,12 @@ def resolve_agent_path(agent_dir: Path, raw_path: str, *, allow_root: bool = Fal
 
 def _atomic_write_text(agent_dir: Path, target: Path, content: str) -> None:
     encoded = content.encode("utf-8")
-    if len(encoded) > _MAX_FILE_BYTES:
+    if target == agent_dir.resolve() / "AGENTS.md":
+        if len(content) > MAX_AGENTS_MD_CHARS:
+            raise _FileError(
+                f"共享提示词不能超过 {MAX_AGENTS_MD_CHARS} 个字符", FileFailure.TOO_LARGE
+            )
+    elif len(encoded) > _MAX_FILE_BYTES:
         raise _FileError(f"文件内容过大（上限 {_MAX_FILE_BYTES} 字节）", FileFailure.TOO_LARGE)
     # Validate every parent directory inside agent_dir before creating it.
     root_resolved = agent_dir.resolve()
@@ -199,10 +206,11 @@ def _read_file_sync(agent_dir: Path, path: str) -> str:
     if target.is_dir():
         raise AgentPathError(f"目标是目录而非文件：{path}")
     size = target.stat().st_size
-    if size > _MAX_FILE_BYTES:
-        raise _FileError(
-            f"文件过大（{size} 字节，上限 {_MAX_FILE_BYTES} 字节）", FileFailure.TOO_LARGE
-        )
+    limit = (
+        MAX_AGENTS_MD_CHARS * 4 if target == agent_dir.resolve() / "AGENTS.md" else _MAX_FILE_BYTES
+    )
+    if size > limit:
+        raise _FileError(f"文件过大（{size} 字节，上限 {limit} 字节）", FileFailure.TOO_LARGE)
     text = target.read_text(encoding="utf-8")
     # A tool message must be non-empty even when reading a new, zero-byte AGENTS.md.
     return text or "文件为空（0 字节）。"

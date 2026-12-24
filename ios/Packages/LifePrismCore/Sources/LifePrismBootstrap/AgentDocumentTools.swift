@@ -16,7 +16,8 @@ extension AgentTools {
             let schema: Arguments = ["type": "object", "properties": properties,
                                      "required": ["path"] + fields, "additionalProperties": false]
             let definition = LlmTool(name: name, description: description, schema: try JSONSerialization.data(withJSONObject: schema))
-            return ChatTool(definition, promptFiles: ["ios/agents_md"]) { [self] call in
+            let guides = write ? ["ios/agents_md", "ios/agents_md_write"] : ["ios/agents_md"]
+            return ChatTool(definition, promptFiles: guides) { [self] call in
                 try invoke(call, definition: definition, context: context, source: "agents", write: write)
             }
         }

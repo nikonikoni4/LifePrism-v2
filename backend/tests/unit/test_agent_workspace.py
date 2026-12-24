@@ -110,6 +110,19 @@ def test_resolve_agent_path_blocks_traversal_and_symlinks(tmp_path: Path) -> Non
         resolve_agent_path(agent_dir, "escaped.md")
 
 
+def test_workspace_document_writes_cannot_break_device_sync(tmp_path: Path) -> None:
+    directory = tmp_path / "agent"
+    write = AgentWriteFileTool(directory)
+    edit = AgentEditFileTool(directory)
+    content = "x" * MAX_AGENTS_MD_CHARS
+    assert isinstance(asyncio.run(write.execute(path="AGENTS.md", content=content)), str)
+    over = asyncio.run(write.execute(path="AGENTS.md", content=content + "!"))
+    assert isinstance(over, ToolResult)
+    expanded = asyncio.run(edit.execute(path="AGENTS.md", old_text=content, new_text=content + "!"))
+    assert isinstance(expanded, ToolResult)
+    assert (directory / "AGENTS.md").read_text("utf-8") == content
+
+
 def test_agent_workspace_tools_crud_and_containment(tmp_path: Path) -> None:
     agent_dir = tmp_path / "agent"
     outside = tmp_path / "lifeprism.db"

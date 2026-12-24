@@ -282,6 +282,7 @@ public final class ChatService: @unchecked Sendable {
         config: LlmProviderConfig,
         agentsMD: String = "",
         llmClient: any LlmClientProtocol,
+        requestID: UUID = UUID(),
         onStepReset: @Sendable () async -> Void = {},
         onDelta: @escaping @Sendable (String) async -> Void
     ) async throws -> ChatTurnRecord {
@@ -299,6 +300,15 @@ public final class ChatService: @unchecked Sendable {
         }
         let (version, history) = try db.inRead {
             (try sessionVersion(sessionId), try getHistory(sessionId: sessionId))
+        }
+        // The composer keeps this identity across transport retries, including a lost tool follow-up.
+        let run = "ios-" + requestID.uuidString.lowercased()
+        if let existing = history.first(where: { $0.currentRunId == run }) {
+            guard existing.question == question, existing.reference == reference, existing.state == "completed",
+                  existing.imageIds.count == photos.count else {
+                throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "消息已变化，请重新发送。")
+            }
+            return existing
         }
         var currentPhotos = photos
         if let retry {
@@ -319,10 +329,13 @@ public final class ChatService: @unchecked Sendable {
             }
         }
         let past = try transcript(sessionId, version)
-        let run = "ios-\(randomShortHex12())"
         let tools = try provider?.tools(session: sessionId, run: run) ?? []
         let reminder = try provider?.reminder(session: sessionId) ?? ""
-        let prompt = try renderPrompt(config: config, agentsMD: agentsMD.isEmpty ? reminder : agentsMD,
+        let preference = agentsMD.isEmpty ? reminder : agentsMD
+        guard preference.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count <= 32 * 1024 else {
+            throw SyncCoreError.validation(code: "AGENTS_TOO_LONG", detail: "AGENTS.md 内容过长，请精简后再试。")
+        }
+        let prompt = try renderPrompt(config: config, agentsMD: preference,
                                       tools: tools, decisions: provider?.recentDecisions(session: sessionId) ?? "")
         var messages = [LlmMessage(role: "system", content: prompt.system)]
         if !prompt.reminder.isEmpty {
@@ -335,11 +348,17 @@ public final class ChatService: @unchecked Sendable {
         messages.append(LlmMessage(role: "user", content: current, images: currentPhotos))
 
         var agent = AgentTurn(tools: tools, config: config, client: llmClient, messages: messages)
-        let answer = try await agent.run(onDelta: onDelta, reset: onStepReset) {
-            try db.inRead {
-                guard try sessionVersion(sessionId) == version else {
-                    throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已更新，请刷新后重试。")
-                }
+        func validate() throws {
+            guard try sessionVersion(sessionId) == version else {
+                throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已更新，请刷新后重试。")
+            }
+        }
+        let answer = try await agent.run(onDelta: onDelta, reset: onStepReset, validate: {
+            try db.inRead { try validate() }
+        }) { tool, call in
+            try db.inTransaction {
+                try validate()
+                return try tool.execute(call)
             }
         }
         try Task.checkCancellation()

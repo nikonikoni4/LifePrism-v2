@@ -39,7 +39,8 @@ struct AgentTurn {
     }
 
     mutating func run(onDelta: @escaping @Sendable (String) async -> Void,
-                      reset: @Sendable () async -> Void, validate: () throws -> Void) async throws -> String {
+                      reset: @Sendable () async -> Void, validate: () throws -> Void,
+                      execute: (ChatTool, LlmToolCall) throws -> String) async throws -> String {
         let limit = 20
         var ids = Set<String>()
         let incomplete = SyncCoreError.network(statusCode: nil, code: "INCOMPLETE_LLM_RESPONSE", detail: "回复中断，请重试。")
@@ -69,10 +70,9 @@ struct AgentTurn {
             var results = [LlmMessage]()
             for call in calls {
                 try Task.checkCancellation()
-                try validate()
                 let output: String
                 if let tool = tools.first(where: { $0.definition.name == call.name }) {
-                    output = try tool.execute(call)
+                    output = try execute(tool, call)
                 } else {
                     output = #"{"status":"error","error":"本轮未开放此工具"}"#
                 }

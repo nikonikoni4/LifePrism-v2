@@ -1,4 +1,4 @@
-import ChatContext
+@testable import ChatContext
 import ActivityContext
 import Foundation
 @testable import LifePrismAdapters
@@ -9,6 +9,7 @@ import RecordsContext
 import XCTest
 
 private struct ScriptAgent: LlmClientProtocol {
+    var interruptAfterWrite = false
     func streamCompletion(config: LlmProviderConfig, messages: [LlmMessage]) -> AsyncThrowingStream<LlmStreamEvent, Error> {
         XCTFail("Tools missing")
         return AsyncThrowingStream { $0.finish() }
@@ -28,6 +29,10 @@ private struct ScriptAgent: LlmClientProtocol {
             case 1:
                 XCTAssertTrue(messages.last?.content.contains("saved") == true)
                 XCTAssertEqual(messages.dropLast().last?.reasoning, "private-reasoning")
+                if interruptAfterWrite {
+                    stream.finish()
+                    return
+                }
                 let search = LlmToolCall(id: "b", name: "search_records", arguments: #"{"keyword":"读书"}"#)
                 stream.yield(.toolCalls(text: "", calls: [search], reasoning: nil, usage: usage))
             default:
@@ -74,6 +79,47 @@ final class AgentToolsTests: XCTestCase {
         _ = try await app.chat.sendMessageStreaming(question: "继续", config: config, llmClient: replay) { _ in }
         XCTAssertEqual(try app.diary.getDiary(date: "2026-01-02")?.contentMd, "上午读书。")
         XCTAssertEqual(try app.agentTools.actions(session: "default").count, 1)
+    }
+
+    func testRetryAfterToolCommitDeduplicatesWritesAndCompletedResponses() async throws {
+        let app = try node()
+        let config = LlmProviderConfig(baseURL: "https://example.org", model: "test", apiKey: "test")
+        let request = UUID()
+        do {
+            _ = try await app.chat.sendMessageStreaming(question: "记录", config: config,
+                llmClient: ScriptAgent(interruptAfterWrite: true), requestID: request) { _ in }
+            XCTFail("Follow-up did not finish")
+        } catch { XCTAssertEqual((error as? SyncCoreError)?.code, "INCOMPLETE_LLM_RESPONSE") }
+        XCTAssertTrue(try app.chat.getHistory(sessionId: "default").isEmpty)
+        for _ in 0..<2 {
+            _ = try await app.chat.sendMessageStreaming(question: "记录", config: config,
+                llmClient: ScriptAgent(), requestID: request) { _ in }
+        }
+        XCTAssertEqual(try app.diary.getDiary(date: "2026-01-02")?.contentMd, "上午读书。")
+        XCTAssertEqual(try app.chat.getHistory(sessionId: "default").count, 1)
+    }
+
+    func testSwiftWriterMatchesTheToolJournalResumedByWindows() throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let expected = try Data(contentsOf: root.appendingPathComponent("contracts/fixtures/chat_ios_tools_v1.jsonl"))
+        let stamp = "2026-12-20T02:04:05.000000Z"
+        let call = LlmToolCall(id: "a", name: "write_diary",
+                               arguments: #"{"action":"append","date":"2026-12-20","content_md":"读书"}"#)
+        let exchange = ToolExchange(assistant: LlmMessage(role: "assistant", content: "", toolCalls: [call]),
+                                    results: [LlmMessage(role: "tool", content: #"{"status":"saved"}"#, toolCallID: "a")])
+        let data = try SessionJournal.appendCompletedTurn(existingBytes: nil, sessionId: "default",
+            traceId: "96000000-0000-4000-8000-000000000000", name: "示例", runId: "ios-demo",
+            question: "请记录", reference: "读书", answer: "已记录。", startedAt: stamp, answerAt: stamp, endedAt: stamp,
+            exchanges: [exchange])
+        func rows(_ bytes: Data) throws -> [NSDictionary] {
+            try bytes.split(separator: 10).map {
+                var row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])
+                row.removeValue(forKey: "uuid")
+                return row as NSDictionary
+            }
+        }
+        XCTAssertEqual(try rows(data), try rows(expected))
     }
 
     func testDiaryEditsIdempotencyAndLocalReferences() throws {
@@ -143,6 +189,37 @@ final class AgentToolsTests: XCTestCase {
         try app.agentTools.setAccess(modes)
         let readOnly = try app.agentTools.tools(session: "default", run: "r3")
         XCTAssertEqual(readOnly.map(\.definition.name).filter { $0.hasPrefix("agent_") }, ["agent_read_file"])
+        XCTAssertFalse(readOnly.flatMap(\.promptFiles).contains("ios/agents_md_write"))
+        XCTAssertTrue(tools.flatMap(\.promptFiles).contains("ios/agents_md_write"))
+        for kind in LlmProviderKind.allCases {
+            let config = LlmProviderConfig(providerKind: kind, baseURL: "https://example.org", model: "test", apiKey: "test")
+            let request = try ByokLlmClient.request(config: config, messages: [], tools: readOnly.map(\.definition))
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            let encoded = try XCTUnwrap(body["tools"] as? [[String: Any]])
+            let definitions = kind == .anthropic ? encoded : encoded.compactMap { $0["function"] as? [String: Any] }
+            XCTAssertEqual(definitions.compactMap { $0["name"] as? String }, readOnly.map(\.definition.name))
+            let schemaKey = kind == .anthropic ? "input_schema" : "parameters"
+            XCTAssertTrue(definitions.allSatisfy { $0[schemaKey] is [String: Any] })
+        }
+    }
+
+    func testCancelledAndStalePreviewsNeverWrite() throws {
+        let app = try node()
+        var modes = AgentTools.defaults
+        modes["diary"] = .confirm
+        try app.agentTools.setAccess(modes)
+        let tools = try app.agentTools.tools(session: "default", run: "test-pending")
+        let day = "2026-01-05"
+        let result = try invoke(tools, "write_diary", ["date": day, "action": "append", "content_md": "待确认"])
+        let second = try invoke(tools, "write_diary", ["date": day, "action": "append", "content_md": "取消"])
+        try app.chat.appendCompletedTurn(question: "示例", answer: "请确认", runId: "test-pending")
+        let one = try XCTUnwrap(result["action_id"] as? String)
+        let two = try XCTUnwrap(second["action_id"] as? String)
+        let snap = try app.diary.getDiarySnapshot(date: day)
+        _ = try app.diary.saveDiary(date: day, contentMd: "手动保存", expected: snap.toExpectedVersion())
+        XCTAssertEqual(try app.agentTools.decide(session: "default", id: one, approve: true), "conflict")
+        XCTAssertEqual(try app.agentTools.decide(session: "default", id: two, approve: false), "cancelled")
+        XCTAssertEqual(try app.diary.getDiary(date: day)?.contentMd, "手动保存")
     }
 
     func testRecordTypesActivityAndCommitmentsUseLocalData() throws {

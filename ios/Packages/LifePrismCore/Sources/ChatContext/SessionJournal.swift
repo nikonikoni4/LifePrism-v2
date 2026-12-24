@@ -606,6 +606,9 @@ public enum SessionJournal {
         if inputTokens != nil || outputTokens != nil {
             let inp = inputTokens ?? 0
             let outp = outputTokens ?? 0
+            guard inp >= 0, outp >= 0, inp <= Int64.max - outp else {
+                throw SyncCoreError.validation(code: "INVALID_CHAT_USAGE", detail: "Invalid token usage")
+            }
             assistantDataPairs.append((key: "usage", value: .object([
                 (key: "completion_tokens", value: .int(outp)),
                 (key: "prompt_tokens", value: .int(inp)),

@@ -51,8 +51,8 @@ Windows acts as the **LAN Sync Host** (serving HTTPS `/sync/v1/*` with OpenAPI/S
 
 ### Core Sync Invariants
 
-1. **Strict Table-Set Parity** ([ADR](docs/adr/2026-12-14-同步表集合严格一致.md)): `GET /sync/v1/hello` exchanges sorted `registered_tables` (17 synced tables in v2). Any mismatch fails fast with `409 SYNC_TABLES_MISMATCH`.
-2. **Bounded k-Way Pagination & Resume** ([ADR](docs/adr/2026-12-14-双端同步分页与断点恢复协议.md)): Pulls fix a round `upper_seq` and k-way merge all 17 tables strictly by global `sync_seq ASC` under soft (8 MiB) / hard (16 MiB) wire ceilings, advancing peer cursors atomically page by page.
+1. **Strict Table-Set Parity** ([ADR](docs/adr/2026-12-14-同步表集合严格一致.md)): `GET /sync/v1/hello` exchanges sorted `registered_tables` (18 synced tables in v2). Any mismatch fails fast with `409 SYNC_TABLES_MISMATCH`.
+2. **Bounded k-Way Pagination & Resume** ([ADR](docs/adr/2026-12-14-双端同步分页与断点恢复协议.md)): Pulls fix a round `upper_seq` and k-way merge all registered tables strictly by global `sync_seq ASC` under soft (8 MiB) / hard (16 MiB) wire ceilings, advancing peer cursors atomically page by page.
 3. **Zero Foreign Keys on Syncable Tables**: Because Sync v2 streams rows strictly by global `sync_seq` across tables, parent updates can carry a higher `sync_seq` than child rows. All syncable tables therefore use **soft references** (enforced by `PRAGMA foreign_key_list` guard in `test_boundaries.py`); physical `FOREIGN KEY` constraints are reserved strictly for local-only tables.
 4. **Canonical Hashing & Conflict Resolution**:
    - All `SyncRow` payloads and nested JSON-in-TEXT columns (`fields_json`, `mood_words_json`, `factors_json`) use deterministic **RFC 8785 (JCS)** UTF-8 encoding (`-0.0`/`0.0` → `0`, `1.0` → `1`, unescaped `/`, UTF-8 byte-order keys).
@@ -66,12 +66,14 @@ Windows acts as the **LAN Sync Host** (serving HTTPS `/sync/v1/*` with OpenAPI/S
 
 ---
 
-## 4. Resumable Blobs & Bidirectional Chat Sessions
+## 4. Resumable Blobs, Chat Sessions & Agent Preferences
 
 - **Content-Addressed Chunked Transfer**: `/sync/v1/blobs/*` transfers immutable SHA-256 blobs in fixed-offset resumable chunks with pre-read size/offset validation and atomic finalize verification.
 - **Disjoint Storage Partitions**: Media attachments (`media_attachments`) and chat session snapshots (`chat_session_files`) share the wire chunk protocol but stay physically isolated on disk (`media/` vs `session/snapshots/`).
 - **CQS & Corrupt-Snapshot Isolation**: Read queries (`blobs/missing`, `upload-offset`) are strictly side-effect-free. Session snapshot installation runs only on write/finalize hooks; semantically invalid snapshots are discarded immediately upon finalize failure so they can never poison subsequent sync rounds.
 - **Bidirectional JSONL v1 Sessions**: See [`docs/internals/chat-session-sync.md`](docs/internals/chat-session-sync.md). Both Windows (`myagent`) and iOS read and append the portable JSONL v1 event envelope (`contracts/fixtures/chat_session_v1.jsonl`), preserving unmodified event lines byte-for-byte and archiving divergent branches locally under `session/conflicts/`.
+
+- **Shared Agent preferences**: The only replicated workspace document is the user's `AGENTS.md`. Windows reconciles a local file with the database and iOS uses the database directly. Version vectors distinguish concurrent edits from ordinary changes. Only the current document is injected. Model settings, tool permissions, pending approvals and monitoring stay on the device.
 
 ---
 
@@ -89,10 +91,10 @@ Windows acts as the **LAN Sync Host** (serving HTTPS `/sync/v1/*` with OpenAPI/S
 | --- | --- | --- |
 | `contracts/local-api.openapi.json` | Windows Electron (`desktop/`) | Local `/api/v1/*` OpenAPI spec (checked by `just openapi-check`) |
 | `contracts/sync-api.openapi.json` | Windows ↔ iOS | Static LAN `/sync/v1/*` OpenAPI spec + transport/QR/mDNS metadata |
-| `contracts/sync-schema.v2.json` | Windows ↔ iOS | Authoritative 17-table schema, types, authority, blob routing & validation rules |
+| `contracts/sync-schema.v2.json` | Windows ↔ iOS | Authoritative 18-table schema, types, authority, blob routing & validation rules |
 | `contracts/fixtures/presets_v1.json` | Windows ↔ iOS | Shared deterministic preset rows for offline dual-device cold start |
 | `contracts/fixtures/sync_canonical_v2.json` | Windows ↔ iOS | RFC 8785 JCS, LWW, and Diary DVV golden vectors |
 | `contracts/fixtures/sync_pagination_v2.json` | Windows ↔ iOS | Sync v2 k-way pagination & resume golden vectors |
-| `contracts/fixtures/sync_tables_v2.json` | Windows ↔ iOS | Full 17-table row canonicalization, authority, and edge-case golden vectors |
+| `contracts/fixtures/sync_tables_v2.json` | Windows ↔ iOS | Full 18-table row canonicalization, authority, and edge-case golden vectors |
 | `contracts/fixtures/time_canonical_v1.json` | Windows ↔ iOS | Canonical UTC / local-date / HLC golden vectors |
 | `contracts/fixtures/chat_session_v1.jsonl` | Windows ↔ iOS | Portable `myagent` JSONL v1 conversation fixture |

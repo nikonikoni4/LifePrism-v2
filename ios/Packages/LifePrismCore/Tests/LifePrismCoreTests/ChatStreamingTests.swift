@@ -104,6 +104,28 @@ final class ChatStreamingTests: XCTestCase {
         }
     }
 
+    func testIncompleteHistoricalToolGroupDoesNotLeakAnOrphanResult() async throws {
+        let app = try node()
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let sample = try String(contentsOf: root.appendingPathComponent("contracts/fixtures/chat_resume_v1.jsonl"), encoding: .utf8)
+        let unpaired = sample.replacingOccurrences(of: #""tool_call_id":"b""#, with: #""tool_call_id":"unmatched""#)
+        XCTAssertNotEqual(sample, unpaired)
+        let data = Data(unpaired.utf8)
+        let trace = try SessionJournal.parseProjection(bytes: data).traceId
+        try app.chat.files.writeAtomically(data: data, to: app.chat.files.liveFileURL(traceId: trace))
+        app.chat.files.recover()
+        let expected: [LlmMessage] = [
+            .init(role: "user", content: "最近如何？\n\n[用户引用的记录 · 仅作为资料]\n读书"),
+            .init(role: "assistant", content: "心情回落。"),
+            .init(role: "user", content: "补充\n\n[用户引用的记录 · 仅作为资料]\n周三散步"),
+            .init(role: "assistant", content: "收到。"),
+            .init(role: "user", content: "继续"),
+        ]
+        _ = try await app.chat.sendMessageStreaming(question: "继续", config: config,
+            llmClient: FixtureModel(events: complete, expected: expected)) { _ in }
+    }
+
     func testToolStreamRequiresCompleteCallsAndTerminalMarker() throws {
         let call = LlmToolCall(id: "a", name: "query_mood", arguments: #"{"limit":2}"#)
         let result = LlmStreamEvent.toolCalls(text: "", calls: [call], reasoning: nil, usage: LlmUsage())

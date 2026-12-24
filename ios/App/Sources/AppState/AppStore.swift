@@ -833,6 +833,7 @@ final class AppStore: ObservableObject {
 
     func sendChat(session: String, name: String, text: String, modelID: String, model: String,
                   expectedScope: String, photos: [Data], retry: ChatTurnRecord?,
+                  requestID: UUID, onStepReset: @Sendable () async -> Void,
                   onDelta: @escaping @Sendable (String) async -> Void) async throws {
         guard let container else { throw SyncCoreError.storage(detail: "本机服务尚未就绪") }
         let config = try await runOnStorage { node in
@@ -842,7 +843,8 @@ final class AppStore: ObservableObject {
             throw SyncCoreError.conflict(code: "MODEL_CHANGED", detail: "模型地址已更换，请确认后再发送。")
         }
         try await container.chat.sendMessageStreaming(sessionId: session, sessionName: name,
-            question: text, reference: retry?.reference, photos: photos, retry: retry, config: config, llmClient: container.llmClient, onDelta: onDelta)
+            question: text, reference: retry?.reference, photos: photos, retry: retry, config: config,
+            llmClient: container.llmClient, requestID: requestID, onStepReset: onStepReset, onDelta: onDelta)
     }
 
     func refreshModels() async {

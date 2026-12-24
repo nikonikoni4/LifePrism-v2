@@ -11,6 +11,7 @@ final class ChatComposer: ObservableObject {
         let thumbnail: UIImage
     }
     struct Turn {
+        let requestID: UUID
         let photos: [Photo]
         let scope: String
         let retry: ChatTurnRecord?
@@ -108,7 +109,8 @@ final class ChatComposer: ObservableObject {
         }
         let original = resending?.retry ?? retry
         let title = store.activeChatSessionName
-        pending[id] = Turn(photos: selected, scope: scope, retry: original, session: id, question: text)
+        let requestID = resending?.requestID ?? UUID()
+        pending[id] = Turn(requestID: requestID, photos: selected, scope: scope, retry: original, session: id, question: text)
         if !keepDraft { drafts[id] = nil; photos[id] = nil }
         sending = id
         task = Task { [weak store] in
@@ -117,7 +119,8 @@ final class ChatComposer: ObservableObject {
             do {
                 try await store.sendChat(session: id, name: title, text: text,
                                          modelID: provider.id, model: model, expectedScope: scope,
-                                         photos: selected.map(\.bytes), retry: original) { [weak self] part in
+                                         photos: selected.map(\.bytes), retry: original, requestID: requestID,
+                                         onStepReset: { [weak self] in await self?.resetStep(in: id) }) { [weak self] part in
                     await self?.append(part, to: id)
                 }
                 await store.notifyLocalMutation()
@@ -129,6 +132,11 @@ final class ChatComposer: ObservableObject {
                 if (error as? SyncCoreError)?.code == "MODEL_CHANGED" { await store.refreshModels() }
             }
         }
+    }
+
+    private func resetStep(in session: String) {
+        guard sending == session else { return }
+        pending[session]?.answer = ""
     }
 
     private func append(_ part: String, to session: String) {

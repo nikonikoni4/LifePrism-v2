@@ -295,6 +295,54 @@ def test_resume_tools_and_legacy_ios_reference(tmp_path: Path) -> None:
         assert past[5]["content"] == "补充\n\n[用户引用的记录 · 仅作为资料]\n周三散步"
 
 
+def test_ios_tool_turn_syncs_to_windows_and_back_without_repeating_write(tmp_path: Path) -> None:
+    data = (
+        Path(__file__).resolve().parents[3] / "contracts/fixtures/chat_ios_tools_v1.jsonl"
+    ).read_bytes()
+    folder = tmp_path / "phone/session/chat"
+    folder.mkdir(parents=True)
+    (folder / "96000000-0000-4000-8000-000000000000.jsonl").write_bytes(data)
+    seen: list[dict[str, Any]] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        seen.extend(args[4])
+        yield ChatTurnResult("ok")
+
+    async def resume(app: AppContainer) -> None:
+        runtime = AgentRuntime(app.chat, app.models, app=app)
+        with patch("lifeprism.adapters.agent.stream_chat", reply):
+            _, execution = await runtime.start("default", "win", "continue", None, None, 1)
+            assert execution
+            assert execution.task
+            await execution.task
+        await runtime.close()
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path / "phone")) as phone,
+        AppContainer.build(Settings.for_testing(tmp_path / "win")) as win,
+    ):
+        configure(win, "openai")
+        transport = InMemorySyncTransport(win.sync_engine)
+        phone.sync_engine.sync_with(transport)
+        asyncio.run(resume(win))
+        user, call, result, answer = seen[-5:-1]
+        assert user["content"] == "请记录\n\n[用户引用的记录 · 仅作为资料]\n读书"
+        assert call["tool_calls"][0]["function"]["name"] == "write_diary"
+        assert result["tool_call_id"] == "a"
+        assert json.loads(result["content"]) == {"status": "saved"}
+        assert answer["content"] == "已记录。"
+        phone.sync_engine.sync_with(transport)
+        assert [t.run_id for t in phone.chat.history("default")] == ["ios-demo", "win"]
+        assert (
+            file(tmp_path / "phone")
+            .read_bytes()
+            .split(b"\n", 1)[1]
+            .startswith(data.split(b"\n", 1)[1])
+        )
+        assert not win.diary_service.list_diaries()
+        assert not phone.diary_service.list_diaries()
+
+
 def test_active_writer_is_not_replaced_by_sync(tmp_path: Path) -> None:
     a, b = tmp_path / "a", tmp_path / "b"
     with (
