@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
 import { recordsAdapter } from '@renderer/platform/recordsAdapter';
+import type { RecordLoadOptions } from '@bridge/types';
 
-export function useRecords(instance: string, enabled = true) {
+export function useRecords(instance: string, options?: RecordLoadOptions, enabled = true) {
   return useQuery({
-    queryKey: ['records', instance],
-    queryFn: recordsAdapter.load,
+    queryKey: ['records', instance, options?.startTime ?? '', options?.endTime ?? ''],
+    queryFn: () => recordsAdapter.load(options),
     enabled,
   });
 }

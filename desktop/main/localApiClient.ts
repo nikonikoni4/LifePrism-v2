@@ -28,6 +28,7 @@ import {
 } from '@bridge/schemas';
 import type {
   BackendHealthDto,
+  RecordLoadOptions,
   RecordsData,
   RecordChange,
   CommitmentDto,
@@ -770,6 +771,7 @@ export class LocalApiClient {
   async listMedia(params: {
     ownerType: string;
     ownerId?: string;
+    ownerIds?: string[];
     includeDeleted?: boolean;
   }): Promise<MediaAttachmentDto[]> {
     const conn = this.requireConnection();
@@ -779,6 +781,9 @@ export class LocalApiClient {
     });
     if (params.ownerId) {
       qs.set('owner_id', params.ownerId);
+    }
+    for (const ownerId of params.ownerIds ?? []) {
+      qs.append('owner_ids', ownerId);
     }
     const res = await this.requestJson<unknown>(conn, 'GET', `/api/v1/media?${qs.toString()}`);
     if (res.status !== 200) {
@@ -1477,23 +1482,42 @@ export class LocalApiClient {
     return { connectionGen: conn.connectionGen, instanceId: conn.instanceId };
   }
 
-  async loadRecords(): Promise<RecordsData> {
+  async loadRecords(options: RecordLoadOptions = {}): Promise<RecordsData> {
     const conn = this.requireConnection();
     const base = '/api/v1/custom-records';
     const types = await this.requestJson<RecordsData['types']>(conn, 'GET', base + '/types');
     if (types.status !== 200) throw new LocalApiError('RECORDS_LOAD', '加载记录类型失败', types.status);
     const entries: RecordsData['entries'] = [];
     const limit = 100;
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (options.startTime) query.set('start_time', options.startTime);
+    if (options.endTime) query.set('end_time', options.endTime);
     for (;;) {
       const page = await this.requestJson<RecordsData['entries']>(
-        conn, 'GET', base + '/entries?limit=' + limit + '&offset=' + entries.length,
+        conn, 'GET', base + '/entries?' + query.toString() + '&offset=' + entries.length,
       );
       if (page.status !== 200) throw new LocalApiError('RECORDS_LOAD', '加载记录失败', page.status);
       entries.push(...page.data);
       if (page.data.length < limit) break;
     }
+    let hasEarlier = false;
+    if (options.startTime) {
+      const before = new Date(options.startTime).getTime() - 1;
+      if (Number.isFinite(before)) {
+        const probe = new URLSearchParams({
+          limit: '1',
+          offset: '0',
+          end_time: new Date(before).toISOString(),
+        });
+        const page = await this.requestJson<RecordsData['entries']>(
+          conn, 'GET', base + '/entries?' + probe.toString(),
+        );
+        if (page.status !== 200) throw new LocalApiError('RECORDS_LOAD', '加载记录范围失败', page.status);
+        hasEarlier = page.data.length > 0;
+      }
+    }
     this.verifyStillSameConnection(conn);
-    return { types: types.data, entries };
+    return { types: types.data, entries, hasEarlier };
   }
 
   async changeRecord(input: RecordChange): Promise<void> {

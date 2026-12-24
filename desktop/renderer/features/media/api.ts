@@ -11,6 +11,8 @@ export const mediaKeys = {
   all: (instanceId: string | null) => ['media', instanceId ?? 'none'] as const,
   ownerType: (instanceId: string | null, ownerType: MediaOwnerType) =>
     ['media', instanceId ?? 'none', ownerType] as const,
+  ownerTypeIds: (instanceId: string | null, ownerType: MediaOwnerType, ownerIds: string[]) =>
+    ['media', instanceId ?? 'none', ownerType, ownerIds] as const,
   owner: (instanceId: string | null, ownerType: MediaOwnerType, ownerId: string) =>
     ['media', instanceId ?? 'none', ownerType, ownerId] as const,
 };
@@ -35,14 +37,19 @@ export function useOwnerMedia(
   });
 }
 
-export function useOwnerTypeMedia(ownerType: MediaOwnerType, options?: { enabled?: boolean }) {
+export function useOwnerTypeMedia(
+  ownerType: MediaOwnerType,
+  options?: { enabled?: boolean; ownerIds?: string[] },
+) {
   const status = useBackendStatusStore((s) => s.status);
   const enabled =
     (options?.enabled ?? true) && status.state === 'ready' && Boolean(status.instanceId);
 
   return useQuery<MediaAttachmentDto[]>({
-    queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
-    queryFn: () => mediaAdapter.list({ ownerType }),
+    queryKey: options?.ownerIds
+      ? mediaKeys.ownerTypeIds(status.instanceId, ownerType, options.ownerIds)
+      : mediaKeys.ownerType(status.instanceId, ownerType),
+    queryFn: () => mediaAdapter.list({ ownerType, ownerIds: options?.ownerIds }),
     enabled,
     staleTime: 15_000,
   });

@@ -170,7 +170,13 @@ export const mediaOwnerTypeSchema = z.enum(['diary', 'mood_entry', 'custom_recor
 export const mediaOwnerSchema = z.object({
   ownerType: mediaOwnerTypeSchema,
   ownerId: z.string().min(1).max(128).optional(),
+  ownerIds: z.array(z.string().min(1).max(128)).max(500).optional(),
   includeDeleted: z.boolean().optional(),
+});
+
+export const recordLoadSchema = z.object({
+  startTime: z.string().min(1).max(64).optional(),
+  endTime: z.string().min(1).max(64).optional(),
 });
 
 export const MEDIA_UPLOAD_BYTES_MAX_FILES = 20;

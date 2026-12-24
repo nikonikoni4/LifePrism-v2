@@ -172,14 +172,7 @@ struct RecordEditorView: View {
     @ViewBuilder private var title: some View {
         if locked { Text("记录详情").font(.headline) }
         else if row != nil { RecordBadge(type: type) }
-        else {
-            Button { open(.type) } label: {
-                HStack(spacing: 6) {
-                    RecordBadge(type: type)
-                    Image(systemName: "chevron.down").font(.caption)
-                }.frame(minHeight: 44)
-            }.disabled(busy || recording).accessibilityHint("切换记录类型")
-        }
+        else { RecordBadge(type: type).frame(minHeight: 44) }
     }
 
     private enum ScrollTarget: Hashable { case attachments }

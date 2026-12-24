@@ -21,16 +21,35 @@ public final class SqliteMediaRepository: @unchecked Sendable {
         ) { try Self.mapRow($0) }
     }
 
-    public func listActive(ownerType: String, ownerId: String? = nil) throws -> [MediaAttachment] {
+    public func listActive(
+        ownerType: String,
+        ownerId: String? = nil,
+        ownerIds: [String]? = nil
+    ) throws -> [MediaAttachment] {
+        if let ownerIds, ownerIds.isEmpty { return [] }
+        if let ownerIds, ownerIds.count > 900 {
+            return try stride(from: 0, to: ownerIds.count, by: 900).reduce(into: []) { result, start in
+                let end = min(start + 900, ownerIds.count)
+                result += try listActive(ownerType: ownerType, ownerIds: Array(ownerIds[start..<end]))
+            }
+        }
         var params: [SqliteValue] = [.text(ownerType)]
-        if let ownerId { params.append(.text(ownerId)) }
+        var ownerFilter = ""
+        if let ownerId {
+            params.append(.text(ownerId))
+            ownerFilter = "AND owner_id = ?"
+        } else if let ownerIds {
+            let placeholders = Array(repeating: "?", count: ownerIds.count).joined(separator: ",")
+            ownerFilter = "AND owner_id IN (\(placeholders))"
+            params.append(contentsOf: ownerIds.map { .text($0) })
+        }
         return try db.queryAll(
             """
             SELECT id, owner_type, owner_id, sha256, media_kind, ext, mime_type, size_bytes,
                    sort_order, transcript_text, created_at, updated_at, updated_by, deleted_at,
                    received_from_peer, sync_seq
             FROM media_attachments
-            WHERE deleted_at IS NULL AND owner_type = ? \(ownerId == nil ? "" : "AND owner_id = ?")
+            WHERE deleted_at IS NULL AND owner_type = ? \(ownerFilter)
             ORDER BY sort_order ASC, created_at ASC, id ASC
             """,
             params: params

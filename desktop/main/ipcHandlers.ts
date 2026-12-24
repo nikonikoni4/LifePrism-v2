@@ -13,6 +13,7 @@ import { sessionTrace, revealClassificationTrace } from './sessionTrace';
 import { IPC_CHANNELS, IPC_EVENTS, type WindowPurpose } from '@bridge/channels';
 import {
   recordChangeSchema,
+  recordLoadSchema,
   diaryConflictIntentListSchema,
   diaryConflictIntentLookupSchema,
   diaryConflictIntentSchema,
@@ -771,9 +772,9 @@ export function registerIpcHandlers(deps: {
     return { deleted: true };
   });
 
-  ipcMain.handle(IPC_CHANNELS.RECORDS_LOAD, (event) => {
+  ipcMain.handle(IPC_CHANNELS.RECORDS_LOAD, (event, rawInput: unknown) => {
     authorizeSender(event, ['main']);
-    return apiClient.loadRecords();
+    return apiClient.loadRecords(recordLoadSchema.parse(rawInput ?? {}));
   });
 
   ipcMain.handle(IPC_CHANNELS.RECORDS_CHANGE, async (event, raw: unknown) => {

@@ -29,6 +29,7 @@ public struct RecordWorkspace: Sendable {
     public let rows: [RecordRow]
     public let counts: [String: Int]
     public let snapshots: [String]
+    public let hasEarlier: Bool
 }
 
 public struct RecordDraft: Sendable {
@@ -64,22 +65,29 @@ public struct RecordDraft: Sendable {
 }
 
 public extension AppContainer {
-    func recordWorkspace() throws -> RecordWorkspace {
+    func recordWorkspace(startDay: String? = nil, endDay: String? = nil) throws -> RecordWorkspace {
         try db.inRead {
             let types = try records.listTypes()
-            let attachments = try media.repo.listActive(ownerType: "custom_record")
+            let startTime = try startDay.map { localDayUtcBounds(dateString: $0).startUtc }
+            let endTime = try endDay.map {
+                let bounds = try localDayUtcBounds(dateString: $0)
+                return formatUtcMicros(try parseUtcMicros(bounds.endUtc) - 1)
+            }
+            let items = try records.listRecords(startTime: startTime, endTime: endTime)
+            let ownerIds = items.map(\.id)
+            let attachments = try media.repo.listActive(ownerType: "custom_record", ownerIds: ownerIds)
             let grouped = Dictionary(grouping: attachments, by: \.ownerId)
-            var counts: [String: Int] = [:]
-            let rows = try records.listRecords().map { item in
-                counts[item.record.typeId, default: 0] += 1
+            let counts = try records.repo.countRecordsByType()
+            let rows = try items.map { item in
                 let micros = try parseUtcMicros(item.record.occurredAt)
                 let date = Date(timeIntervalSince1970: Double(micros) / 1_000_000)
                 return RecordRow(item: item, media: grouped[item.id] ?? [], date: date, day: todayLocalDateString(date: date))
             }
+            let hasEarlier = try startTime.map { try records.repo.hasRecords(before: $0) } ?? false
             let keywords = (try? values.getUniverse(seedDefaults: false).values.map { $0.value.keyword }) ?? []
             let active = (try? commitments.listCommitments(status: .active).map(\.content)) ?? []
             return RecordWorkspace(instanceId: instanceId, types: types, rows: rows, counts: counts,
-                                   snapshots: (keywords + active).filter { !$0.isEmpty })
+                                   snapshots: (keywords + active).filter { !$0.isEmpty }, hasEarlier: hasEarlier)
         }
     }
 

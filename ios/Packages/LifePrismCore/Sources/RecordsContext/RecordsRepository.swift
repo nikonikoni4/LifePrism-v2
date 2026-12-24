@@ -116,6 +116,22 @@ public final class SqliteRecordsRepository: @unchecked Sendable {
         return try db.queryAll(sql, params: params) { try Self.mapRecord($0) }
     }
 
+    public func countRecordsByType() throws -> [String: Int] {
+        let rows = try db.queryAll(
+            "SELECT type_id, COUNT(*) FROM custom_records WHERE deleted_at IS NULL GROUP BY type_id"
+        ) { statement in
+            (statement.text(0), Int(statement.int64(1)))
+        }
+        return Dictionary(uniqueKeysWithValues: rows)
+    }
+
+    public func hasRecords(before startTime: String) throws -> Bool {
+        try db.queryOne(
+            "SELECT 1 FROM custom_records WHERE deleted_at IS NULL AND occurred_at < ? LIMIT 1",
+            params: [.text(startTime)]
+        ) { _ in true } ?? false
+    }
+
     public func upsertRecord(_ record: CustomRecord) throws {
         try db.execute(
             """

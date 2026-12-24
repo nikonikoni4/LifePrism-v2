@@ -27,7 +27,7 @@ private enum RecordScope: Equatable {
 }
 
 private enum RecordSheet: Identifiable {
-    case types, calendar
+    case types, createType, calendar
     var id: Self { self }
 }
 
@@ -51,6 +51,8 @@ struct RecordsView: View {
     @State private var workspace: RecordWorkspace?
     @State private var failed = false
     @State private var retry = 0
+    @State private var loadedWeeks = 1
+    @State private var loadingEarlier = false
     @FocusState private var focus: Bool
     @Environment(\.dismiss) private var dismiss
 
@@ -68,6 +70,17 @@ struct RecordsView: View {
     private var initialType: CustomRecordType? {
         guard scope != .external, selected?.archived != true else { return nil }
         return selected ?? manual.first { !$0.archived }
+    }
+
+    private var windowStartDay: String {
+        guard interval.start == nil else { return interval.start! }
+        return DateFormatters.shiftDateString(todayLocalDateString(), byDays: -(loadedWeeks * 7 - 1))
+    }
+
+    private var windowEndDay: String { interval.end ?? todayLocalDateString() }
+
+    private var canLoadEarlier: Bool {
+        interval.start == nil && workspace?.hasEarlier == true
     }
 
     private var rows: [RecordRow] {
@@ -91,6 +104,17 @@ struct RecordsView: View {
                         }.font(.footnote).foregroundColor(accent).frame(minHeight: 44)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
+                if canLoadEarlier {
+                    Button {
+                        loadingEarlier = true
+                        loadedWeeks += 1
+                    } label: {
+                        HStack(spacing: 6) {
+                            if loadingEarlier { ProgressView().controlSize(.small) }
+                            Text("加载更早 7 天")
+                        }.frame(maxWidth: .infinity, minHeight: 40)
+                    }.font(.footnote).foregroundColor(accent)
+                }
             }
             if failed {
                 Button("读取记录失败，点此重试") { retry += 1 }
@@ -110,21 +134,27 @@ struct RecordsView: View {
         .tint(accent)
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
-        .task(id: [store.dataVersion, retry]) {
+        .task(id: "\(store.dataVersion)-\(retry)-\(loadedWeeks)-\(windowStartDay)-\(windowEndDay)") {
             do {
-                let latest = try await store.runOnStorage { try $0.recordWorkspace() }
+                let latest = try await store.runOnStorage {
+                    try $0.recordWorkspace(startDay: windowStartDay, endDay: windowEndDay)
+                }
                 if Task.isCancelled { return }
                 if case .type(let id) = scope, !latest.types.contains(where: { $0.id == id }) { scope = .manual }
                 workspace = latest
+                loadingEarlier = false
                 failed = false
             } catch {
+                loadingEarlier = false
                 if !Task.isCancelled { failed = true }
             }
         }
+        .onChange(of: interval) { _ in loadedWeeks = 1 }
         .sheet(item: $sheet) { page in
             Group {
                 switch page {
                 case .types: typePicker
+                case .createType: createTypePicker
                 case .calendar: RecordCalendar(range: interval) { interval = $0 }
                 }
             }.tint(accent)
@@ -168,7 +198,7 @@ struct RecordsView: View {
                         .frame(width: 44, height: 44)
                 }.accessibilityLabel("日期范围")
                 if initialType != nil {
-                    Button { open(nil) } label: {
+                    Button { sheet = .createType } label: {
                         Image(systemName: "plus").foregroundColor(.white).frame(width: 32, height: 32)
                             .background(accent, in: Circle()).frame(width: 44, height: 44)
                     }.accessibilityLabel("新建记录")
@@ -234,7 +264,7 @@ struct RecordsView: View {
                     Text("请先在 Windows 创建记录类型，再同步到这台设备。").font(.subheadline).foregroundColor(.secondary)
                 } else {
                     Text("还没有记录")
-                    if initialType != nil { Button("写下第一条记录") { open(nil) } }
+                    if initialType != nil { Button("写下第一条记录") { sheet = .createType } }
                 }
             }.multilineTextAlignment(.center).padding(.top, 72).padding(.horizontal, 16)
         } else if tab == .table {
@@ -248,6 +278,40 @@ struct RecordsView: View {
         guard let workspace else { return }
         focus = false
         editor = RecordSession(workspace: workspace, type: row == nil ? initialType : row?.type, row: row)
+    }
+
+    private func openNew(_ type: CustomRecordType) {
+        guard let workspace else { return }
+        focus = false
+        sheet = nil
+        editor = RecordSession(workspace: workspace, type: type, row: nil)
+    }
+
+    private var createTypePicker: some View {
+        NavigationStack {
+            List {
+                Section("选择记录类型") {
+                    ForEach(manual.filter { !$0.archived }) { type in
+                        Button { openNew(type) } label: {
+                            HStack(spacing: 10) {
+                                RecordBadge(type: type)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                            }.frame(minHeight: 40)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("新建记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button { sheet = nil } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("关闭")
+                }
+            }
+        }
+        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
     }
 
     private var typePicker: some View {

@@ -132,6 +132,46 @@ def test_audio_only_transcript_and_atomic_cleanup(tmp_path: Path) -> None:
         assert media.list_for_owner("custom_record", "memo") == []
 
 
+def test_entries_can_be_loaded_by_canonical_time_window(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
+        c: Any = client
+        c.get(ROOT + "/types")
+        instance = app.db.instance_id
+        first = entry(instance)
+        first["data"]["occurred_at"] = "2026-12-01T01:00:00.000000Z"
+        first["data"]["content_md"] = "first"
+        second = entry(instance)
+        second["data"]["occurred_at"] = "2026-12-10T01:00:00.000000Z"
+        second["data"]["content_md"] = "second"
+        first_saved = c.put(ROOT + "/entries/first-window", json=first)
+        assert first_saved.status_code == 200, first_saved.text
+        second_saved = c.put(ROOT + "/entries/second-window", json=second)
+        assert second_saved.status_code == 200, second_saved.text
+
+        result = c.get(
+            ROOT + "/entries",
+            params={
+                "start_time": "2026-12-05T00:00:00.000000Z",
+                "end_time": "2026-12-11T00:00:00.000000Z",
+            },
+        )
+        assert result.status_code == 200, result.text
+        assert [item["id"] for item in result.json()] == ["second-window"]
+        invalid = c.get(
+            ROOT + "/entries",
+            params={
+                "start_time": "2026-12-11T00:00:00.000000Z",
+                "end_time": "2026-12-05T00:00:00.000000Z",
+            },
+        )
+        assert invalid.status_code == 400
+
+
 def test_schema_authority_and_lww_echo_suppression(tmp_path: Path) -> None:
     peer = InstanceId("ios#0123456789ab")
     with AppContainer.build(Settings.for_testing(tmp_path)) as app:

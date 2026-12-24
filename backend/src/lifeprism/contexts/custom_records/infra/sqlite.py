@@ -120,13 +120,40 @@ class RecordsRepository:
                 )
             ]
 
-    def entries(self, limit: int, offset: int) -> list[SyncRow]:
+    def entries(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        start_time: str | None = None,
+        end_time: str | None = None,
+    ) -> list[SyncRow]:
         with self.db.read() as conn:
+            if start_time is not None and end_time is not None:
+                sql = """SELECT * FROM custom_records
+                    WHERE deleted_at IS NULL AND occurred_at >= ? AND occurred_at <= ?
+                    ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?"""
+                params: tuple[object, ...] = (start_time, end_time, limit, offset)
+            elif start_time is not None:
+                sql = """SELECT * FROM custom_records
+                    WHERE deleted_at IS NULL AND occurred_at >= ?
+                    ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?"""
+                params = (start_time, limit, offset)
+            elif end_time is not None:
+                sql = """SELECT * FROM custom_records
+                    WHERE deleted_at IS NULL AND occurred_at <= ?
+                    ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?"""
+                params = (end_time, limit, offset)
+            else:
+                sql = """SELECT * FROM custom_records
+                    WHERE deleted_at IS NULL
+                    ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?"""
+                params = (limit, offset)
             return [
                 _read(ENTRIES, row)
                 for row in conn.execute(
-                    "SELECT * FROM custom_records WHERE deleted_at IS NULL ORDER BY occurred_at DESC,id DESC LIMIT ? OFFSET ?",
-                    (limit, offset),
+                    sql,
+                    params,
                 )
             ]
 

@@ -16,7 +16,7 @@ from lifeprism.adapters.http.schemas import (
 )
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.media.application import MediaService
-from lifeprism.contexts.media.domain import BlobReadStream, MediaKind
+from lifeprism.contexts.media.domain import BlobReadStream, MediaAttachment, MediaKind
 from lifeprism.shared import NotFoundError, Sha256Hex, ValidationError
 
 _STREAM_CHUNK_BYTES = 256 * 1024
@@ -252,9 +252,26 @@ def list_media(
     container: ContainerDep,
     owner_type: Annotated[str, Query()],
     owner_id: Annotated[str | None, Query()] = None,
+    owner_ids: Annotated[list[str] | None, Query()] = None,
     include_deleted: Annotated[bool, Query()] = False,
 ) -> list[MediaAttachmentResponse]:
-    if owner_id is None:
+    if owner_ids is not None:
+        # The records list is loaded in bounded date windows. Resolve only the
+        # owners in that window instead of scanning every attachment.
+        items: list[MediaAttachment] = []
+        seen: set[str] = set()
+        for current_id in owner_ids[:500]:
+            if current_id in seen:
+                continue
+            seen.add(current_id)
+            items.extend(
+                container.media_service.list_for_owner(
+                    owner_type,
+                    current_id,
+                    include_deleted=include_deleted,
+                )
+            )
+    elif owner_id is None:
         items = container.media_service.list_for_owner_type(
             owner_type,
             include_deleted=include_deleted,

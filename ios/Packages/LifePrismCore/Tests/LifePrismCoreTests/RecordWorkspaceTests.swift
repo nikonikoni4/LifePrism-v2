@@ -53,6 +53,27 @@ final class RecordWorkspaceTests: XCTestCase {
         XCTAssertEqual(RecordPoint.series(points, mode: .sum, timeZone: zone).map(\.value), [1,8])
     }
 
+    func testWorkspaceLoadsOnlyRequestedDaysAndReportsEarlierRows() throws {
+        let (app, type) = try fixture()
+        let today = todayLocalDateString()
+        let oldDate = Calendar.autoupdatingCurrent.date(byAdding: .day, value: -10, to: Date())!
+        let oldDay = todayLocalDateString(date: oldDate)
+        func occurrence(_ day: String) throws -> String {
+            let bounds = try localDayUtcBounds(dateString: day)
+            return formatUtcMicros(try parseUtcMicros(bounds.startUtc) + 12 * 60 * 60 * 1_000_000)
+        }
+        _ = try app.records.createManualRecord(typeId: type.id, occurredAt: occurrence(oldDay), fields: ["pages": .int(1)])
+        _ = try app.records.createManualRecord(typeId: type.id, occurredAt: occurrence(today), fields: ["pages": .int(2)])
+
+        let recentStart = DateFormatters.shiftDateString(today, byDays: -6)
+        let workspace = try app.recordWorkspace(startDay: recentStart, endDay: today)
+        XCTAssertEqual(workspace.rows.count, 1)
+        XCTAssertEqual(workspace.rows.first?.record.fields["pages"], .int(2))
+        XCTAssertEqual(workspace.counts[type.id], 2)
+        XCTAssertTrue(workspace.hasEarlier)
+        XCTAssertEqual(try app.recordWorkspace(startDay: oldDay, endDay: oldDay).rows.count, 1)
+    }
+
     func testMediaOnlyRecordAndTextEditPreserveStagedFile() throws {
         let (app, type) = try fixture()
         let file = app.paths.dbURL.deletingLastPathComponent().appendingPathComponent("sample.jpg")

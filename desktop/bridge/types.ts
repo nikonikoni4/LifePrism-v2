@@ -5,7 +5,8 @@ type ApiSchemas = components['schemas'];
 export type RecordTypeDto = ApiSchemas['CustomTypeDTO'];
 export type RecordEntryDto = ApiSchemas['CustomRecordDTO'];
 export type RecordFieldDto = ApiSchemas['CustomFieldDTO'];
-export type RecordsData = { types: RecordTypeDto[]; entries: RecordEntryDto[] };
+export type RecordsData = { types: RecordTypeDto[]; entries: RecordEntryDto[]; hasEarlier?: boolean };
+export type RecordLoadOptions = { startTime?: string; endTime?: string };
 export type RecordCommand =
   | { action: 'type'; data: ApiSchemas['CustomTypeData'] }
   | { action: 'entry'; data: ApiSchemas['CustomRecordData']; remove: string[]; media_order: string[]; transcripts: Record<string,string> }
@@ -513,6 +514,7 @@ export interface DesktopBridgeApi {
     list(params: {
       ownerType: MediaOwnerType;
       ownerId?: string;
+      ownerIds?: string[];
       includeDeleted?: boolean;
     }): Promise<MediaAttachmentDto[]>;
     pickAndUpload(params: {
@@ -615,7 +617,7 @@ export interface DesktopBridgeApi {
     ): Promise<{ deleted: boolean }>;
   };
   records: {
-    load(): Promise<RecordsData>;
+    load(options?: RecordLoadOptions): Promise<RecordsData>;
     change(input: RecordChange): Promise<void>;
   };
   commitments: {

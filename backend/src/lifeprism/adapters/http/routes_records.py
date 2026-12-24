@@ -134,8 +134,24 @@ def list_entries(
     request: Request,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+    start_time: Annotated[str | None, Query()] = None,
+    end_time: Annotated[str | None, Query()] = None,
 ) -> list[CustomRecordDTO]:
-    return [_entry(row) for row in _container(request).records_service.entries(limit, offset)]
+    try:
+        checked_start = (
+            normalize_utc_us(start_time, field_name="start_time") if start_time else None
+        )
+        checked_end = normalize_utc_us(end_time, field_name="end_time") if end_time else None
+    except ValueError as exc:
+        raise ValidationError("记录时间范围无效") from exc
+    if checked_start and checked_end and checked_start > checked_end:
+        raise ValidationError("记录时间范围无效")
+    return [
+        _entry(row)
+        for row in _container(request).records_service.entries(
+            limit, offset, start_time=checked_start, end_time=checked_end
+        )
+    ]
 
 
 @router.put("/types/{key}")

@@ -27,7 +27,14 @@ from lifeprism.shared import (
 
 class Repository(Protocol):
     def types(self) -> list[SyncRow]: ...
-    def entries(self, limit: int, offset: int) -> list[SyncRow]: ...
+    def entries(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        start_time: str | None = None,
+        end_time: str | None = None,
+    ) -> list[SyncRow]: ...
     def has_entries(self, key: str) -> bool: ...
     def get(self, table: Table, key: str) -> SyncRow | None: ...
     def save(self, row: SyncRow) -> SyncRow: ...
@@ -81,8 +88,15 @@ class RecordsService:
                 )
             return self._repo.types()
 
-    def entries(self, limit: int, offset: int) -> list[SyncRow]:
-        return self._repo.entries(limit, offset)
+    def entries(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        start_time: str | None = None,
+        end_time: str | None = None,
+    ) -> list[SyncRow]:
+        return self._repo.entries(limit, offset, start_time=start_time, end_time=end_time)
 
     def _baseline(self, table: Table, key: str, expected: ExpectedVersion) -> SyncRow | None:
         old = self._repo.get(table, key)

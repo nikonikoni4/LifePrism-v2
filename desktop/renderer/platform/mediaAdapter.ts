@@ -13,6 +13,7 @@ export const mediaAdapter = {
   list(params: {
     ownerType: MediaOwnerType;
     ownerId?: string;
+    ownerIds?: string[];
     includeDeleted?: boolean;
   }): Promise<MediaAttachmentDto[]> {
     return getDesktopBridge().media.list(params);

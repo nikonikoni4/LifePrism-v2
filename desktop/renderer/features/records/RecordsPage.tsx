@@ -9,6 +9,8 @@ import {
   CalendarDays,
   ChartLine,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Feather,
   Import,
   Layers,
@@ -51,12 +53,142 @@ export default function RecordsPage(props: PageComponentProps<'records.home'>) {
   );
 }
 
+type DateRangeCalendarProps = {
+  from: string;
+  to: string;
+  onApply: (from: string, to: string) => void;
+  onClear: () => void;
+};
+
+function dateKey(date: Date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function dateAtNoon(key: string) {
+  const [year = 0, month = 1, day = 1] = key.split('-').map(Number);
+  return new Date(year, month - 1, day, 12);
+}
+
+function shiftDay(key: string, delta: number) {
+  const date = dateAtNoon(key);
+  date.setDate(date.getDate() + delta);
+  return dateKey(date);
+}
+
+function utcDayRange(startKey: string, endKey: string) {
+  const start = dateAtNoon(startKey);
+  start.setHours(0, 0, 0, 0);
+  const end = dateAtNoon(endKey);
+  end.setHours(23, 59, 59, 999);
+  return { startTime: start.toISOString(), endTime: end.toISOString() };
+}
+
+function dateLabel(key: string) {
+  if (!key) return '结束日';
+  const date = dateAtNoon(key);
+  return `${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+function DateRangeCalendar({ from, to, onApply, onClear }: DateRangeCalendarProps) {
+  const today = dateKey(new Date());
+  const [draftFrom, setDraftFrom] = useState(from);
+  const [draftTo, setDraftTo] = useState(to);
+  const [month, setMonth] = useState(() => dateAtNoon(from || to || today));
+  const first = new Date(month.getFullYear(), month.getMonth(), 1, 12);
+  const mondayOffset = (first.getDay() + 6) % 7;
+  const days = Array.from({ length: 42 }, (_, index) => {
+    const day = new Date(month.getFullYear(), month.getMonth(), index - mondayOffset + 1, 12);
+    return { date: day, key: dateKey(day) };
+  });
+  const selectedDays = draftFrom && draftTo
+    ? Math.round((dateAtNoon(draftTo).getTime() - dateAtNoon(draftFrom).getTime()) / 86_400_000) + 1
+    : 0;
+  const choose = (key: string) => {
+    if (!draftFrom || draftTo) {
+      setDraftFrom(key);
+      setDraftTo('');
+    } else if (key < draftFrom) {
+      setDraftFrom(key);
+      setDraftTo(draftFrom);
+    } else {
+      setDraftTo(key);
+    }
+  };
+  const moveMonth = (delta: number) => {
+    setMonth(new Date(month.getFullYear(), month.getMonth() + delta, 1, 12));
+  };
+  const setQuickRange = (daysBack: number) => {
+    const start = new Date();
+    start.setDate(start.getDate() - daysBack + 1);
+    setDraftFrom(dateKey(start));
+    setDraftTo(today);
+    setMonth(dateAtNoon(today));
+  };
+  const firstOfCurrentMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1, 12);
+  const lastOfCurrentMonth = new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0, 12);
+
+  return (
+    <div className="cr-popup cr-calendar" role="dialog" aria-label="日期范围">
+      <div className="cr-calendar-range" aria-live="polite">
+        <span className={!draftFrom ? 'pending' : ''}>{draftFrom ? dateLabel(draftFrom) : '请选择开始日'}</span>
+        <b>至</b>
+        <span className={draftFrom && !draftTo ? 'pending' : ''}>
+          {draftTo ? dateLabel(draftTo) : draftFrom ? '请选择结束日' : '结束日'}
+        </span>
+      </div>
+      <div className="cr-calendar-month">
+        <button aria-label="上个月" onClick={() => moveMonth(-1)}><ChevronLeft size={18} /></button>
+        <strong>{month.getFullYear()}年{month.getMonth() + 1}月</strong>
+        <button aria-label="下个月" onClick={() => moveMonth(1)}><ChevronRight size={18} /></button>
+        <button className="cr-calendar-today" onClick={() => setMonth(dateAtNoon(today))}>今天</button>
+      </div>
+      <div className="cr-calendar-weekdays" aria-hidden="true">
+        {[...'一二三四五六日'].map((day) => <span key={day}>{day}</span>)}
+      </div>
+      <div className="cr-calendar-days">
+        {days.map(({ date, key }) => {
+          const between = !!draftFrom && !!draftTo && draftFrom <= key && key <= draftTo;
+          const selected = key === draftFrom || key === draftTo;
+          return (
+            <button
+              key={key}
+              className={`${date.getMonth() !== month.getMonth() ? 'adjacent ' : ''}${between ? 'between ' : ''}${key === draftFrom ? 'start ' : ''}${key === draftTo ? 'end' : ''}`}
+              aria-label={dateLabel(key)}
+              aria-pressed={selected || between}
+              aria-current={key === today ? 'date' : undefined}
+              onClick={() => choose(key)}
+            >
+              {date.getDate()}
+            </button>
+          );
+        })}
+      </div>
+      <div className="cr-calendar-quick">
+        <button onClick={() => setQuickRange(7)}>最近7天</button>
+        <button onClick={() => setQuickRange(30)}>最近30天</button>
+        <button onClick={() => {
+          setDraftFrom(dateKey(firstOfCurrentMonth));
+          setDraftTo(dateKey(lastOfCurrentMonth));
+          setMonth(dateAtNoon(today));
+        }}>本月</button>
+      </div>
+      <div className="cr-calendar-actions">
+        <button onClick={onClear}>全部时间</button>
+        <button className="cr-tool" disabled={!draftTo} onClick={() => onApply(draftFrom, draftTo)}>
+          {draftTo ? `完成 · ${selectedDays}天` : '完成'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Workspace({
   instance, generation, params, nav,
 }: PageComponentProps<'records.home'> & { instance: string; generation: number }) {
   const client = useQueryClient();
-  const { data, isError, isFetching, refetch } = useRecords(instance);
-  const attachments = useOwnerTypeMedia('custom_record');
   const [scope, setScope] = useState(params.typeId ?? '');
   const [collapsed, toggle] = useState(false);
   const [tab, setTab] = useState<string>('手记');
@@ -66,6 +198,13 @@ function Workspace({
   const [to, end] = useState('');
   const [dateOpen, setDates] = useState(false);
   const [ascending, sort] = useState(false);
+  const [loadedWeeks, setLoadedWeeks] = useState(1);
+  const today = dateKey(new Date());
+  const windowStart = from || shiftDay(today, -(loadedWeeks * 7 - 1));
+  const loadRange = from && to ? utcDayRange(from, to) : utcDayRange(windowStart, today);
+  const { data, isError, isFetching, refetch } = useRecords(instance, params.entryId ? undefined : loadRange);
+  const ownerIds = useMemo(() => (data?.entries ?? []).map((entry) => entry.id), [data?.entries]);
+  const attachments = useOwnerTypeMedia('custom_record', { ownerIds });
 
   const { types, items, counts } = useMemo(() => {
     const known = new Map(data?.types.map((t) => [t.id, t]));
@@ -134,6 +273,7 @@ function Workspace({
     start('');
     end('');
     search('');
+    setLoadedWeeks(1);
     setDates(false);
   };
   const active = !!(from || to || query);
@@ -143,6 +283,12 @@ function Workspace({
     : selected
       ? [selected]
       : types;
+  const canLoadEarlier = !from && !to && loadedWeeks < 52 && (data?.hasEarlier ?? false);
+  const loadEarlier = canLoadEarlier ? (
+    <button className="cr-tool cr-more" onClick={() => setLoadedWeeks((weeks) => weeks + 1)}>
+      加载更早 7 天
+    </button>
+  ) : null;
   return (
     <div className={'cr-root' + (collapsed ? ' cr-collapsed' : '')}>
       <aside className="cr-sidebar">
@@ -227,44 +373,22 @@ function Workspace({
                 <ChevronDown size={15} />
               </button>
               {dateOpen && (
-                <div className="cr-popup">
-                  <label>
-                    从
-                    <input
-                      type="date"
-                      max={to}
-                      value={from}
-                      onChange={(e) => start(e.target.value)}
-                    />
-                  </label>
-                  <label>
-                    到
-                    <input
-                      type="date"
-                      min={from}
-                      value={to}
-                      onChange={(e) => end(e.target.value)}
-                    />
-                  </label>
-                  <div className="cr-row">
-                    <button
-                      onClick={() => {
-                        start('');
-                        end('');
-                        setDates(false);
-                      }}
-                    >
-                      全部时间
-                    </button>
-                    <button
-                      className="cr-tool"
-                      disabled={!!(to && from > to)}
-                      onClick={() => setDates(false)}
-                    >
-                      完成
-                    </button>
-                  </div>
-                </div>
+                <DateRangeCalendar
+                  from={from}
+                  to={to}
+                  onApply={(nextFrom, nextTo) => {
+                    start(nextFrom);
+                    end(nextTo);
+                    setLoadedWeeks(1);
+                    setDates(false);
+                  }}
+                  onClear={() => {
+                    start('');
+                    end('');
+                    setLoadedWeeks(1);
+                    setDates(false);
+                  }}
+                />
               )}
             </div>
             {!external && (
@@ -318,7 +442,10 @@ function Workspace({
           ) : !data ? (
             <div className="cr-empty">正在读取记录…</div>
           ) : tab === '图表' ? (
-            <Trends types={viewTypes} items={filtered} />
+            <>
+              <Trends types={viewTypes} items={filtered} />
+              {loadEarlier}
+            </>
           ) : !filtered.length ? (
             <div className="cr-empty">
               <Feather size={32} />
@@ -335,11 +462,18 @@ function Workspace({
                   </button>
                 )
               )}
+              {!active && loadEarlier}
             </div>
           ) : tab === '表格' ? (
-            <RecordsTable items={filtered} selected={selected} open={open} />
+            <>
+              <RecordsTable items={filtered} selected={selected} open={open} />
+              {loadEarlier}
+            </>
           ) : (
-            <Feed items={filtered} open={open} />
+            <>
+              <Feed items={filtered} open={open} />
+              {loadEarlier}
+            </>
           )}
         </div>
       </main>
