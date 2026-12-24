@@ -11,6 +11,8 @@ private struct MoodLightboxSelection: Identifiable {
 struct MoodRecordView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var vm: MoodViewModel
+    let initialEntryID: String?
+    @State private var positioned = false
     let back: () -> Void
     let add: () -> Void
     let edit: (MoodEntry) -> Void
@@ -33,49 +35,61 @@ struct MoodRecordView: View {
             if let error = vm.errorBanner {
                 Text(error).font(.footnote).foregroundColor(.red).padding(.horizontal)
             }
-            ScrollView(showsIndicators: false) {
-                VStack(spacing: 0) {
-                    filters.padding(.bottom, 22)
-                    if entries.count > 1 {
-                        trend(Array(entries.prefix(12).reversed()))
-                    }
-                    HStack {
-                        Text("\(entries.count) 条记录")
-                        Spacer()
-                        if vm.hasActiveFilter {
-                            Button("查看全部") { vm.clearFilters() }
-                                .frame(minHeight: 44)
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        filters.padding(.bottom, 22)
+                        if entries.count > 1 {
+                            trend(Array(entries.prefix(12).reversed()))
                         }
-                    }
-                    .font(.footnote)
-                    .foregroundColor(mute)
-                    .frame(minHeight: 46)
-                    Divider()
-                    if entries.isEmpty {
-                        VStack(spacing: 18) {
-                            if vm.isLoading { ProgressView() }
-                            else {
-                                Text(vm.hasActiveFilter ? "没有符合条件的心情记录" : "还没有心情记录")
-                                    .foregroundColor(mute)
-                                Button("记一笔心情", action: add)
-                                    .padding(.horizontal, 22).frame(height: 44)
-                                    .foregroundColor(paper).background(ink, in: Capsule())
+                        HStack {
+                            Text("\(entries.count) 条记录")
+                            Spacer()
+                            if vm.hasActiveFilter {
+                                Button("查看全部") { vm.clearFilters() }
+                                    .frame(minHeight: 44)
                             }
                         }
-                        .padding(.vertical, 70)
-                    } else {
-                        LazyVStack(spacing: 0) {
-                            ForEach(entries) { entry in
-                                entryRow(entry)
-                                Divider()
+                        .font(.footnote)
+                        .foregroundColor(mute)
+                        .frame(minHeight: 46)
+                        Divider()
+                        if entries.isEmpty {
+                            VStack(spacing: 18) {
+                                if vm.isLoading { ProgressView() }
+                                else {
+                                    Text(vm.hasActiveFilter ? "没有符合条件的心情记录" : "还没有心情记录")
+                                        .foregroundColor(mute)
+                                    Button("记一笔心情", action: add)
+                                        .padding(.horizontal, 22).frame(height: 44)
+                                        .foregroundColor(paper).background(ink, in: Capsule())
+                                }
+                            }
+                            .padding(.vertical, 70)
+                        } else {
+                            LazyVStack(spacing: 0) {
+                                ForEach(entries) { entry in
+                                    entryRow(entry)
+                                        .background(entry.id == initialEntryID ? accent.opacity(0.07) : .clear,
+                                                    in: RoundedRectangle(cornerRadius: 12))
+                                        .id(entry.id)
+                                    Divider()
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 32)
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 32)
+                .scrollDismissesKeyboard(.interactively)
+                .task(id: entries.count) {
+                    guard !positioned, let initialEntryID, entries.contains(where: { $0.id == initialEntryID }) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(initialEntryID, anchor: .top)
+                    positioned = true
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
         }
         .buttonStyle(.plain)
         .foregroundColor(ink)

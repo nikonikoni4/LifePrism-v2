@@ -66,7 +66,8 @@ enum MoodScreenMode: String, Hashable, Sendable {
 
 enum AppDestination: Hashable, Sendable {
     case diary(date: String, startInEdit: Bool)
-    case mood(mode: MoodScreenMode, initialDay: String?)
+    case mood(mode: MoodScreenMode, initialDay: String?, entryID: String? = nil)
+    case chatRecord(ChatRecordTarget)
     case valuesPlaceholder
     case commitmentsPlaceholder
     case recordsPlaceholder(typeId: String?, title: String)

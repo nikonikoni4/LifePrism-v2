@@ -64,6 +64,54 @@ final class AgentToolsTests: XCTestCase {
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
     }
 
+    private func cards(_ app: AppContainer, _ results: [(String, [String: Any])]) throws -> [ChatRecordCard] {
+        let exchanges = try results.enumerated().map { index, pair -> ToolExchange in
+            let call = LlmToolCall(id: String(index), name: pair.0, arguments: "{}")
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: pair.1), as: UTF8.self)
+            return ToolExchange(assistant: LlmMessage(role: "assistant", content: "", toolCalls: [call]),
+                                results: [LlmMessage(role: "tool", content: text, toolCallID: call.id)])
+        }
+        let turn = try app.chat.appendCompletedTurn(question: "查询", answer: "示例", exchanges: exchanges)
+        let history = try app.chat.toolActivity(sessionId: "default")
+        return try app.agentTools.recordCards(for: history)[turn.currentRunId] ?? []
+    }
+
+    func testRecordCardsUseOnlySuccessfulPairedTargetsAndRecheckOnTap() throws {
+        let app = try node()
+        let tools = try app.agentTools.tools(session: "default", run: "card")
+        let day = "2026-01-02"
+        let diary = try invoke(tools, "write_diary", ["action": "append", "date": day, "content_md": "今天散步半小时"])
+        let token = try XCTUnwrap(diary["ref"] as? String)
+        let mood = try invoke(tools, "write_mood", ["action": "create", "score": 80, "mood_words": ["平静"]])
+        let query = try invoke(tools, "query_mood", [:])
+        let edited = try invoke(tools, "write_diary", ["action": "edit", "ref": token, "old_text": "半小时", "new_text": "四十分钟"])
+        let items = try cards(app, [("write_diary", diary), ("write_mood", mood), ("query_mood", query), ("write_diary", edited)])
+        XCTAssertEqual(items.map(\.id.kind), [.diary, .mood])
+        let first = try XCTUnwrap(items.first)
+        XCTAssertEqual(first.subtitle, "今天散步四十分钟")
+        XCTAssertEqual(items.last?.title, "心情 · 平静")
+        let remote = ["day": day, "ref": "diary:\(day):0123456789abcdef", "source": "diary"]
+        let lookup = try cards(app, [("search_records", ["items": [remote, remote]])])
+        XCTAssertEqual(lookup, [first])
+        let failures = ["error", "cancelled", "pending", "conflict"].map {
+            ("write_diary", ["ref": token, "day": day, "status": $0] as [String: Any])
+        }
+        XCTAssertTrue(try cards(app, failures + [
+            ("write_mood", diary), ("query_activity", ["items": [remote]]), ("query_mood", ["groups": [remote]]),
+            ("agent_read_file", remote), ("get_record", ["ref": "diary:bad", "source": "diary", "day": day])
+        ]).isEmpty)
+        var modes = AgentTools.defaults
+        modes["mood"] = .off
+        try app.agentTools.setAccess(modes)
+        let second = try XCTUnwrap(items.last)
+        XCTAssertNil(try app.agentTools.recordDetail(for: second.id))
+        XCTAssertTrue(try cards(app, [("query_mood", query)]).isEmpty)
+        let snapshot = try app.diary.getDiarySnapshot(date: day)
+        try app.diary.deleteDiary(date: day, expected: snapshot.toExpectedVersion())
+        XCTAssertNil(try app.agentTools.recordDetail(for: first.id))
+        XCTAssertTrue(try cards(app, [("write_diary", diary)]).isEmpty)
+    }
+
     func testAgentLoopProducesPortableHistoryAndDoesNotExecuteItAgain() async throws {
         let app = try node()
         let config = LlmProviderConfig(baseURL: "https://example.org", model: "test", apiKey: "test")
@@ -78,6 +126,8 @@ final class AgentToolsTests: XCTestCase {
         let steps = try XCTUnwrap(app.chat.toolActivity(sessionId: "default")[turn.currentRunId])
         XCTAssertEqual(steps.map(\.name), ["write_diary", "search_records"])
         XCTAssertEqual(steps.map(\.outcome), [.saved, .returned])
+        let links = try app.agentTools.recordCards(for: [turn.currentRunId: steps])
+        XCTAssertEqual(links[turn.currentRunId]?.map(\.id.key), ["2026-01-02"])
         let replay = ReplayAgent()
         _ = try await app.chat.sendMessageStreaming(question: "继续", config: config, llmClient: replay) { _ in }
         XCTAssertEqual(try app.diary.getDiary(date: "2026-01-02")?.contentMd, "上午读书。")
@@ -289,6 +339,18 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertEqual((stats2["sum_seconds"] as? [String: Any])?["value"] as? Int, 2700)
         let values = try invoke(tools, "query_values_and_commitments", ["scope": "commitments", "value_label": "健康"])
         XCTAssertEqual(values["total"] as? Int, 1)
+        let value = try app.values.createValue(keyword: "好奇", essence: "多问问题")
+        let core = try invoke(tools, "query_values_and_commitments", ["scope": "values", "value_label": value.keyword])
+        let events = try invoke(tools, "query_activity", ["start_date": "2026-12-19", "end_date": "2026-12-21"])
+        let items = try cards(app, [
+            ("write_custom_record", saved), ("get_record", detail), ("query_activity", events),
+            ("query_values_and_commitments", values), ("query_values_and_commitments", core)
+        ])
+        XCTAssertEqual(items.map(\.id.kind), [.custom, .activity, .commitment, .values])
+        let custom = try XCTUnwrap(items.first)
+        XCTAssertEqual(try app.agentTools.recordDetail(for: custom.id)?.body, "页数 · 42页\n\n笔记")
+        XCTAssertEqual(items.last?.id.key, value.id)
+        XCTAssertTrue(try cards(app, [("query_activity", activity), ("query_custom_records", result)]).isEmpty)
     }
 
     func testMoodQueriesAggregateBeforePaginationAndValidateParameters() throws {

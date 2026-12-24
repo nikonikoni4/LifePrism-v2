@@ -129,8 +129,10 @@ struct RootTabView: View {
         switch destination {
         case .diary(let date, let startInEdit):
             DiaryView(store: store, initialDate: date, startInEdit: startInEdit)
-        case .mood(let mode, let initialDay):
-            MoodView(store: store, initialMode: mode, initialDay: initialDay)
+        case .mood(let mode, let initialDay, let entryID):
+            MoodView(store: store, initialMode: mode, initialDay: initialDay, initialEntryID: entryID)
+        case .chatRecord(let target):
+            ChatRecordDetailView(store: store, target: target)
         case .valuesPlaceholder:
             ValuesPlaceholderView(store: store)
         case .commitmentsPlaceholder:

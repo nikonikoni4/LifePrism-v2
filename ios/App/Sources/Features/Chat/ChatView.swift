@@ -1,4 +1,5 @@
 import ChatContext
+import LifePrismBootstrap
 import LifePrismAdapters
 import LifePrismShared
 import SwiftUI
@@ -8,6 +9,9 @@ struct ChatView: View {
     @ObservedObject var voice: VoiceOverlayController
     @ObservedObject var composer: ChatComposer
     @State private var history: [ChatTurnRecord] = []
+    @State private var recordCards: [String: [ChatRecordCard]] = [:]
+    @State private var activityDetail: ChatActivityDetail?
+    @State private var openingRecord = false
     @State private var loaded: String?
     @State private var loadFailed = false
     @State private var modelsOpen = false
@@ -67,6 +71,12 @@ struct ChatView: View {
         .tint(palette.brand)
         .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $modelsOpen) { ChatModelsView(store: store) }
+        .sheet(item: $activityDetail) { detail in
+            TimeEventDetailSheet(event: detail.event, lookup: detail.lookup, palette: palette,
+                                 onDismiss: { activityDetail = nil })
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+        }
         .alert(item: $composer.dictated) { item in
             Alert(title: Text("已有未发送的文字"), message: Text(item.text),
                   primaryButton: .default(Text("追加到原有草稿")) {
@@ -229,6 +239,11 @@ struct ChatView: View {
                         ChatMarkdownView(text: answer, palette: palette).equatable()
                     }
                     else if problem == nil { ProgressView().controlSize(.small) }
+                    if let saved, saved.state == "completed", let cards = recordCards[saved.currentRunId] {
+                        ForEach(cards) { card in
+                            ChatRecordButton(card: card, palette: palette) { openRecord(card.id) }
+                        }
+                    }
                     if let problem {
                         Text(problem).foregroundColor(palette.mute).font(.caption)
                         if pending != nil || (saved?.currentRunId == history.last?.currentRunId && currentTurn == nil) {
@@ -351,12 +366,39 @@ struct ChatView: View {
         store.leaveChat()
     }
 
+    @MainActor private func openRecord(_ target: ChatRecordTarget) {
+        guard !openingRecord else { return }
+        openingRecord = true
+        typing = false
+        let session = id
+        Task {
+            defer { openingRecord = false }
+            do {
+                let route = try await store.runOnStorage { try ChatRecordRoute.resolve(target, in: $0) }
+                guard store.isChatRoot, session == id else { return }
+                switch route {
+                case .page(let destination): store.push(destination, in: .chat)
+                case .activity(let detail): activityDetail = detail
+                case nil: store.showToast("记录已删除、尚未同步或不可访问")
+                }
+            } catch {
+                if store.isChatRoot && session == id { store.showToast("无法打开记录，请稍后重试") }
+            }
+        }
+    }
+
     @MainActor private func reload() async {
         let session = id
         loadFailed = false
         do {
-            let records = try await store.runOnStorage { try $0.chat.getHistory(sessionId: session) }
+            let (records, cards) = try await store.runOnStorage { app in
+                let history = try app.chat.getHistory(sessionId: session)
+                // A missing snapshot during sync should not hide an otherwise readable conversation.
+                let links = try? app.agentTools.recordCards(for: app.chat.toolActivity(sessionId: session))
+                return (history, links ?? [:])
+            }
             guard !Task.isCancelled, session == id else { return }
+            recordCards = cards
             history = records
             loaded = session
         } catch { if !Task.isCancelled { loadFailed = true } }

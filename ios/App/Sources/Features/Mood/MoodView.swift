@@ -10,6 +10,7 @@ struct MoodView: View {
 
     private let initialMode: MoodScreenMode
     private let initialDay: String?
+    private let initialEntryID: String?
     @State private var sourceTab: AppTab?
     @State private var fromTimeline = false
     @State private var showingLexiconSheet = false
@@ -24,10 +25,11 @@ struct MoodView: View {
     @StateObject private var sound = MoodSound()
     @AppStorage("lifeprism.mood.soundEnabled") private var soundEnabled = true
 
-    init(store: AppStore, initialMode: MoodScreenMode, initialDay: String?) {
+    init(store: AppStore, initialMode: MoodScreenMode, initialDay: String?, initialEntryID: String? = nil) {
         self.store = store
         self.initialMode = initialMode
         self.initialDay = initialDay
+        self.initialEntryID = initialEntryID
         self._vm = StateObject(wrappedValue: MoodViewModel(initialMode: initialMode, initialDay: initialDay))
     }
 
@@ -45,7 +47,7 @@ struct MoodView: View {
     var body: some View {
         Group {
             if vm.mode == .record {
-                MoodRecordView(store: store, vm: vm, back: leaveTimeline, add: newFromTimeline,
+                MoodRecordView(store: store, vm: vm, initialEntryID: initialEntryID, back: leaveTimeline, add: newFromTimeline,
                                edit: editEntry, manage: { showingLexiconSheet = true })
             } else {
                 present

@@ -18,17 +18,26 @@ public struct ChatToolActivity: Equatable, Sendable {
     }
     public let name: String
     public let outcome: Outcome
+    /// Only structured record references, never model prose, arguments or raw query contents.
+    public struct Reference: Equatable, Sendable {
+        public let token: String
+        public let day: String
+        public let source: String?
+    }
+    public let references: [Reference]
 
     fileprivate init(name: String, result: String, isError: Bool) {
         self.name = name
-        if isError {
-            outcome = .error
-        } else if let body = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any],
-                  let status = body["status"] as? String, let value = Outcome(rawValue: status) {
-            outcome = value
-        } else {
-            // Plain text and arbitrary query results are not proof of a successful write.
-            outcome = .returned
+        guard !isError, let body = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any] else {
+            outcome = isError ? .error : .returned
+            references = []
+            return
+        }
+        outcome = (body["status"] as? String).flatMap(Outcome.init(rawValue:)) ?? .returned
+        let items = body["items"] as? [[String: Any]] ?? [body]
+        references = items.compactMap { item in
+            guard let token = item["ref"] as? String, let day = item["day"] as? String else { return nil }
+            return Reference(token: token, day: day, source: item["source"] as? String)
         }
     }
 }
