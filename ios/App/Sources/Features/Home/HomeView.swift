@@ -305,7 +305,7 @@ struct HomeView: View {
                 isWide: isWide,
                 palette: palette,
                 onTap: {
-                    store.push(.recordsPlaceholder(typeId: nil, title: "全部记录"), in: .home)
+                    store.push(.records(), in: .home)
                 }
             )
         }

@@ -37,13 +37,13 @@
         <string>_lifeprism-sync._tcp</string>
     </array>
     <key>NSCameraUsageDescription</key>
-    <string>LifePrism uses the camera to scan pairing QR codes and take photos for your diaries and moods.</string>
+    <string>用于扫描配对二维码、为日记、心情、聊天和自定义记录拍照，或为自定义记录拍摄视频。</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>长按说话时使用麦克风，将语音转为文字并显示实时声波。</string>
+    <string>用于聊天语音输入，以及在自定义记录中录音或拍摄有声视频。</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>在本机将语音转成聊天文字。语音输入不会保存或上传录音。</string>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>LifePrism accesses your photo library so you can attach images to your diaries, moods, and custom records.</string>
+    <string>用于选取日记、心情、聊天和自定义记录的照片，以及自定义记录的视频。</string>
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>

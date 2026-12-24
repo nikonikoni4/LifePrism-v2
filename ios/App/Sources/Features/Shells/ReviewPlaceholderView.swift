@@ -137,9 +137,9 @@ struct ReviewPlaceholderView: View {
             drillRow(
                 icon: "square.stack.3d.up",
                 title: "自定义记录",
-                subtitle: dailyReport.map { "当日 \($0.customRecordCount) 条（UI 留白）" } ?? "UI 待补齐"
+                subtitle: dailyReport.map { "当日 \($0.customRecordCount) 条（含外部导入）" } ?? "查看当天记录"
             ) {
-                store.push(.recordsPlaceholder(typeId: nil, title: "当日自定义记录"), in: .review)
+                store.push(.records(day: anchorDate), in: .review)
             }
             Divider().padding(.leading, 54)
             drillRow(

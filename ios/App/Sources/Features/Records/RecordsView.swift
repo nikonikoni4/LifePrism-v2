@@ -1,0 +1,292 @@
+import LifePrismBootstrap
+import LifePrismShared
+import RecordsContext
+import SwiftUI
+
+private enum RecordTab: String, CaseIterable {
+    case feed = "手记", table = "表格", chart = "图表"
+    var icon: String {
+        switch self {
+        case .feed: return "rectangle.split.2x1"
+        case .table: return "tablecells"
+        case .chart: return "chart.xyaxis.line"
+        }
+    }
+}
+
+private enum RecordScope: Equatable {
+    case manual, external, type(String)
+
+    func contains(_ row: RecordRow) -> Bool {
+        switch self {
+        case .manual: return row.record.sourceKind == .manual
+        case .external: return row.record.sourceKind == .external
+        case .type(let id): return row.record.sourceKind == .manual && row.record.typeId == id
+        }
+    }
+}
+
+private enum RecordSheet: Identifiable {
+    case types, calendar
+    var id: Self { self }
+}
+
+private struct RecordSession: Identifiable {
+    let id = UUID()
+    let workspace: RecordWorkspace
+    let type: CustomRecordType?
+    let row: RecordRow?
+}
+
+struct RecordsView: View {
+    @ObservedObject var store: AppStore
+    @State private var scope: RecordScope
+    @State private var interval: RecordInterval
+    @State private var tab = RecordTab.feed
+    @State private var ascending = false
+    @State private var query = ""
+    @State private var searching = false
+    @State private var sheet: RecordSheet?
+    @State private var editor: RecordSession?
+    @State private var workspace: RecordWorkspace?
+    @State private var failed = false
+    @State private var retry = 0
+    @FocusState private var focus: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(store: AppStore, external: Bool, day: String?) {
+        self.store = store
+        _scope = State(initialValue: external ? .external : .manual)
+        _interval = State(initialValue: RecordInterval(day: day))
+    }
+
+    private var palette: LifePrismPalette { store.palette }
+    private var accent: Color { palette.phase.isDark ? palette.diaryAccent : Color(lpHex: "#a03f30") }
+    private var manual: [CustomRecordType] { workspace?.types.filter { $0.sourceKind == .manual } ?? [] }
+    private var selected: CustomRecordType? { manual.first { scope == .type($0.id) } }
+    private var title: String { scope == .external ? "外部导入" : selected?.name ?? "全部记录" }
+    private var initialType: CustomRecordType? {
+        guard scope != .external, selected?.archived != true else { return nil }
+        return selected ?? manual.first { !$0.archived }
+    }
+
+    private var rows: [RecordRow] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subset = workspace?.rows.filter { scope.contains($0) && interval.includes($0.day) && $0.matches(term) } ?? []
+        return ascending ? Array(subset.reversed()) : subset
+    }
+
+    var body: some View {
+        let visible = rows
+        VStack(spacing: 0) {
+            header(count: visible.count)
+            if searching { searchField }
+            if workspace != nil {
+                tabs
+                if let a = interval.start, let b = interval.end {
+                    Button { interval = RecordInterval() } label: {
+                        HStack {
+                            Text(a == b ? a : "\(a) 至 \(b)")
+                            Image(systemName: "xmark")
+                        }.font(.footnote).foregroundColor(accent).frame(minHeight: 44)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if failed {
+                Button("读取记录失败，点此重试") { retry += 1 }
+                    .foregroundColor(accent).padding()
+            }
+            if let workspace {
+                content(workspace, visible)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            } else {
+                Spacer()
+                if !failed { ProgressView("正在读取记录…") }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 14)
+        .background(palette.diaryCanvas.ignoresSafeArea())
+        .tint(accent)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
+        .task(id: [store.dataVersion, retry]) {
+            do {
+                let latest = try await store.runOnStorage { try $0.recordWorkspace() }
+                if Task.isCancelled { return }
+                if case .type(let id) = scope, !latest.types.contains(where: { $0.id == id }) { scope = .manual }
+                workspace = latest
+                failed = false
+            } catch {
+                if !Task.isCancelled { failed = true }
+            }
+        }
+        .sheet(item: $sheet) { page in
+            Group {
+                switch page {
+                case .types: typePicker
+                case .calendar: RecordCalendar(range: interval) { interval = $0 }
+                }
+            }.tint(accent)
+        }
+        .fullScreenCover(item: $editor) { session in
+            RecordEditorView(store: store, workspace: session.workspace, type: session.type, row: session.row) { saved in
+                editor = nil
+                if let saved {
+                    if session.row == nil { tab = .feed }
+                    let day = DateFormatters.utcMicrosToLocalDateKey(saved.occurredAt) ?? ""
+                    store.showToast(interval.includes(day) && query.isEmpty ? "已保存" : "已保存，可清除筛选查看")
+                } else { store.showToast("已删除") }
+            }.tint(accent)
+        }
+    }
+
+    private func header(count: Int) -> some View {
+        HStack(spacing: 0) {
+            Button { dismiss() } label: { Image(systemName: "chevron.left").font(.title3).frame(width: 40, height: 44) }
+                .accessibilityLabel("返回")
+            Button { sheet = .types } label: {
+                HStack(spacing: 5) {
+                    Text(title).font(.system(size: 21, weight: .bold)).lineLimit(1).minimumScaleFactor(0.76)
+                    Image(systemName: "chevron.down").font(.caption).foregroundColor(.secondary)
+                }.frame(minHeight: 44)
+            }.disabled(workspace == nil).accessibilityHint("切换记录类型")
+            ViewThatFits(in: .horizontal) {
+                Text("\(count) 条").font(.caption).foregroundColor(.secondary).fixedSize().padding(.leading, 6)
+                Color.clear.frame(width: 0, height: 1)
+            }.layoutPriority(-1)
+            Spacer(minLength: 0)
+            if workspace != nil {
+                Button {
+                    if searching { query = "" }
+                    searching.toggle()
+                    focus = searching
+                } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 44) }
+                    .accessibilityLabel("搜索记录")
+                Button { focus = false; sheet = .calendar } label: {
+                    Image(systemName: "calendar").foregroundColor(interval.start == nil ? palette.ink : accent)
+                        .frame(width: 44, height: 44)
+                }.accessibilityLabel("日期范围")
+                if initialType != nil {
+                    Button { open(nil) } label: {
+                        Image(systemName: "plus").foregroundColor(.white).frame(width: 32, height: 32)
+                            .background(accent, in: Circle()).frame(width: 44, height: 44)
+                    }.accessibilityLabel("新建记录")
+                }
+            }
+        }
+        .font(.system(size: 19)).foregroundColor(palette.ink)
+        .padding(.leading, -12).padding(.trailing, -6).frame(minHeight: 52)
+    }
+
+    private var searchField: some View {
+        HStack {
+            Image(systemName: "magnifyingglass").foregroundColor(.secondary)
+            TextField("搜索正文、文字字段或转写", text: $query).focused($focus)
+                .submitLabel(.search)
+            Button("取消") { searching = false; query = "" }.frame(minHeight: 44)
+        }
+        .font(.subheadline).padding(.horizontal, 10).background(palette.soft, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var tabs: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                ForEach(RecordTab.allCases, id: \.self) { item in
+                    Button { tab = item } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: item.icon)
+                            Text(item.rawValue).fontWeight(item == tab ? .semibold : .regular)
+                        }
+                        .frame(minHeight: 46)
+                        .foregroundColor(tab == item ? accent : palette.mute)
+                        .overlay(alignment: .bottom) { if tab == item { accent.frame(height: 2) } }
+                    }
+                }
+                Spacer(minLength: 0)
+                if tab != .chart {
+                    Button { ascending.toggle() } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: ascending ? "arrow.up" : "arrow.down")
+                            Text(ascending ? "最早在前" : "最新在前")
+                        }.font(.caption).foregroundColor(palette.mute).frame(minHeight: 44)
+                    }
+                }
+            }.font(.subheadline).lineLimit(1).minimumScaleFactor(0.75)
+            Divider()
+        }
+    }
+
+    @ViewBuilder private func content(_ model: RecordWorkspace, _ visible: [RecordRow]) -> some View {
+        if tab == .chart {
+            let types = selected.map { [$0] } ?? model.types.filter { $0.sourceKind == (scope == .external ? .external : .manual) }
+            RecordTrends(rows: visible, types: types)
+        } else if visible.isEmpty {
+            VStack(spacing: 14) {
+                Image(systemName: "pencil.and.outline").font(.largeTitle).foregroundColor(.secondary)
+                if !query.isEmpty || interval.start != nil {
+                    Text("没有匹配的记录")
+                    Button("清除筛选") { query = ""; interval = RecordInterval(); searching = false }
+                } else if scope == .external {
+                    Text("暂无外部导入记录")
+                } else if manual.isEmpty {
+                    Text("还没有记录类型")
+                    Text("请先在 Windows 创建记录类型，再同步到这台设备。").font(.subheadline).foregroundColor(.secondary)
+                } else {
+                    Text("还没有记录")
+                    if initialType != nil { Button("写下第一条记录") { open(nil) } }
+                }
+            }.multilineTextAlignment(.center).padding(.top, 72).padding(.horizontal, 16)
+        } else if tab == .table {
+            RecordTable(rows: visible, type: selected) { open($0) }
+        } else {
+            RecordFeed(store: store, rows: visible) { open($0) }
+        }
+    }
+
+    private func open(_ row: RecordRow?) {
+        guard let workspace else { return }
+        focus = false
+        editor = RecordSession(workspace: workspace, type: row == nil ? initialType : row?.type, row: row)
+    }
+
+    private var typePicker: some View {
+        let all = workspace?.rows ?? []
+        return NavigationStack {
+            List {
+                choice(.manual, label: "全部记录", icon: "square.stack.3d.up",
+                       count: all.filter { $0.record.sourceKind == .manual }.count)
+                Section("记录类型") {
+                    ForEach(manual) { type in
+                        choice(.type(type.id), label: type.name, icon: type.recordSymbol,
+                               count: workspace?.counts[type.id] ?? 0, color: Color(lpHex: type.color),
+                               note: type.archived ? "已归档" : nil)
+                    }
+                }
+                Section {
+                    choice(.external, label: "外部导入", icon: "tray.and.arrow.down",
+                           count: all.filter { $0.record.sourceKind == .external }.count, note: "只读")
+                } footer: { Text("在 Windows 上管理记录类型与字段，同步后即可在这里使用。") }
+            }
+            .navigationTitle("选择记录类型").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) {
+                Button { sheet = nil } label: { Image(systemName: "xmark") }.accessibilityLabel("关闭")
+            } }
+        }
+        .presentationDetents([.fraction(0.8), .large]).presentationDragIndicator(.visible)
+    }
+
+    private func choice(_ target: RecordScope, label: String, icon: String, count: Int,
+                        color: Color = .primary, note: String? = nil) -> some View {
+        Button { scope = target; sheet = nil } label: {
+            HStack {
+                Image(systemName: icon).frame(width: 24).foregroundColor(color)
+                Text(label).foregroundColor(color)
+                if let note { Text(note).font(.caption).foregroundColor(.secondary) }
+                Spacer()
+                if scope == target { Image(systemName: "checkmark").foregroundColor(accent) }
+                Text(String(count)).font(.footnote).foregroundColor(.secondary)
+            }.frame(minHeight: 38)
+        }.listRowBackground(scope == target ? accent.opacity(0.1) : Color(uiColor: .secondarySystemGroupedBackground))
+    }
+}

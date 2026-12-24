@@ -301,9 +301,9 @@ struct HomeQuickAddSheet: View {
                     store.push(.mood(mode: .record, initialDay: nil), in: .home)
                 }
             case .records:
-                actionRow(icon: "square.stack.3d.up", title: "查看自定义记录", subtitle: "数据已同步 · 移动端表单 UI 待补齐") {
+                actionRow(icon: "square.stack.3d.up", title: "查看自定义记录", subtitle: "查看手记、表格与趋势") {
                     onDismiss()
-                    store.push(.recordsPlaceholder(typeId: nil, title: "全部记录"), in: .home)
+                    store.push(.records(), in: .home)
                 }
             case .commitments:
                 actionRow(icon: "checklist", title: "打开承诺清单", subtitle: "数据已同步 · 移动端 UI 待补齐") {

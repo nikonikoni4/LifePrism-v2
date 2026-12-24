@@ -70,7 +70,7 @@ enum AppDestination: Hashable, Sendable {
     case chatRecord(ChatRecordTarget)
     case valuesPlaceholder
     case commitmentsPlaceholder
-    case recordsPlaceholder(typeId: String?, title: String)
+    case records(external: Bool = false, day: String? = nil)
     case timeTimeline(date: String?)
     case timeOverview(date: String?)
     case chatSessionsPlaceholder

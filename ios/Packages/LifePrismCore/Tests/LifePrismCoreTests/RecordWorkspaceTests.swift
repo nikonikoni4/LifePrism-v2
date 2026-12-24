@@ -1,0 +1,112 @@
+import Foundation
+import LifePrismAdapters
+import LifePrismBootstrap
+import LifePrismInfra
+import LifePrismShared
+import MediaContext
+import RecordsContext
+import XCTest
+
+final class RecordWorkspaceTests: XCTestCase {
+    private func fixture() throws -> (AppContainer, CustomRecordType) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lp-records-\(UUID().uuidString)")
+        let app = try AppContainer(paths: LifePrismDataPaths(rootURL: root, excludeFromBackup: false),
+                                   credentialStore: InMemoryCredentialStore(), runRecovery: false)
+        addTeardownBlock {
+            app.close()
+            try FileManager.default.removeItem(at: root)
+        }
+        let field = try RecordField(fieldKey: "pages", displayName: "页数", kind: .integer, unit: "页",
+                                    active: true, highlight: true)
+        let ts = formatUtcMicros(app.db.clock.nowUtcMicros())
+        let type = try app.db.inTransaction {
+            let type = try CustomRecordType(id: "books", name: "读书", description: "", icon: "BookOpen", color: "#2B4C6F",
+                sourceKind: .manual, archived: false, sortOrder: 1, fields: [field], createdAt: ts, updatedAt: ts,
+                updatedBy: app.instanceId, syncSeq: app.db.nextSyncSeq())
+            try app.records.repo.upsertType(type)
+            return type
+        }
+        return (app, type)
+    }
+
+    func testRangeAcrossMonthsReverseAndSingleDay() {
+        var range = RecordInterval()
+        range.select("2027-01-02")
+        XCTAssertNil(range.end)
+        range.select("2026-12-31")
+        XCTAssertTrue(range.includes("2026-12-31"))
+        XCTAssertTrue(range.includes("2027-01-01"))
+        XCTAssertTrue(range.includes("2027-01-02"))
+        XCTAssertFalse(range.includes("2027-01-03"))
+        range.select("2028-02-29")
+        range.select("2028-02-29")
+        XCTAssertEqual(range, RecordInterval(day: "2028-02-29"))
+    }
+
+    func testGroupingByLocalDayAndChronologicalOrder() throws {
+        let zone = try XCTUnwrap(TimeZone(secondsFromGMT: 28800))
+        let points = [RecordPoint(date: Date(timeIntervalSince1970: 60000), value: 6),
+                      RecordPoint(date: Date(timeIntervalSince1970: 57000), value: 1),
+                      RecordPoint(date: Date(timeIntervalSince1970: 57600), value: 2)]
+        XCTAssertEqual(RecordPoint.series(points, mode: .points, timeZone: zone).map(\.value), [1,2,6])
+        XCTAssertEqual(RecordPoint.series(points, mode: .mean, timeZone: zone).map(\.value), [1,4])
+        XCTAssertEqual(RecordPoint.series(points, mode: .sum, timeZone: zone).map(\.value), [1,8])
+    }
+
+    func testMediaOnlyRecordAndTextEditPreserveStagedFile() throws {
+        let (app, type) = try fixture()
+        let file = app.paths.dbURL.deletingLastPathComponent().appendingPathComponent("sample.jpg")
+        let content = Data([7, 4, 1])
+        try content.write(to: file)
+        var draft = RecordDraft(instanceId: app.instanceId, type: type)
+        draft.attachments = [.add(file, .image, "jpg", "image/jpeg")]
+        try app.saveRecord(draft)
+        let row = try XCTUnwrap(app.recordWorkspace().rows.first)
+        let item = try XCTUnwrap(row.media.first)
+        XCTAssertEqual(try app.mediaBlobs.readBytes(item.sha256), content)
+        var update = RecordDraft(instanceId: app.instanceId, type: type, original: row)
+        update.content = "更新正文"
+        try app.saveRecord(update)
+        let updated = try XCTUnwrap(app.recordWorkspace().rows.first)
+        XCTAssertEqual(updated.media, [item])
+        XCTAssertEqual(updated.record.contentMd, "更新正文")
+    }
+
+    func testValidationRollbackAndStaleAttachments() throws {
+        let (app, type) = try fixture()
+        var draft = RecordDraft(instanceId: app.instanceId, type: type)
+        XCTAssertThrowsError(try app.saveRecord(draft))
+        draft.values["pages"] = "12.5"
+        XCTAssertThrowsError(try app.saveRecord(draft))
+        draft.values["pages"] = "12"
+        draft.attachments = [.keep("not-owned")]
+        XCTAssertThrowsError(try app.saveRecord(draft))
+        XCTAssertTrue(try app.recordWorkspace().rows.isEmpty)
+        draft.attachments = []
+        let saved = try app.saveRecord(draft)
+        let original = try XCTUnwrap(app.recordWorkspace().rows.first)
+        XCTAssertEqual(original.record.fields["pages"], .int(12))
+        let a = try app.media.attachBytes(ownerType: "custom_record", ownerId: saved.id, data: Data([1]),
+                                          mediaKind: .audio, ext: "m4a", mimeType: "audio/mp4", transcriptText: "林中")
+        var stale = RecordDraft(instanceId: app.instanceId, type: type, original: original)
+        stale.content = "stale"
+        XCTAssertThrowsError(try app.saveRecord(stale))
+        XCTAssertThrowsError(try app.deleteRecord(original, instanceId: app.instanceId))
+        let b = try app.media.attachBytes(ownerType: "custom_record", ownerId: saved.id, data: Data([2]),
+                                          mediaKind: .image, ext: "jpg", mimeType: "image/jpeg", sortOrder: 1)
+        let row = try XCTUnwrap(app.recordWorkspace().rows.first)
+        XCTAssertTrue(row.matches("林中"))
+        XCTAssertEqual(row.record, saved)
+        var edit = RecordDraft(instanceId: app.instanceId, type: type, original: row)
+        edit.attachments = [.keep(b.id), .keep(a.id)]
+        edit.content = "顺序"
+        try app.saveRecord(edit)
+        XCTAssertThrowsError(try app.saveRecord(edit))
+        let updated = try XCTUnwrap(app.recordWorkspace().rows.first)
+        XCTAssertEqual(updated.media.map(\.id), [b.id, a.id])
+        XCTAssertTrue(updated.matches("林中"))
+        try app.deleteRecord(updated, instanceId: app.instanceId)
+        XCTAssertTrue(try app.recordWorkspace().rows.isEmpty)
+        XCTAssertTrue(try app.media.listActiveMedia(ownerType: "custom_record", ownerId: row.id).isEmpty)
+    }
+}

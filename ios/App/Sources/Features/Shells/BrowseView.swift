@@ -32,8 +32,8 @@ struct BrowseView: View {
                 PortalItem(id: "commitments", title: "承诺清单", systemImage: "checklist", accent: Color(lpHex: "#538574"), badge: nil, destination: .commitmentsPlaceholder),
             ]),
             PortalSection(id: "records", title: "自定义记录", items: [
-                PortalItem(id: "records-all", title: "全部记录", systemImage: "square.stack.3d.up", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .recordsPlaceholder(typeId: nil, title: "全部记录")),
-                PortalItem(id: "records-ext", title: "外部导入", systemImage: "tray.and.arrow.down", accent: Color(lpHex: "#7d74ad"), badge: "只读", destination: .recordsPlaceholder(typeId: "__external__", title: "外部导入")),
+                PortalItem(id: "records-all", title: "全部记录", systemImage: "square.stack.3d.up", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .records()),
+                PortalItem(id: "records-ext", title: "外部导入", systemImage: "tray.and.arrow.down", accent: Color(lpHex: "#7d74ad"), badge: "只读", destination: .records(external: true)),
             ]),
             PortalSection(id: "time", title: "时间", items: [
                 PortalItem(id: "time-timeline", title: "时间线", systemImage: "clock", accent: Color(lpHex: "#538574"), badge: nil, destination: .timeTimeline(date: today)),

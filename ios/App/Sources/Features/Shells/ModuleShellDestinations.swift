@@ -1,6 +1,5 @@
 import ChatContext
 import LifePrismShared
-import RecordsContext
 import SwiftUI
 import ValuesContext
 
@@ -41,40 +40,6 @@ struct CommitmentsPlaceholderView: View {
             if let list: [Commitment] = try? await store.runOnStorage({ try $0.commitments.listCommitments() }) {
                 let active = list.filter { $0.status == .active }.count
                 badge = "进行中 \(active) 项 · 共 \(list.count) 项承诺"
-            }
-        }
-    }
-}
-
-private struct RecordCountsSummary: Sendable {
-    let typeCount: Int
-    let recordCount: Int
-}
-
-struct RecordsPlaceholderView: View {
-    @ObservedObject var store: AppStore
-    let typeId: String?
-    let title: String
-    @State private var badge: String?
-
-    var body: some View {
-        ModulePlaceholderView(
-            title: title,
-            systemImage: "square.stack.3d.up",
-            subtitle: "自定义记录类型 Schema 消费、离线删类型只读回退及双向同步后端已就绪；移动端手记/表格/图表界面将在后续阶段补齐。",
-            summaryBadge: badge,
-            palette: store.palette
-        )
-        .task(id: store.dataVersion) {
-            let targetType = typeId
-            if let counts: RecordCountsSummary = try? await store.runOnStorage({ c in
-                let types = try c.records.listTypes(includeArchived: true).count
-                let sourceFilter: RecordSourceKind? = (targetType == "__external__") ? .external : nil
-                let explicitType: String? = (targetType == "__external__") ? nil : targetType
-                let items = try c.records.listRecords(typeId: explicitType, sourceKind: sourceFilter).count
-                return RecordCountsSummary(typeCount: types, recordCount: items)
-            }) {
-                badge = "已同步 \(counts.typeCount) 个类型 · \(counts.recordCount) 条记录"
             }
         }
     }
