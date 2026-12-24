@@ -115,7 +115,8 @@ final class ChatTranscript {
                     pending.removeAll()
                 }
             }
-            if !visible.isEmpty { result[run.runId] = visible }
+            // An empty group still identifies a visible, completed turn for ChatImages.messages.
+            result[run.runId] = visible
         }
         return result
     }

@@ -246,7 +246,7 @@ public final class ChatService: @unchecked Sendable {
         guard try db.inRead({ try sessionVersion(sessionId) }) == version else {
             throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已更新，请刷新后重试。")
         }
-        return rows.mapValues { $0.compactMap(\.activity) }
+        return rows.filter { !$0.value.isEmpty }.mapValues { $0.compactMap(\.activity) }
     }
 
     private func transcript(_ session: String, _ version: SessionVersion?) throws -> [String: [ChatTranscript.Entry]] {
