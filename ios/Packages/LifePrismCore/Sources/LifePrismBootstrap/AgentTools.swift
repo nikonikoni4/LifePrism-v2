@@ -115,6 +115,16 @@ public final class AgentTools: ChatToolProvider, @unchecked Sendable {
         try db.setMeta("chat.access", value: String(decoding: try JSONEncoder().encode(modes), as: UTF8.self))
     }
 
+    /// The settings form saves shared instructions and device-only permissions together.
+    @discardableResult
+    public func saveSettings(text: String, expectedRevision: Int64, access: [String: AgentAccess]) throws -> AgentDocument {
+        try db.inTransaction {
+            let document = try documents.save(text, expected: expectedRevision)
+            try setAccess(access)
+            return document
+        }
+    }
+
     func recheck(_ initial: [String: AgentAccess]) throws -> [String: AgentAccess] {
         let current = try access()
         return initial.merging(current) { $0.rawValue < $1.rawValue ? $0 : $1 }

@@ -75,6 +75,9 @@ final class AgentToolsTests: XCTestCase {
         let json = String(decoding: data, as: UTF8.self)
         XCTAssertFalse(json.contains("private-reasoning") || json.contains("<environment>"))
         XCTAssertEqual(try SessionJournal.parseProjection(bytes: data).runs.first?.answer, "已保存")
+        let steps = try XCTUnwrap(app.chat.toolActivity(sessionId: "default")[turn.currentRunId])
+        XCTAssertEqual(steps.map(\.name), ["write_diary", "search_records"])
+        XCTAssertEqual(steps.map(\.outcome), [.saved, .returned])
         let replay = ReplayAgent()
         _ = try await app.chat.sendMessageStreaming(question: "继续", config: config, llmClient: replay) { _ in }
         XCTAssertEqual(try app.diary.getDiary(date: "2026-01-02")?.contentMd, "上午读书。")
@@ -141,6 +144,38 @@ final class AgentToolsTests: XCTestCase {
         let other = try peer.agentTools.tools(session: "default", run: "r1")
         _ = try invoke(other, "write_diary", args)
         XCTAssertEqual(try invoke(other, "write_diary", edit)["status"] as? String, "error")
+    }
+
+    func testHistoricalReceiptsCannotAuthorizeLocalChanges() throws {
+        let app = try node()
+        let replies = [#"{"status":"pending","action_id":"peer-id"}"#, #"{"status":"error","error":"private"}"#]
+        let exchanges = replies.enumerated().map { index, text in
+            let call = LlmToolCall(id: String(index), name: "write_diary", arguments: "{}")
+            return ToolExchange(assistant: LlmMessage(role: "assistant", content: "", toolCalls: [call]),
+                                results: [LlmMessage(role: "tool", content: text, toolCallID: call.id)])
+        }
+        let turn = try app.chat.appendCompletedTurn(question: "示例", answer: "示例", exchanges: exchanges)
+        let activity = try XCTUnwrap(app.chat.toolActivity(sessionId: "default")[turn.currentRunId])
+        XCTAssertEqual(activity.map(\.outcome), [.pending, .error])
+        let other = try app.chat.createSession(name: "其他会话")
+        XCTAssertTrue(try app.chat.toolActivity(sessionId: other.sessionId).isEmpty)
+        XCTAssertTrue(try app.agentTools.actions(session: "default").isEmpty)
+        XCTAssertThrowsError(try app.agentTools.decide(session: "default", id: "peer-id", approve: true))
+    }
+
+    func testSettingsSaveIsAtomicAcrossSharedTextAndLocalAccess() throws {
+        let app = try node()
+        let tools = app.agentTools
+        var modes = AgentTools.defaults
+        modes["diary"] = .confirm
+        let saved = try tools.saveSettings(text: "简单回答", expectedRevision: 0, access: modes)
+        XCTAssertEqual(try tools.access(), modes)
+        XCTAssertThrowsError(try tools.saveSettings(text: "旧版本", expectedRevision: 0, access: AgentTools.defaults))
+        XCTAssertEqual(try tools.access(), modes)
+        modes["activity"] = .direct
+        XCTAssertThrowsError(try tools.saveSettings(text: "不应提交", expectedRevision: saved.revision, access: modes))
+        XCTAssertEqual(try tools.documents.current(), saved)
+        XCTAssertEqual(try tools.access()["activity"], .read)
     }
 
     func testAccessIsRecheckedAndPendingWritesStayLocal() throws {

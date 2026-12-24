@@ -239,7 +239,17 @@ public final class ChatService: @unchecked Sendable {
         return value
     }
 
-    private func transcript(_ session: String, _ version: SessionVersion?) throws -> [String: [LlmMessage]] {
+    /// Paired results in journal order, grouped by completed run. Local decisions live in AgentTools.actions.
+    public func toolActivity(sessionId: String) throws -> [String: [ChatToolActivity]] {
+        let version = try db.inRead { try sessionVersion(sessionId) }
+        let rows = try transcript(sessionId, version)
+        guard try db.inRead({ try sessionVersion(sessionId) }) == version else {
+            throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已更新，请刷新后重试。")
+        }
+        return rows.mapValues { $0.compactMap(\.activity) }
+    }
+
+    private func transcript(_ session: String, _ version: SessionVersion?) throws -> [String: [ChatTranscript.Entry]] {
         guard let digest = version?.installed else { return [:] }
         let transcript = ChatTranscript()
         guard let data = try files.snapshots.readBytes(digest), sha256Hex(data) == digest else {
@@ -328,7 +338,7 @@ public final class ChatService: @unchecked Sendable {
                 }
             }
         }
-        let past = try transcript(sessionId, version)
+        let past = try transcript(sessionId, version).mapValues { $0.map(\.message) }
         let tools = try provider?.tools(session: sessionId, run: run) ?? []
         let reminder = try provider?.reminder(session: sessionId) ?? ""
         let preference = agentsMD.isEmpty ? reminder : agentsMD

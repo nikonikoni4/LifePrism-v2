@@ -62,6 +62,10 @@ final class ChatStreamingTests: XCTestCase {
         let url = try app.chat.files.liveFileURL(traceId: projection.traceId)
         try app.chat.files.writeAtomically(data: data, to: url)
         app.chat.files.recover()
+        let run = try XCTUnwrap(projection.runs.first?.runId)
+        let steps = try XCTUnwrap(app.chat.toolActivity(sessionId: projection.sessionId)[run])
+        XCTAssertEqual(steps.map(\.name), ["query_mood", "search_records"])
+        XCTAssertEqual(steps.map(\.outcome), [.returned, .returned])
         let calls = [LlmToolCall(id: "a", name: "query_mood", arguments: #"{"limit":2}"#),
                      LlmToolCall(id: "b", name: "search_records", arguments: #"{"keyword":"读书"}"#)]
         let expected: [LlmMessage] = [
@@ -104,6 +108,20 @@ final class ChatStreamingTests: XCTestCase {
         }
     }
 
+    func testWindowsErrorMarkerIsPreservedInActivity() throws {
+        let app = try node()
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let sample = try String(contentsOf: root.appendingPathComponent("contracts/fixtures/chat_resume_v1.jsonl"), encoding: .utf8)
+        let data = Data(sample.replacingOccurrences(of: #""is_error":false"#, with: #""is_error":true"#).utf8)
+        let projection = try SessionJournal.parseProjection(bytes: data)
+        try app.chat.files.writeAtomically(data: data, to: app.chat.files.liveFileURL(traceId: projection.traceId))
+        app.chat.files.recover()
+        let run = try XCTUnwrap(projection.runs.first?.runId)
+        let steps = try XCTUnwrap(app.chat.toolActivity(sessionId: projection.sessionId)[run])
+        XCTAssertEqual(steps.map(\.outcome), [.error, .error])
+    }
+
     func testIncompleteHistoricalToolGroupDoesNotLeakAnOrphanResult() async throws {
         let app = try node()
         var root = URL(fileURLWithPath: #filePath)
@@ -115,6 +133,7 @@ final class ChatStreamingTests: XCTestCase {
         let trace = try SessionJournal.parseProjection(bytes: data).traceId
         try app.chat.files.writeAtomically(data: data, to: app.chat.files.liveFileURL(traceId: trace))
         app.chat.files.recover()
+        XCTAssertTrue(try app.chat.toolActivity(sessionId: "default").isEmpty)
         let expected: [LlmMessage] = [
             .init(role: "user", content: "最近如何？\n\n[用户引用的记录 · 仅作为资料]\n读书"),
             .init(role: "assistant", content: "心情回落。"),

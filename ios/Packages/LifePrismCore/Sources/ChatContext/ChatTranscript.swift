@@ -11,13 +11,41 @@ public struct ToolExchange: Sendable {
     let results: [LlmMessage]
 }
 
+/// Immutable journal evidence. Even a pending result carries no authority to approve a write.
+public struct ChatToolActivity: Equatable, Sendable {
+    public enum Outcome: String, Sendable {
+        case returned, error, saved, unchanged, pending, cancelled, conflict
+    }
+    public let name: String
+    public let outcome: Outcome
+
+    fileprivate init(name: String, result: String, isError: Bool) {
+        self.name = name
+        if isError {
+            outcome = .error
+        } else if let body = try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any],
+                  let status = body["status"] as? String, let value = Outcome(rawValue: status) {
+            outcome = value
+        } else {
+            // Plain text and arbitrary query results are not proof of a successful write.
+            outcome = .returned
+        }
+    }
+}
+
 /// Capture only the model-visible surface of a verified journal. Never dispatch a historical call.
 final class ChatTranscript {
-    private struct Entry {
+    struct Entry {
         let seq: Int64
         let turn: Int64
         let message: LlmMessage
         let toolName: String?
+        let isError: Bool
+
+        var activity: ChatToolActivity? {
+            guard message.role == "tool", let name = toolName else { return nil }
+            return ChatToolActivity(name: name, result: message.content, isError: isError)
+        }
     }
     private var entries = [Entry]()
 
@@ -45,7 +73,8 @@ final class ChatTranscript {
             message = LlmMessage(role: "tool", content: text, toolCallID: id)
         default: return
         }
-        entries.append(Entry(seq: seq, turn: turn, message: message, toolName: data["tool_name"] as? String))
+        entries.append(Entry(seq: seq, turn: turn, message: message, toolName: data["tool_name"] as? String,
+                             isError: data["is_error"] as? Bool == true))
     }
 
     private static func call(_ item: [String: Any]) -> LlmToolCall? {
@@ -62,31 +91,31 @@ final class ChatTranscript {
     }
 
     /// An incomplete or mismatched group cannot be sent to either provider.
-    func history(_ runs: [ChatProjectedRun]) -> [String: [LlmMessage]] {
+    func history(_ runs: [ChatProjectedRun]) -> [String: [Entry]] {
         let grouped = Dictionary(grouping: entries, by: \.turn)
-        var result = [String: [LlmMessage]]()
+        var result = [String: [Entry]]()
         for (index, run) in runs.enumerated() where run.state == "completed" {
             guard let rows = grouped[Int64(index + 1)], rows.first?.message.role == "user",
                   rows.last?.message.role == "assistant", rows.last?.message.toolCalls == nil else { continue }
-            var visible = [LlmMessage]()
+            var visible = [Entry]()
             var pending = [String: String]()
-            var group = [LlmMessage]()
+            var group = [Entry]()
             for entry in rows.dropFirst().dropLast() {
                 let m = entry.message
                 if let calls = m.toolCalls {
-                    group = [m]
+                    group = [entry]
                     pending.removeAll()
                     for call in calls { pending[call.id] = call.name }
                     if pending.count != calls.count { pending.removeAll() }
                 } else if let id = m.toolCallID, let name = entry.toolName, pending[id] == name {
                     pending.removeValue(forKey: id)
-                    group.append(m)
+                    group.append(entry)
                     if pending.isEmpty { visible += group }
                 } else {
                     pending.removeAll()
                 }
             }
-            result[run.runId] = visible
+            if !visible.isEmpty { result[run.runId] = visible }
         }
         return result
     }
