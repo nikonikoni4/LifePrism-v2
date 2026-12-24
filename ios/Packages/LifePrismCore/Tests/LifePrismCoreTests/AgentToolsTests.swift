@@ -1,0 +1,151 @@
+import ChatContext
+import Foundation
+@testable import LifePrismAdapters
+import LifePrismBootstrap
+import LifePrismInfra
+import LifePrismShared
+import XCTest
+
+private struct ScriptAgent: LlmClientProtocol {
+    func streamCompletion(config: LlmProviderConfig, messages: [LlmMessage]) -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        XCTFail("Tools missing")
+        return AsyncThrowingStream { $0.finish() }
+    }
+
+    func streamCompletion(config: LlmProviderConfig, messages: [LlmMessage], tools: [LlmTool])
+        -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        XCTAssertTrue(tools.contains { $0.name == "write_diary" })
+        let step = messages.reversed().prefix { $0.role != "user" }.filter { $0.role == "tool" }.count
+        let usage = LlmUsage(inputTokens: 4, outputTokens: 2)
+        return AsyncThrowingStream { stream in
+            switch step {
+            case 0:
+                let write = LlmToolCall(id: "a", name: "write_diary",
+                                        arguments: #"{"action":"append","date":"2026-01-02","content_md":"上午读书。"}"#)
+                stream.yield(.toolCalls(text: "记录中", calls: [write], reasoning: "private-reasoning", usage: usage))
+            case 1:
+                XCTAssertTrue(messages.last?.content.contains("saved") == true)
+                XCTAssertEqual(messages.dropLast().last?.reasoning, "private-reasoning")
+                let search = LlmToolCall(id: "b", name: "search_records", arguments: #"{"keyword":"读书"}"#)
+                stream.yield(.toolCalls(text: "", calls: [search], reasoning: nil, usage: usage))
+            default:
+                XCTAssertEqual(step, 2)
+                XCTAssertTrue(messages.last?.content.contains("上午读书") == true)
+                stream.yield(.completed(fullText: "已保存", usage: usage))
+            }
+            stream.finish()
+        }
+    }
+}
+
+final class AgentToolsTests: XCTestCase {
+    private func node() throws -> AppContainer {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("lp-agent-\(UUID().uuidString)")
+        let app = try AppContainer(paths: LifePrismDataPaths(rootURL: root, excludeFromBackup: false),
+                                   credentialStore: InMemoryCredentialStore(), runRecovery: false)
+        addTeardownBlock {
+            app.close()
+            try FileManager.default.removeItem(at: root)
+        }
+        return app
+    }
+
+    private func invoke(_ tools: [ChatTool], _ name: String, _ args: [String: Any]) throws -> [String: Any] {
+        let tool = try XCTUnwrap(tools.first { $0.definition.name == name })
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: args), as: UTF8.self)
+        let result = try tool.execute(LlmToolCall(id: "a", name: name, arguments: text))
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+    }
+
+    func testAgentLoopProducesPortableHistoryAndDoesNotExecuteItAgain() async throws {
+        let app = try node()
+        let config = LlmProviderConfig(baseURL: "https://example.org", model: "test", apiKey: "test")
+        let turn = try await app.chat.sendMessageStreaming(question: "请帮我记录", config: config, llmClient: ScriptAgent()) { _ in }
+        XCTAssertEqual(turn.answer, "已保存")
+        XCTAssertEqual(turn.inputTokens, 12)
+        let trace = try XCTUnwrap(app.chat.listSessions().first?.traceId)
+        let data = try Data(contentsOf: app.chat.files.liveFileURL(traceId: trace))
+        let json = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(json.contains("private-reasoning") || json.contains("<environment>"))
+        XCTAssertEqual(try SessionJournal.parseProjection(bytes: data).runs.first?.answer, "已保存")
+        let replay = ReplayAgent()
+        _ = try await app.chat.sendMessageStreaming(question: "继续", config: config, llmClient: replay) { _ in }
+        XCTAssertEqual(try app.diary.getDiary(date: "2026-01-02")?.contentMd, "上午读书。")
+        XCTAssertEqual(try app.agentTools.actions(session: "default").count, 1)
+    }
+
+    func testDiaryEditsIdempotencyAndLocalReferences() throws {
+        let app = try node()
+        let tools = try app.agentTools.tools(session: "default", run: "r1")
+        let args = ["action": "append", "date": "2026-01-01", "content_md": "昨天慢跑，今天读书。"]
+        let first = try invoke(tools, "write_diary", args)
+        let token = try XCTUnwrap(first["ref"] as? String)
+        XCTAssertEqual(try invoke(tools, "write_diary", args)["ref"] as? String, token)
+        let edit = ["action": "edit", "ref": token, "old_text": "慢跑", "new_text": "散步"]
+        var whole = edit
+        whole["old_text"] = args["content_md"]
+        XCTAssertEqual(try invoke(tools, "write_diary", whole)["status"] as? String, "error")
+        XCTAssertEqual(try invoke(tools, "write_diary", edit)["status"] as? String, "saved")
+        let next = try app.agentTools.tools(session: "default", run: "r2")
+        XCTAssertEqual(try invoke(next, "write_diary", edit)["status"] as? String, "error")
+        XCTAssertEqual(try app.diary.getDiary(date: "2026-01-01")?.contentMd, "昨天散步，今天读书。")
+        let peer = try node()
+        let other = try peer.agentTools.tools(session: "default", run: "r1")
+        _ = try invoke(other, "write_diary", args)
+        XCTAssertEqual(try invoke(other, "write_diary", edit)["status"] as? String, "error")
+    }
+
+    func testAccessIsRecheckedAndPendingWritesStayLocal() throws {
+        let app = try node()
+        var access = AgentTools.defaults
+        access["diary"] = .confirm
+        access["mood"] = .off
+        try app.agentTools.setAccess(access)
+        let tools = try app.agentTools.tools(session: "default", run: "r")
+        XCTAssertFalse(tools.contains { $0.definition.name == "query_mood" })
+        access["mood"] = .direct
+        access["diary"] = .direct
+        try app.agentTools.setAccess(access)
+        let args = ["action": "append", "date": "2026-01-01", "content_md": "示例"]
+        let result = try invoke(tools, "write_diary", args)
+        let id = try XCTUnwrap(result["action_id"] as? String)
+        XCTAssertNil(try app.diary.getDiary(date: "2026-01-01"))
+        XCTAssertThrowsError(try app.agentTools.decide(session: "default", id: id, approve: true))
+        try app.chat.appendCompletedTurn(question: "示例", answer: "待确认", runId: "r")
+        XCTAssertEqual(try app.agentTools.decide(session: "default", id: id, approve: true), "saved")
+        XCTAssertThrowsError(try app.agentTools.decide(session: "default", id: id, approve: true))
+        let current = try app.agentTools.tools(session: "default", run: "r2")
+        access["diary"] = .off
+        try app.agentTools.setAccess(access)
+        XCTAssertEqual(try invoke(current, "write_diary", args)["status"] as? String, "error")
+        XCTAssertEqual(try invoke(current, "search_records", ["keyword":"示例"])["total"] as? Int, 0)
+        XCTAssertEqual(try app.diary.getDiary(date: "2026-01-01")?.contentMd, "示例")
+    }
+
+    func testMoodQueriesAggregateBeforePaginationAndValidateParameters() throws {
+        let app = try node()
+        let tools = try app.agentTools.tools(session: "default", run: "r")
+        for score in [40, 80] {
+            let item = try invoke(tools, "write_mood", ["action": "create", "score": score, "mood_words": ["平静"]])
+            XCTAssertEqual(item["status"] as? String, "saved")
+        }
+        let stats = try invoke(tools, "query_mood", ["metrics": ["avg_score"], "group_by": ["word"], "limit": 1])
+        let group = try XCTUnwrap((stats["groups"] as? [[String: Any]])?.first)
+        XCTAssertEqual(group["count"] as? Int, 2)
+        XCTAssertEqual((group["avg_score"] as? [String: Any])?["value"] as? Double, 60)
+        XCTAssertEqual(try invoke(tools, "write_mood", ["action": "create", "score": true])["status"] as? String, "error")
+        XCTAssertEqual(try invoke(tools, "query_mood", ["limit": 0])["status"] as? String, "error")
+    }
+}
+
+private struct ReplayAgent: LlmClientProtocol {
+    func streamCompletion(config: LlmProviderConfig, messages: [LlmMessage]) -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        XCTAssertEqual(messages.map(\.role), ["system", "user", "assistant", "tool", "assistant", "tool", "assistant", "user"])
+        XCTAssertEqual(messages.compactMap(\.toolCallID), ["a", "b"])
+        XCTAssertTrue(messages.compactMap(\.reasoning).isEmpty)
+        return AsyncThrowingStream { stream in
+            stream.yield(.completed(fullText: "收到", usage: LlmUsage()))
+            stream.finish()
+        }
+    }
+}

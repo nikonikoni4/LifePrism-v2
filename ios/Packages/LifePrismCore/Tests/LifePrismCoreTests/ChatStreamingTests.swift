@@ -15,7 +15,8 @@ private struct FixtureModel: LlmClientProtocol {
             XCTAssertEqual(messages.first?.role, "system")
             let system = messages.first?.content ?? ""
             XCTAssertTrue(system.contains("小屿") && system.contains("心理危机"))
-            XCTAssertFalse(system.contains("write_diary") || system.contains("<environment>"))
+            XCTAssertFalse(system.contains("<environment>"))
+            XCTAssertTrue(system.contains("写日记前确认日期"))
             XCTAssertFalse(system.contains("agent/") || system.contains("AGENTS.md"))
             if !config.systemPrompt.isEmpty { XCTAssertTrue(system.contains(config.systemPrompt)) }
             XCTAssertEqual(messages.count, expected.count + 1)

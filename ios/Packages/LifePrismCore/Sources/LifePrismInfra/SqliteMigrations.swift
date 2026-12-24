@@ -566,5 +566,25 @@ public enum SqliteMigrations {
             ALTER TABLE chat_turns ADD COLUMN image_scope TEXT NOT NULL DEFAULT '';
             """
         ),
+        SqliteMigration(
+            version: 12,
+            name: "0012_local_chat_tool_actions",
+            sql: """
+            CREATE TABLE chat_tool_actions (
+                id TEXT PRIMARY KEY NOT NULL,
+                session_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                name TEXT NOT NULL,
+                source TEXT NOT NULL,
+                status TEXT NOT NULL,
+                preview TEXT NOT NULL,
+                args TEXT NOT NULL,
+                baseline TEXT NOT NULL,
+                result TEXT NOT NULL,
+                UNIQUE(session_id, run_id, fingerprint)
+            );
+            """
+        ),
     ]
 }

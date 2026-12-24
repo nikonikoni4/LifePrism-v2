@@ -213,6 +213,7 @@ public final class ChatService: @unchecked Sendable {
                 try ChatSessionSyncAdapter.saveManifest(db: db, row: tomb)
             }
             try images?.removeAll(session: sessionId)
+            try db.execute("DELETE FROM chat_tool_actions WHERE session_id = ?", params: [.text(sessionId)])
             try db.execute("DELETE FROM chat_sessions WHERE id = ?", params: [.text(sessionId)])
         }
     }

@@ -34,6 +34,7 @@ public final class AppContainer: @unchecked Sendable {
     public let activity: ActivityQueryService
     public let timeBlocks: TimeBlockService
     public let chat: ChatService
+    public let agentTools: AgentTools
     public let report: ReportService
     public let homeLayout: HomeLayoutStore
 
@@ -139,7 +140,10 @@ public final class AppContainer: @unchecked Sendable {
         self.records = RecordsService(db: db)
         self.activity = ActivityQueryService(db: db)
         self.timeBlocks = TimeBlockService(db: db)
-        self.chat = ChatService(db: db, files: sessionFiles, images: ChatImageStorage(media: media))
+        let agentTools = AgentTools(db: db, diary: diary, mood: mood, records: records,
+                                    activity: activity, values: values, commitments: commitments)
+        self.agentTools = agentTools
+        self.chat = ChatService(db: db, files: sessionFiles, images: ChatImageStorage(media: media), provider: agentTools)
         self.report = ReportService(db: db)
         self.homeLayout = HomeLayoutStore(db: db)
 
