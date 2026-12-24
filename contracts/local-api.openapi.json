@@ -6513,6 +6513,46 @@
               "title": "Offset",
               "type": "integer"
             }
+          },
+          {
+            "description": "Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
+            "in": "query",
+            "name": "start_time",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
+              "format": "date-time",
+              "title": "Start Time",
+              "x-timezone": "offset-or-UTC"
+            }
+          },
+          {
+            "description": "Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
+            "in": "query",
+            "name": "end_time",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC.",
+              "format": "date-time",
+              "title": "End Time",
+              "x-timezone": "offset-or-UTC"
+            }
           }
         ],
         "responses": {
@@ -7237,6 +7277,25 @@
                 }
               ],
               "title": "Owner Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "owner_ids",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Owner Ids"
             }
           },
           {

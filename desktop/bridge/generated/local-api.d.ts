@@ -3824,6 +3824,10 @@ export interface operations {
             query?: {
                 limit?: number;
                 offset?: number;
+                /** @description Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC. */
+                start_time?: string | null;
+                /** @description Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware ISO-8601 (Z or ±HH:MM), normalized to canonical UTC. */
+                end_time?: string | null;
             };
             header?: never;
             path?: never;
@@ -4240,6 +4244,7 @@ export interface operations {
             query: {
                 owner_type: string;
                 owner_id?: string | null;
+                owner_ids?: string[] | null;
                 include_deleted?: boolean;
             };
             header?: never;

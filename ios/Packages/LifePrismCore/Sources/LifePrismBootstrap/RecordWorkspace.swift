@@ -68,7 +68,7 @@ public extension AppContainer {
     func recordWorkspace(startDay: String? = nil, endDay: String? = nil) throws -> RecordWorkspace {
         try db.inRead {
             let types = try records.listTypes()
-            let startTime = try startDay.map { localDayUtcBounds(dateString: $0).startUtc }
+            let startTime = try startDay.map { try localDayUtcBounds(dateString: $0).startUtc }
             let endTime = try endDay.map {
                 let bounds = try localDayUtcBounds(dateString: $0)
                 return formatUtcMicros(try parseUtcMicros(bounds.endUtc) - 1)

@@ -134,8 +134,26 @@ def list_entries(
     request: Request,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
-    start_time: Annotated[str | None, Query()] = None,
-    end_time: Annotated[str | None, Query()] = None,
+    start_time: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Inclusive lower bound (occurred_at >= start_time), timezone-aware ISO-8601 "
+                "(Z or ±HH:MM), normalized to canonical UTC."
+            ),
+            json_schema_extra={"format": "date-time", "x-timezone": "offset-or-UTC"},
+        ),
+    ] = None,
+    end_time: Annotated[
+        str | None,
+        Query(
+            description=(
+                "Inclusive upper bound (occurred_at <= end_time; closed interval), timezone-aware "
+                "ISO-8601 (Z or ±HH:MM), normalized to canonical UTC."
+            ),
+            json_schema_extra={"format": "date-time", "x-timezone": "offset-or-UTC"},
+        ),
+    ] = None,
 ) -> list[CustomRecordDTO]:
     try:
         checked_start = (

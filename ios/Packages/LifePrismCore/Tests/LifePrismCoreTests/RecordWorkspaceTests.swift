@@ -55,8 +55,9 @@ final class RecordWorkspaceTests: XCTestCase {
 
     func testWorkspaceLoadsOnlyRequestedDaysAndReportsEarlierRows() throws {
         let (app, type) = try fixture()
-        let today = todayLocalDateString()
-        let oldDate = Calendar.autoupdatingCurrent.date(byAdding: .day, value: -10, to: Date())!
+        let now = Date()
+        let today = todayLocalDateString(date: now)
+        let oldDate = Calendar.autoupdatingCurrent.date(byAdding: .day, value: -10, to: now)!
         let oldDay = todayLocalDateString(date: oldDate)
         func occurrence(_ day: String) throws -> String {
             let bounds = try localDayUtcBounds(dateString: day)
@@ -65,7 +66,8 @@ final class RecordWorkspaceTests: XCTestCase {
         _ = try app.records.createManualRecord(typeId: type.id, occurredAt: occurrence(oldDay), fields: ["pages": .int(1)])
         _ = try app.records.createManualRecord(typeId: type.id, occurredAt: occurrence(today), fields: ["pages": .int(2)])
 
-        let recentStart = DateFormatters.shiftDateString(today, byDays: -6)
+        let recentDate = Calendar.autoupdatingCurrent.date(byAdding: .day, value: -6, to: now)!
+        let recentStart = todayLocalDateString(date: recentDate)
         let workspace = try app.recordWorkspace(startDay: recentStart, endDay: today)
         XCTAssertEqual(workspace.rows.count, 1)
         XCTAssertEqual(workspace.rows.first?.record.fields["pages"], .int(2))
