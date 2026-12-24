@@ -11,6 +11,10 @@ on:
         options:
           - Release
           - Debug
+      intel_runner:
+        description: Use an Intel Mac when arm64 hosts are unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +22,7 @@ permissions:
 jobs:
   test-and-build-ipa:
     name: Swift Tests & Unsigned IPA (macOS)
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_runner && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 25
     steps:
       - name: Checkout repository
