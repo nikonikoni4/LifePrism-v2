@@ -28,6 +28,7 @@ struct DiaryMarkdownEditor: UIViewRepresentable {
     let editable: Bool
     @Binding var focused: Bool
     let onEdit: (String) -> Void
+    var accessibilityTitle = "日记正文"
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -35,7 +36,7 @@ struct DiaryMarkdownEditor: UIViewRepresentable {
         let view = UITextView()
         view.isScrollEnabled = false
         view.backgroundColor = .clear
-        view.accessibilityLabel = "日记正文"
+        view.accessibilityLabel = accessibilityTitle
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.adjustsFontForContentSizeCategory = true
         let descriptor = UIFontDescriptor.preferredFontDescriptor(withTextStyle: .body)

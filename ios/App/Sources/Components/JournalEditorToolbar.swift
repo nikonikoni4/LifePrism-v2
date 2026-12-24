@@ -7,6 +7,7 @@ struct JournalEditorToolbar<Trailing: View>: View {
     let typing: Bool
     let dismissInput: () -> Void
     let add: ([JournalPhotoSource]) async -> Void
+    var more: (() -> Void)? = nil
     @ViewBuilder let trailing: () -> Trailing
 
     @Environment(\.colorScheme) private var scheme
@@ -18,7 +19,7 @@ struct JournalEditorToolbar<Trailing: View>: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            HStack(spacing: 3) {
+            HStack(spacing: more == nil ? 3 : 0) {
                 PhotosPicker(selection: $selection, maxSelectionCount: 9, selectionBehavior: .ordered, matching: .images) {
                     Group {
                         if busy { ProgressView().tint(ink) }
@@ -37,11 +38,21 @@ struct JournalEditorToolbar<Trailing: View>: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("拍照添加图片")
+                if let more {
+                    Button {
+                        dismissInput()
+                        more()
+                    } label: {
+                        Image(systemName: "plus")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }.accessibilityLabel("更多操作")
+                }
             }
             .disabled(busy)
             .font(.system(size: 19))
             .foregroundColor(ink)
-            .padding(.horizontal, 7)
+            .padding(.horizontal, more == nil ? 7 : 3)
             .padding(.vertical, 2)
             .background(
                 LinearGradient(colors: dark

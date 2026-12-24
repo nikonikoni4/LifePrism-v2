@@ -43,9 +43,11 @@ struct RecordAttachment: Identifiable {
     let kind: MediaKind
     let ext: String
     let mime: String
+    let preview: UIImage?
 
     init(_ item: MediaAttachment) {
         id = item.id
+        preview = nil
         saved = item
         temp = nil
         kind = item.mediaKind
@@ -53,7 +55,8 @@ struct RecordAttachment: Identifiable {
         mime = item.mimeType
     }
 
-    init(_ file: RecordTempFile, kind: MediaKind) {
+    init(_ file: RecordTempFile, kind: MediaKind, preview: UIImage? = nil) {
+        self.preview = preview
         id = UUID().uuidString
         saved = nil
         temp = file
@@ -69,9 +72,9 @@ struct RecordAttachment: Identifiable {
 
     static func photo(_ source: JournalPhotoSource) async throws -> RecordAttachment {
         let file = RecordTempFile(ext: "jpg")
-        let (jpeg, _) = try await source.prepare(maxPixelSize: 600)
+        let (jpeg, preview) = try await source.prepare(maxPixelSize: 1000)
         try jpeg.write(to: file.url, options: .atomic)
-        return RecordAttachment(file, kind: .image)
+        return RecordAttachment(file, kind: .image, preview: preview)
     }
 }
 
@@ -238,5 +241,46 @@ struct RecordVideoCamera: UIViewControllerRepresentable {
             guard let url = info[.mediaURL] as? URL else { finish(nil); return }
             finish(Result { try RecordTempFile.copy(url, ext: "mov") })
         }
+    }
+}
+
+/// Draft photos stay separate from persisted blobs until the record is saved.
+struct RecordDraftPhotos: View {
+    @ObservedObject var store: AppStore
+    let images: [RecordAttachment]
+    let remove: (String) -> Void
+    @State private var gallery = MediaGallery<UIImage>()
+    @State private var selection: RecordAttachment?
+
+    var body: some View {
+        JournalPhotoGrid(
+            images: images, thumbnail: thumbnail,
+            isLocal: { image in image.saved.map { gallery.present.contains($0.sha256) } ?? true },
+            surfaceColor: store.palette.diarySurface, muteColor: store.palette.diaryMute,
+            allowDelete: true,
+            onTapPhoto: { index in
+                guard images.indices.contains(index), thumbnail(images[index]) != nil else { return }
+                dismissKeyboard()
+                selection = images[index]
+            },
+            onDelete: { remove($0.id) }
+        )
+        .task(id: store.blobRefreshToken) {
+            let items = images.compactMap(\.saved)
+            guard !items.isEmpty, let blobs = try? await store.runOnStorage({ $0.mediaBlobs }) else { return }
+            let loaded = await MediaGallery<UIImage>.load(items: items, blobs: blobs, cached: gallery.previews, size: 1000)
+            if !Task.isCancelled { gallery = loaded }
+        }
+        .fullScreenCover(item: $selection) { selected in
+            let items = images.compactMap { photo in
+                thumbnail(photo).map { PhotoLightboxItem(id: photo.id, image: $0) }
+            }
+            PhotoLightboxSheet(items: items, initialIndex: items.firstIndex { $0.id == selected.id } ?? 0,
+                               onRemove: remove) { selection = nil }
+        }
+    }
+
+    private func thumbnail(_ image: RecordAttachment) -> UIImage? {
+        image.preview ?? image.saved.flatMap { gallery.previews[$0.sha256] }
     }
 }

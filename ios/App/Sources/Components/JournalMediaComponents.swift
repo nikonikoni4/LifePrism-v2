@@ -40,7 +40,12 @@ struct JournalPhotoCollageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !imageAttachments.isEmpty {
-                photoCollageLayout
+                JournalPhotoGrid(
+                    images: imageAttachments, thumbnail: { thumbnails[$0.sha256] },
+                    isLocal: { localPresentShas.contains($0.sha256) },
+                    surfaceColor: surfaceColor, muteColor: muteColor, allowDelete: allowDelete,
+                    compact: compact, maxVisibleCount: maxVisibleCount, onTapPhoto: onTapPhoto, onDelete: onDelete
+                )
             }
 
             if !otherAttachments.isEmpty {
@@ -49,9 +54,54 @@ struct JournalPhotoCollageView: View {
         }
     }
 
-    @ViewBuilder
-    private var photoCollageLayout: some View {
-        let images = imageAttachments
+    private var otherAttachmentStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(otherAttachments) { att in
+                    HStack(spacing: 6) {
+                        Image(systemName: att.mediaKind == .audio ? "waveform" : "doc")
+                            .font(.caption)
+                            .foregroundColor(muteColor)
+                        Text("\(att.ext.uppercased()) · \(max(1, att.sizeBytes / 1024)) KB")
+                            .font(.caption2.monospaced())
+                            .foregroundColor(muteColor)
+                        if allowDelete {
+                            Button {
+                                onDelete?(att)
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundColor(muteColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(surfaceColor)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/// Also accepts unsaved draft photos, without creating database rows for a preview.
+struct JournalPhotoGrid<Photo: Identifiable>: View {
+    let images: [Photo]
+    let thumbnail: (Photo) -> UIImage?
+    let isLocal: (Photo) -> Bool
+    let surfaceColor: Color
+    let muteColor: Color
+    let allowDelete: Bool
+    var compact = false
+    var maxVisibleCount: Int? = nil
+    var onTapPhoto: ((Int) -> Void)? = nil
+    var onDelete: ((Photo) -> Void)? = nil
+
+    var body: some View {
         let limit = maxVisibleCount ?? images.count
         let visible = Array(images.prefix(limit))
         let overflow = max(0, images.count - visible.count)
@@ -134,7 +184,7 @@ struct JournalPhotoCollageView: View {
     }
 
     private func photoTile(
-        att: MediaAttachment,
+        att: Photo,
         index: Int,
         height: CGFloat,
         cornerRadius: CGFloat,
@@ -148,7 +198,7 @@ struct JournalPhotoCollageView: View {
                 .frame(height: height)
                 .overlay(
                     Group {
-                        if let img = thumbnails[att.sha256] {
+                        if let img = thumbnail(att) {
                             Image(uiImage: img)
                                 .resizable()
                                 .scaledToFill()
@@ -159,7 +209,7 @@ struct JournalPhotoCollageView: View {
                                     Image(systemName: "photo")
                                         .font(.system(size: 20, weight: .light))
                                         .foregroundColor(muteColor.opacity(0.7))
-                                    Text(localPresentShas.contains(att.sha256) ? "加载中…" : "待同步图片")
+                                    Text(isLocal(att) ? "加载中…" : "待同步图片")
                                         .font(.caption2)
                                         .foregroundColor(muteColor)
                                 }
@@ -206,39 +256,6 @@ struct JournalPhotoCollageView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("移除图片")
-            }
-        }
-    }
-
-    private var otherAttachmentStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(otherAttachments) { att in
-                    HStack(spacing: 6) {
-                        Image(systemName: att.mediaKind == .audio ? "waveform" : "doc")
-                            .font(.caption)
-                            .foregroundColor(muteColor)
-                        Text("\(att.ext.uppercased()) · \(max(1, att.sizeBytes / 1024)) KB")
-                            .font(.caption2.monospaced())
-                            .foregroundColor(muteColor)
-                        if allowDelete {
-                            Button {
-                                onDelete?(att)
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.caption)
-                                    .foregroundColor(muteColor)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(surfaceColor)
-                    )
-                }
             }
         }
     }

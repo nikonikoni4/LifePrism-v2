@@ -57,19 +57,7 @@ public struct RecordDraft: Sendable {
         for field in type.fields where field.active {
             let raw = values[field.id] ?? ""
             if result[field.id]?.displayText == raw { continue }
-            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if text.isEmpty { result.removeValue(forKey: field.id); continue }
-            let parsed: RecordFieldValue?
-            switch field.kind {
-            case .text: parsed = .string(normalizeLF(raw))
-            case .integer: parsed = Int64(text).map(RecordFieldValue.int)
-            case .float: parsed = Double(text).map(RecordFieldValue.double)
-            }
-            guard let parsed, field.accepts(parsed) else {
-                let kind = field.kind == .integer ? "整数" : "数值"
-                throw SyncCoreError.validation(code: "INVALID_FIELD", detail: "「\(field.displayName)」需要填写有效的\(kind)。")
-            }
-            result[field.id] = parsed
+            result[field.id] = try field.parseInput(raw)
         }
         return result
     }
