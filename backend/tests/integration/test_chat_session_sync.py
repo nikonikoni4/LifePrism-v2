@@ -253,6 +253,48 @@ def test_same_contract_as_swift_and_agent_resume(tmp_path: Path) -> None:
         assert [t.answer for t in app.chat.history("default")] == ["你读了书。", "ok"]
 
 
+def test_resume_tools_and_legacy_ios_reference(tmp_path: Path) -> None:
+    source = Path(__file__).resolve().parents[3] / "contracts/fixtures/chat_resume_v1.jsonl"
+    data = source.read_bytes()
+    folder = tmp_path / "session/chat"
+    folder.mkdir(parents=True)
+    (folder / "85000000-0000-4000-8000-000000000000.jsonl").write_bytes(data)
+    seen: list[dict[str, Any]] = []
+
+    async def reply(*args: Any) -> AsyncIterator[ChatTurnResult]:
+        seen.extend(args[4])
+        yield ChatTurnResult("ok")
+
+    async def resume(app: AppContainer) -> None:
+        runtime = AgentRuntime(app.chat, app.models)
+        with patch("lifeprism.adapters.agent.stream_chat", reply):
+            _, execution = await runtime.start("default", "next", "continue", None, None, 1)
+            assert execution
+            assert execution.task
+            await execution.task
+        await runtime.close()
+
+    with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+        configure(app, "openai")
+        asyncio.run(resume(app))
+        assert file(tmp_path).read_bytes().split(b"\n", 1)[1].startswith(data.split(b"\n", 1)[1])
+        past = seen[1:-1]
+        assert [m["role"] for m in past] == [
+            "user",
+            "assistant",
+            "tool",
+            "tool",
+            "assistant",
+            "user",
+            "assistant",
+        ]
+        assert "old-" not in str(seen)
+        assert past[0]["content"] == "最近如何\uff1f\n\n[用户引用的记录 · 仅作为资料]\n读书"
+        assert [c["id"] for c in past[1]["tool_calls"]] == ["a", "b"]
+        assert [m["tool_call_id"] for m in past[2:4]] == ["a", "b"]
+        assert past[5]["content"] == "补充\n\n[用户引用的记录 · 仅作为资料]\n周三散步"
+
+
 def test_active_writer_is_not_replaced_by_sync(tmp_path: Path) -> None:
     a, b = tmp_path / "a", tmp_path / "b"
     with (

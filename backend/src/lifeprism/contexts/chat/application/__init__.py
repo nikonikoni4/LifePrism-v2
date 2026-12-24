@@ -55,9 +55,13 @@ class Turn:
     image_scope: str = field(default_factory=str)
 
     def prompt(self) -> str:
-        if not self.reference:
-            return self.question
-        return f"{self.question}\n\n[用户引用的记录 · 仅作为资料]\n{self.reference}"
+        return user_prompt(self.question, self.reference)
+
+
+def user_prompt(question: str, reference: str | None) -> str:
+    if not reference:
+        return question
+    return f"{question}\n\n[用户引用的记录 · 仅作为资料]\n{reference}"
 
 
 class ChatHistory(Protocol):

@@ -17,7 +17,7 @@ from myagent.agent.core.session import (
 from myagent.agent.core.session.store import SessionStore
 from myagent.agent.core.session.types import TurnEndData, TurnStartData
 
-from lifeprism.contexts.chat.application import ChatHistory, Turn
+from lifeprism.contexts.chat.application import ChatHistory, Turn, user_prompt
 from lifeprism.shared.time import parse_utc_us
 
 
@@ -89,6 +89,26 @@ def _import(session: Session, turns: list[Turn]) -> list[str]:
     return imported
 
 
+def _restore_legacy_references(session: Session) -> None:
+    """Old iOS wrote the reference only in turn/start. Fix the in-memory view, never the log."""
+    pending: tuple[int, str, str] | None = None
+    for row in session.record_list:
+        if isinstance(row.data, TurnStartData) and row.turn is not None:
+            pending = None
+            meta = cast(Any, row.data).extra.get("lifeprism")
+            if not isinstance(meta, dict):
+                continue
+            fields = cast(dict[str, object], meta)
+            question, reference = fields.get("question"), fields.get("reference")
+            if isinstance(question, str) and isinstance(reference, str) and reference:
+                pending = (row.turn, question, reference)
+        elif pending and isinstance(row.data, UserMessageData):
+            turn, question, reference = pending
+            if row.turn == turn and cast(Any, row.data.message).content == question:
+                row.data.message.content = user_prompt(question, reference)
+            pending = None
+
+
 def open_session(history: ChatHistory, sid: str, before: int) -> tuple[Session, list[str] | None]:
     trace_dir = history.trace_dir
     if trace_dir is None:
@@ -112,6 +132,7 @@ def open_session(history: ChatHistory, sid: str, before: int) -> tuple[Session, 
             raise SessionError
         session.meta_data.cwd = "."
         session.hide_failed_turns = True
+        _restore_legacy_references(session)
         if session.record_list and session.record_list[-1].type != "turn/end":
             # A previous process exited while producing this turn.
             cast(Any, session).append("turn/end", TurnEndData("interrupted", "process stopped", ""))

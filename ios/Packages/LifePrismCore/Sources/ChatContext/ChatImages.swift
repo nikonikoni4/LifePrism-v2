@@ -19,7 +19,7 @@ public enum ChatImages {
         return sha256Hex([kind, base, config.model].joined(separator: "\n"))
     }
 
-    static func messages(history: [ChatTurnRecord], scope: String, remaining: Int,
+    static func messages(history: [ChatTurnRecord], tools: [String: [LlmMessage]], scope: String, remaining: Int,
                          store: (any ChatImageStore)?) -> [LlmMessage] {
         var budget = remaining
         var selected = [Int64: [Data]]()
@@ -33,9 +33,11 @@ public enum ChatImages {
         var messages = [LlmMessage]()
         for turn in history where turn.state == "completed" {
             let photos = selected[turn.seq] ?? []
+            guard let intermediate = tools[turn.currentRunId] else { continue }
             let omitted = photos.isEmpty && !turn.imageIds.isEmpty
-            let text = turn.question + (omitted ? "\n[本轮未附带这条历史消息的图片。]" : "")
+            let text = userPrompt(turn.question, turn.reference) + (omitted ? "\n[本轮未附带这条历史消息的图片。]" : "")
             messages.append(LlmMessage(role: "user", content: text, images: photos))
+            messages += intermediate
             messages.append(LlmMessage(role: "assistant", content: turn.answer))
         }
         return messages

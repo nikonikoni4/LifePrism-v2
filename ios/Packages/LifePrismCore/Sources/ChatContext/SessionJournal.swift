@@ -145,6 +145,11 @@ private func exactInt(_ raw: Any?) throws -> Int {
 /// and `contracts/sync-schema.v2.json#chat_session_jsonl_v1` byte-for-byte.
 public enum SessionJournal {
     public static func parseProjection(bytes: Data, requireNonEmptyRuns: Bool = true) throws -> ChatSessionProjection {
+        try parseProjection(bytes: bytes, requireNonEmptyRuns: requireNonEmptyRuns, transcript: nil)
+    }
+
+    static func parseProjection(bytes: Data, requireNonEmptyRuns: Bool = true,
+                                transcript: ChatTranscript?) throws -> ChatSessionProjection {
         guard !bytes.isEmpty, bytes.last == 0x0A else {
             throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Session JSONL must end with LF (0x0A)")
         }
@@ -233,6 +238,7 @@ public enum SessionJournal {
                 _ = try validateCanonicalLowercaseUUID(rawUuid, code: "INVALID_SESSION_JSONL")
             }
             expectedSeq += width
+            transcript?.consume(row, kind: kind, seq: seq, data: data)
 
             if kind.hasPrefix("compaction/") {
                 guard activeStart == nil else {
@@ -420,7 +426,7 @@ public enum SessionJournal {
         )
     }
 
-    /// Append a minimal portable 4-event turn (`turn/start` -> `user/message` -> `assistant/message` -> `turn/end`)
+    /// Append a portable turn, with optional intermediate tool exchanges,
     /// preserving all prior event lines (lines 2..N) byte-for-byte so Windows `_extends()` fast-forwards cleanly.
     public static func appendCompletedTurn(
         existingBytes: Data?,
@@ -439,7 +445,8 @@ public enum SessionJournal {
         endedAt: String,
         eventUUIDs: [String]? = nil,
         imageIds: [String] = [],
-        imageScope: String = ""
+        imageScope: String = "",
+        exchanges: [ToolExchange] = []
     ) throws -> Data {
         if !utf8Equal(sessionId, defaultChatSessionId) {
             _ = try validateCanonicalLowercaseUUID(sessionId)
@@ -544,7 +551,7 @@ public enum SessionJournal {
             .object([
                 (key: "data", value: .object([
                     (key: "message", value: .object([
-                        (key: "content", value: .string(question)),
+                        (key: "content", value: .string(userPrompt(question, reference))),
                         (key: "role", value: .string("user")),
                     ])),
                 ])),
@@ -558,6 +565,37 @@ public enum SessionJournal {
                 (key: "uuid", value: .string(uuids[1])),
             ])
         )
+
+        var intermediates = Data()
+        var next = baseSeq + 2
+        for (index, exchange) in exchanges.enumerated() {
+            func event(_ type: String, _ data: [String: Any], append: Bool, sources: [Int64]? = nil) throws {
+                let row: [String: Any] = [
+                    "type": type, "data": data, "timestamp": answerAt, "seq": next,
+                    "turn": turnNum, "step": index + 1, "uuid": randomLowercaseUUIDv4(),
+                    "surface_op": append ? "append" as Any : NSNull(),
+                    "source_event_seqs": sources as Any? ?? NSNull(),
+                ]
+                intermediates.append(try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys, .withoutEscapingSlashes]))
+                intermediates.append(0x0A)
+                next += 1
+            }
+            let calls = (exchange.assistant.toolCalls ?? []).map { call -> [String: Any] in
+                let args = try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8)) as? [String: Any]
+                return ["id": call.id, "name": call.name, "arguments": args as Any? ?? call.arguments, "truncated": false]
+            }
+            try event("step/start", [:], append: false)
+            let message: [String: Any] = ["role": "assistant", "content": exchange.assistant.content, "tool_calls": calls]
+            try event("assistant/message", ["message": message], append: true, sources: [])
+            for (call, result) in zip(calls, exchange.results) {
+                let id = result.toolCallID ?? ""
+                let name = call["name"] as? String ?? ""
+                try event("tool/call", ["call_id": id, "tool_name": name, "arguments": call["arguments"] ?? [:]], append: false)
+                let tool = ["role": "tool", "content": result.content, "tool_call_id": id]
+                try event("tool/result", ["call_id": id, "tool_name": name, "message": tool], append: true, sources: [next - 1])
+            }
+            try event("step/end", ["reason_type": "success", "reason_text": ""], append: false)
+        }
 
         var assistantDataPairs: [(key: String, value: JSONValue)] = [
             (key: "message", value: .object([
@@ -577,7 +615,7 @@ public enum SessionJournal {
         let assistantMsgLine = try encodeLine(
             .object([
                 (key: "data", value: .object(assistantDataPairs)),
-                (key: "seq", value: .int(baseSeq + 2)),
+                (key: "seq", value: .int(next)),
                 (key: "source_event_seqs", value: .array([])),
                 (key: "step", value: .null),
                 (key: "surface_op", value: .string("append")),
@@ -606,7 +644,7 @@ public enum SessionJournal {
                     (key: "reason_text", value: .string("")),
                     (key: "reason_type", value: .string("success")),
                 ])),
-                (key: "seq", value: .int(baseSeq + 3)),
+                (key: "seq", value: .int(next + 1)),
                 (key: "source_event_seqs", value: .null),
                 (key: "step", value: .null),
                 (key: "surface_op", value: .null),
@@ -622,6 +660,7 @@ public enum SessionJournal {
         out.append(priorBody)
         out.append(turnStartLine)
         out.append(userMsgLine)
+        out.append(intermediates)
         out.append(assistantMsgLine)
         out.append(turnEndLine)
         return out

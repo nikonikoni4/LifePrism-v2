@@ -15,7 +15,11 @@ public final class ChatService: @unchecked Sendable {
         try images?.load(id, session: session)
     }
 
-    public init(db: SqliteDatabase, files: SessionFilesManager, images: (any ChatImageStore)? = nil) {
+    private let provider: (any ChatToolProvider)?
+
+    public init(db: SqliteDatabase, files: SessionFilesManager, images: (any ChatImageStore)? = nil,
+                provider: (any ChatToolProvider)? = nil) {
+        self.provider = provider
         self.images = images
         self.db = db
         self.files = files
@@ -131,7 +135,8 @@ public final class ChatService: @unchecked Sendable {
         outputTokens: Int64? = nil,
         retryOf: String? = nil,
         imageIds: [String] = [],
-        imageScope: String = ""
+        imageScope: String = "",
+        exchanges: [ToolExchange] = []
     ) throws -> ChatTurnRecord {
         let cleanQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanQuestion.isEmpty else {
@@ -165,7 +170,8 @@ public final class ChatService: @unchecked Sendable {
             answerAt: answerAt,
             endedAt: endedAt,
             imageIds: imageIds,
-            imageScope: imageScope
+            imageScope: imageScope,
+            exchanges: exchanges
         )
         let projection = try SessionJournal.parseProjection(bytes: updatedBytes, requireNonEmptyRuns: true)
         try files.writeAtomically(data: updatedBytes, to: liveURL)
@@ -232,7 +238,20 @@ public final class ChatService: @unchecked Sendable {
         return value
     }
 
-    private func renderPrompt(config: LlmProviderConfig, agentsMD: String) throws -> RenderedPrompt {
+    private func transcript(_ session: String, _ version: SessionVersion?) throws -> [String: [LlmMessage]] {
+        guard let digest = version?.installed else { return [:] }
+        let transcript = ChatTranscript()
+        guard let data = try files.snapshots.readBytes(digest), sha256Hex(data) == digest else {
+            throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话正在同步，请刷新后重试。")
+        }
+        let journal = try SessionJournal.parseProjection(bytes: data, transcript: transcript)
+        guard journal.sessionId == session, journal.traceId == version?.trace else {
+            throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话与当前版本不一致。")
+        }
+        return transcript.history(journal.runs)
+    }
+
+    private func renderPrompt(config: LlmProviderConfig, agentsMD: String, tools: [ChatTool]) throws -> RenderedPrompt {
         let now = Date(timeIntervalSince1970: Double(db.clock.nowUtcMicros()) / 1_000_000)
         let zone = TimeZone.current
         let formatter = DateFormatter()
@@ -242,7 +261,7 @@ public final class ChatService: @unchecked Sendable {
         formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
         let minutes = zone.secondsFromGMT(for: now) / 60
         let offset = String(format: "UTC%@%02d:%02d", minutes < 0 ? "-" : "+", abs(minutes) / 60, abs(minutes) % 60)
-        return try PromptRegistry.load().render(tools: [], values: [
+        return try PromptRegistry.load().render(tools: tools, values: [
             "platform": "iOS", "local_time": formatter.string(from: now), "timezone": offset,
             "bot_name": "小屿", "model_prompt": config.systemPrompt, "agents_md": agentsMD,
         ])
@@ -260,6 +279,7 @@ public final class ChatService: @unchecked Sendable {
         config: LlmProviderConfig,
         agentsMD: String = "",
         llmClient: any LlmClientProtocol,
+        onStepReset: @Sendable () async -> Void = {},
         onDelta: @escaping @Sendable (String) async -> Void
     ) async throws -> ChatTurnRecord {
         try Task.checkCancellation()
@@ -295,32 +315,31 @@ public final class ChatService: @unchecked Sendable {
                 }
             }
         }
-        let prompt = try renderPrompt(config: config, agentsMD: agentsMD)
+        let past = try transcript(sessionId, version)
+        let run = "ios-\(randomShortHex12())"
+        let tools = try provider?.tools(session: sessionId, run: run) ?? []
+        let reminder = try provider?.reminder(session: sessionId) ?? ""
+        let prompt = try renderPrompt(config: config, agentsMD: agentsMD.isEmpty ? reminder : agentsMD, tools: tools)
         var messages = [LlmMessage(role: "system", content: prompt.system)]
         if !prompt.reminder.isEmpty {
             messages.append(LlmMessage(role: "user", content: "<system-reminder>\(prompt.reminder)</system-reminder>"))
         }
-        messages += ChatImages.messages(history: history, scope: scope, remaining: ChatImages.limit - currentPhotos.count, store: images)
+        messages += ChatImages.messages(history: history, tools: past, scope: scope, remaining: ChatImages.limit - currentPhotos.count, store: images)
         // Attach only to the outgoing request. JSONL and retries keep the original question.
-        let current = prompt.runtime.isEmpty ? question : question + "\n\n" + prompt.runtime
+        let body = userPrompt(question, reference)
+        let current = prompt.runtime.isEmpty ? body : body + "\n\n" + prompt.runtime
         messages.append(LlmMessage(role: "user", content: current, images: currentPhotos))
 
-        var result: (text: String, usage: LlmUsage)?
-        let stream = llmClient.streamCompletion(config: config, messages: messages)
-        for try await event in stream {
-            try Task.checkCancellation()
-            switch event {
-            case .delta(let chunk):
-                await onDelta(chunk)
-            case .completed(let fullText, let usage):
-                result = (fullText, usage)
+        var agent = AgentTurn(tools: tools, config: config, client: llmClient, messages: messages)
+        let answer = try await agent.run(onDelta: onDelta, reset: onStepReset) {
+            try db.inRead {
+                guard try sessionVersion(sessionId) == version else {
+                    throw SyncCoreError.conflict(code: "CHAT_SESSION_CHANGED", detail: "会话已更新，请刷新后重试。")
+                }
             }
         }
         try Task.checkCancellation()
-        guard let result else {
-            throw SyncCoreError.network(statusCode: nil, code: "INCOMPLETE_LLM_RESPONSE", detail: "回复中断，请重试。")
-        }
-        guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SyncCoreError.network(statusCode: nil, code: "EMPTY_LLM_RESPONSE", detail: "LLM returned an empty response")
         }
         return try db.inTransaction {
@@ -340,12 +359,14 @@ public final class ChatService: @unchecked Sendable {
                 sessionName: version?.name ?? sessionName,
                 question: question,
                 reference: reference,
-                answer: result.text,
-                inputTokens: result.usage.inputTokens,
-                outputTokens: result.usage.outputTokens,
+                answer: answer,
+                runId: run,
+                inputTokens: agent.usage.inputTokens,
+                outputTokens: agent.usage.outputTokens,
                 retryOf: retry?.currentRunId,
                 imageIds: ids,
-                imageScope: ids.isEmpty ? "" : scope
+                imageScope: ids.isEmpty ? "" : scope,
+                exchanges: agent.exchanges
             )
         }
     }

@@ -154,6 +154,30 @@ public struct LlmProviderConfig: Sendable, Codable, Equatable {
     }
 }
 
+public struct LlmToolCall: Sendable, Codable, Equatable {
+    public let id: String
+    public let name: String
+    public let arguments: String
+
+    public init(id: String, name: String, arguments: String) {
+        self.id = id
+        self.name = name
+        self.arguments = arguments
+    }
+}
+
+public struct LlmTool: Sendable, Equatable {
+    public let name: String
+    public let description: String
+    public let schema: Data
+
+    public init(name: String, description: String, schema: Data) {
+        self.name = name
+        self.description = description
+        self.schema = schema
+    }
+}
+
 public struct LlmMessage: Sendable, Codable, Equatable {
     public let role: String
     public let content: String
@@ -161,15 +185,25 @@ public struct LlmMessage: Sendable, Codable, Equatable {
     /// Only used in memory when constructing the provider request.
     public let images: [Data]
 
-    private enum CodingKeys: String, CodingKey { case role, content }
+    public let toolCalls: [LlmToolCall]?
+    public let toolCallID: String?
+    public let reasoning: String?
+
+    private enum CodingKeys: String, CodingKey { case role, content, toolCalls, toolCallID }
 
     public init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         self.init(role: try fields.decode(String.self, forKey: .role),
-                  content: try fields.decode(String.self, forKey: .content))
+                  content: try fields.decode(String.self, forKey: .content),
+                  toolCalls: try fields.decodeIfPresent([LlmToolCall].self, forKey: .toolCalls),
+                  toolCallID: try fields.decodeIfPresent(String.self, forKey: .toolCallID))
     }
 
-    public init(role: String, content: String, images: [Data] = []) {
+    public init(role: String, content: String, images: [Data] = [],
+                toolCalls: [LlmToolCall]? = nil, toolCallID: String? = nil, reasoning: String? = nil) {
+        self.toolCalls = toolCalls
+        self.toolCallID = toolCallID
+        self.reasoning = reasoning
         self.images = images
         self.role = role
         self.content = content
@@ -188,12 +222,22 @@ public struct LlmUsage: Sendable, Codable, Equatable {
 
 public enum LlmStreamEvent: Sendable, Equatable {
     case delta(String)
+    case toolCalls(text: String, calls: [LlmToolCall], reasoning: String?, usage: LlmUsage)
     case completed(fullText: String, usage: LlmUsage)
 }
 
 public protocol LlmClientProtocol: Sendable {
+    func streamCompletion(config: LlmProviderConfig, messages: [LlmMessage], tools: [LlmTool])
+        -> AsyncThrowingStream<LlmStreamEvent, Error>
     func streamCompletion(
         config: LlmProviderConfig,
         messages: [LlmMessage]
     ) -> AsyncThrowingStream<LlmStreamEvent, Error>
+}
+
+public extension LlmClientProtocol {
+    func streamCompletion(config: LlmProviderConfig, messages: [LlmMessage], tools: [LlmTool])
+        -> AsyncThrowingStream<LlmStreamEvent, Error> {
+        streamCompletion(config: config, messages: messages)
+    }
 }

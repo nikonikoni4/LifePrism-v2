@@ -51,6 +51,72 @@ final class ChatStreamingTests: XCTestCase {
         return app
     }
 
+    func testWindowsToolsAndLegacyIOSReferencesStayInOrder() async throws {
+        let app = try node()
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<6 { root.deleteLastPathComponent() }
+        let data = try Data(contentsOf: root.appendingPathComponent("contracts/fixtures/chat_resume_v1.jsonl"))
+        let projection = try SessionJournal.parseProjection(bytes: data)
+        let url = try app.chat.files.liveFileURL(traceId: projection.traceId)
+        try app.chat.files.writeAtomically(data: data, to: url)
+        app.chat.files.recover()
+        let calls = [LlmToolCall(id: "a", name: "query_mood", arguments: #"{"limit":2}"#),
+                     LlmToolCall(id: "b", name: "search_records", arguments: #"{"keyword":"读书"}"#)]
+        let expected: [LlmMessage] = [
+            .init(role: "user", content: "最近如何？\n\n[用户引用的记录 · 仅作为资料]\n读书"),
+            .init(role: "assistant", content: "我查一下。", toolCalls: calls),
+            .init(role: "tool", content: "周一 75，周二 60", toolCallID: "a"),
+            .init(role: "tool", content: "读书 20 分钟", toolCallID: "b"),
+            .init(role: "assistant", content: "心情回落。"),
+            .init(role: "user", content: "补充\n\n[用户引用的记录 · 仅作为资料]\n周三散步"),
+            .init(role: "assistant", content: "收到。"),
+            .init(role: "user", content: "继续\n\n[用户引用的记录 · 仅作为资料]\n新引用"),
+        ]
+        let turn = try await app.chat.sendMessageStreaming(question: "继续", reference: "新引用", config: config,
+            llmClient: FixtureModel(events: complete, expected: expected)) { _ in }
+        XCTAssertEqual(turn.question, "继续")
+        XCTAssertEqual(turn.reference, "新引用")
+        let bytes = try Data(contentsOf: url)
+        XCTAssertTrue(SessionJournal.extends(oldData: data, newData: bytes))
+        let line = try XCTUnwrap(bytes.split(separator: 10).dropLast(2).last)
+        let row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line)) as? [String: Any])
+        let fields = row["data"] as? [String: Any]
+        XCTAssertEqual((fields?["message"] as? [String: Any])?["content"] as? String, expected.last?.content)
+        for kind in LlmProviderKind.allCases {
+            let service = LlmProviderConfig(providerKind: kind, baseURL: config.baseURL, model: "test", apiKey: "test")
+            let request = try ByokLlmClient.request(config: service, messages: expected)
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any])
+            XCTAssertNil(body["tools"])
+            let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
+            if kind == .anthropic {
+                let blocks = try XCTUnwrap(messages[1]["content"] as? [[String: Any]])
+                XCTAssertEqual(blocks.compactMap { $0["id"] as? String }, ["a", "b"])
+                XCTAssertEqual(blocks[1]["input"] as? [String: Int], ["limit": 2])
+                let results = try XCTUnwrap(messages[2]["content"] as? [[String: Any]])
+                XCTAssertEqual(results.compactMap { $0["tool_use_id"] as? String }, ["a", "b"])
+            } else {
+                XCTAssertEqual(messages[3]["tool_call_id"] as? String, "b")
+                let functions = try XCTUnwrap(messages[1]["tool_calls"] as? [[String: Any]])
+                XCTAssertEqual((functions[0]["function"] as? [String: String])?["arguments"], calls[0].arguments)
+            }
+        }
+    }
+
+    func testToolStreamRequiresCompleteCallsAndTerminalMarker() throws {
+        let call = LlmToolCall(id: "a", name: "query_mood", arguments: #"{"limit":2}"#)
+        let result = LlmStreamEvent.toolCalls(text: "", calls: [call], reasoning: nil, usage: LlmUsage())
+        var open = LlmEventDecoder(kind: .openAICompatible)
+        XCTAssertNil(try open.consume(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"query_mood","arguments":"{\"limit\":"}}]}}]}"#))
+        XCTAssertThrowsError(try open.consume("data: [DONE]"))
+        XCTAssertNil(try open.consume(#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"2}"}}]},"finish_reason":"tool_calls"}]}"#))
+        XCTAssertEqual(try open.consume("data: [DONE]"), result)
+        var anthropic = LlmEventDecoder(kind: .anthropic)
+        XCTAssertNil(try anthropic.consume(#"data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"a","name":"query_mood","input":{}}}"#))
+        XCTAssertNil(try anthropic.consume(#"data: {"type":"content_block_delta","index":1,"delta":{"partial_json":"{\"limit\":2}"}}"#))
+        XCTAssertNil(try anthropic.consume(#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#))
+        XCTAssertEqual(try anthropic.consume(#"data: {"type":"message_stop"}"#), result)
+    }
+
     func testPromptSourcesStayOutOfPortableQuestion() async throws {
         let app = try node()
         let local = LlmProviderConfig(baseURL: config.baseURL, model: config.model,
