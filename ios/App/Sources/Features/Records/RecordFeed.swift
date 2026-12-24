@@ -5,7 +5,7 @@ import RecordsContext
 import SwiftUI
 
 extension CustomRecordType {
-    var recordSymbol: String {
+    static func recordSymbol(for icon: String) -> String {
         switch icon {
         case "BookOpen": return "book"
         case "Footprints": return "figure.walk"
@@ -17,6 +17,10 @@ extension CustomRecordType {
         case "Leaf": return "leaf"
         default: return "square.and.pencil"
         }
+    }
+
+    var recordSymbol: String {
+        Self.recordSymbol(for: icon)
     }
 }
 

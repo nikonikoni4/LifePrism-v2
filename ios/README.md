@@ -32,7 +32,7 @@ flowchart TD
 | `MediaContext` | `media_attachments` | `media/` 分区内容寻址 Blob |
 | `MoodContext` | `mood_entries`, `mood_words`, `mood_factors` | 对齐 `presets_v1.json` 预设种子 |
 | `ValuesContext` | `core_values`, `value_scenarios`, `value_filaments`, `commitments` | 删除价值时逐子项 HLC 级联软删 |
-| `RecordsContext` | `custom_record_types`, `custom_records` | 只读结构定义 + 离线已删类型回退浏览/删除 |
+| `RecordsContext` | `custom_record_types`, `custom_records` | 支持新建手动类型（含初始字段）；已有结构只读 + 离线已删类型回退浏览/删除 |
 | `ActivityContext` | `window_activity`, `activity_categories`, `activity_labels` | 严格只读（Windows 唯一写入权威） |
 | `ChatContext` | `chat_session_files` | `session/snapshots/` 分区 + `myagent` JSONL v1 双向同步 |
 | `ReportContext` | 无独立表（只读聚合） | 跨表日/周期聚合查询 |

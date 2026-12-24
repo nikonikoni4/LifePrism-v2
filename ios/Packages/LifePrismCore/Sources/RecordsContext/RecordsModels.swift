@@ -7,6 +7,63 @@ public enum RecordFieldKind: String, Sendable, Equatable, Codable, CaseIterable 
     case float
 }
 
+public struct NewRecordFieldSpec: Sendable, Equatable {
+    public let displayName: String
+    public let kind: RecordFieldKind
+    public let unit: String
+    public let highlight: Bool
+
+    public init(
+        displayName: String,
+        kind: RecordFieldKind = .text,
+        unit: String = "",
+        highlight: Bool = false
+    ) {
+        self.displayName = displayName
+        self.kind = kind
+        self.unit = unit
+        self.highlight = highlight
+    }
+}
+
+/// Generates a deterministic cross-platform `field_key` matching Windows `Editors.tsx` (`TypeManager`).
+public func makeRecordFieldKey(
+    displayName: String,
+    kind: RecordFieldKind,
+    used: inout Set<String>
+) -> String {
+    let lower = displayName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    var slug = ""
+    var prevUnderscore = false
+    for scalar in lower.unicodeScalars {
+        let v = scalar.value
+        let isAsciiAlnum = (v >= 97 && v <= 122) || (v >= 48 && v <= 57)
+        if isAsciiAlnum {
+            slug.unicodeScalars.append(scalar)
+            prevUnderscore = false
+        } else if !slug.isEmpty && !prevUnderscore {
+            slug.append("_")
+            prevUnderscore = true
+        }
+    }
+    while slug.hasSuffix("_") {
+        slug.removeLast()
+    }
+    let ascii = String(slug.prefix(48))
+    let startsWithAsciiLower = ascii.utf8.first.map { $0 >= 97 && $0 <= 122 } ?? false
+    let base = (startsWithAsciiLower && ascii != "constructor" && ascii != "prototype")
+        ? ascii
+        : kind.rawValue
+    var key = base
+    var suffix = 2
+    while used.contains(key) {
+        key = "\(base)_\(suffix)"
+        suffix += 1
+    }
+    used.insert(key)
+    return key
+}
+
 public enum RecordSourceKind: String, Sendable, Equatable, Codable, CaseIterable {
     case manual
     case external
@@ -182,6 +239,18 @@ public struct RecordField: Sendable, Equatable, Identifiable {
 }
 
 public struct CustomRecordType: Sendable, Equatable, Identifiable {
+    public static let supportedIcons: [String] = [
+        "NotebookPen",
+        "BookOpen",
+        "Footprints",
+        "Coffee",
+        "Scale",
+        "Heart",
+        "Wallet",
+        "Camera",
+        "Leaf",
+    ]
+
     public let id: String
     public let name: String
     public let description: String

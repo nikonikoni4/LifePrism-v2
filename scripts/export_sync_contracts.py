@@ -444,7 +444,7 @@ _TABLE_SPECS: dict[str, dict[str, Any]] = {
         "pk_column": "id",
         "pk_format": "quick-note | [a-zA-Z0-9_-]{1,128}",
         "merge_strategy": "lww",
-        "write_authority": "windows_only",
+        "write_authority": "bidirectional_create_manual_only",
         "blob_partition": None,
         "preset_seeding": "windows_only_wall_clock",
         "local_only_excluded_columns": [],
@@ -491,7 +491,7 @@ _TABLE_SPECS: dict[str, dict[str, Any]] = {
             },
         },
         "notes": [
-            "Windows-only schema authority: mobile pushes modifying custom_record_types fail with 400 WINDOWS_ONLY_TABLE.",
+            "Scoped mobile create authority: mobile peers may push brand-new active manual types (UUIDv7 pk, pk != 'quick-note', archived=0, all initial fields active). Modifying or deleting any existing type, or pushing external/quick-note/archived/deleted types, fails with 400 WINDOWS_ONLY_TABLE.",
             "iOS must NEVER locally seed 'quick-note'; pull it from Windows.",
         ],
     },
@@ -1428,7 +1428,6 @@ def _build_sync_tables_v2(container: AppContainer) -> dict[str, Any]:
         "windows_only_push_rejection_tables": [
             "activity_categories",
             "activity_labels",
-            "custom_record_types",
             "window_activity",
         ],
         "expected_windows_only_error_code": "WINDOWS_ONLY_TABLE",

@@ -387,3 +387,225 @@ def test_custom_records_occ_conflict_returns_latest_snapshot(tmp_path: Path) -> 
         assert conflict["latest"] is not None
         assert conflict["latest"]["id"] == "quick-note"
         assert conflict["latest"]["sync_seq"] == starter["sync_seq"]
+
+
+def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
+    tmp_path: Path,
+) -> None:
+    from lifeprism.contexts.custom_records.domain.model import RecordField, RecordType
+    from lifeprism.contexts.sync.domain import SyncChangesBatch
+    from lifeprism.shared import ExpectedVersion, SyncRow
+
+    peer = InstanceId("ios#0123456789ab")
+    ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
+    later = UtcTimestamp("2026-12-20T09:00:00.000000Z")
+
+    with AppContainer.build(Settings.for_testing(tmp_path), enable_diary_mirror=False) as app:
+        starter = app.records_service.types()[0]
+        ios_type_id = "01950000-0000-7000-8000-000000000101"
+        ios_type = RecordType(
+            name="探店笔记",
+            description="记录咖啡与甜品",
+            icon="Coffee",
+            color="#a16b44",
+            source_kind="manual",
+            archived=False,
+            sort_order=2,
+            fields=(
+                RecordField("shop", "店名", "text", "", True, True),
+                RecordField("rating", "评分", "float", "分", True, True),
+            ),
+        )
+        type_row = SyncRow(
+            table="custom_record_types",
+            pk=ios_type_id,
+            payload=ios_type.payload(),
+            created_at=ts,
+            updated_at=ts,
+            updated_by=peer,
+        )
+        entry_row = SyncRow(
+            table="custom_records",
+            pk="01950000-0000-7000-8000-000000000102",
+            payload={
+                "type_id": ios_type_id,
+                "source_kind": "manual",
+                "occurred_at": str(ts),
+                "content_md": "安静的木桌",
+                "value_snapshot": "",
+                "fields_json": '{"rating":4.8,"shop":"白鸟咖啡"}',
+            },
+            created_at=ts,
+            updated_at=ts,
+            updated_by=peer,
+        )
+        # Same batch carries both newly created mobile type (apply_order=47) and entry (48).
+        batch = SyncChangesBatch(
+            from_instance_id=peer,
+            max_seq=2,
+            tables={
+                "custom_record_types": (type_row,),
+                "custom_records": (entry_row,),
+            },
+        )
+        res = app.sync_store.apply_batch(batch)
+        assert res.mutated == 2
+        stored_type = app.records_service.lookup("custom_record_types", ios_type_id)
+        assert stored_type is not None
+        assert stored_type.payload["name"] == "探店笔记"
+        assert app.records_service.entries(10, 0)[0].payload["content_md"] == "安静的木桌"
+
+        # Offline duplicate name coexistence: mobile creates another UUIDv7 type named "随手记".
+        dup_name_row = SyncRow(
+            table="custom_record_types",
+            pk="01950000-0000-7000-8000-000000000103",
+            payload=RecordType(
+                "随手记", "", "NotebookPen", "#437765", "manual", False, 3, ()
+            ).payload(),
+            created_at=ts,
+            updated_at=ts,
+            updated_by=peer,
+        )
+        dup_res = app.sync_store.apply_batch(
+            SyncChangesBatch(
+                from_instance_id=peer, max_seq=3, tables={"custom_record_types": (dup_name_row,)}
+            )
+        )
+        assert dup_res.mutated == 1
+        assert [r.pk for r in app.records_service.types(seed_defaults=False)].count(starter.pk) == 1
+
+        # Mobile CANNOT mutate or delete an already-existing type (even one it created earlier).
+        for bad_existing in (
+            replace(
+                type_row,
+                updated_at=later,
+                payload=dict(type_row.payload, name="手机改名"),
+            ),
+            replace(
+                type_row,
+                updated_at=later,
+                deleted_at=later,
+            ),
+        ):
+            with pytest.raises(ValidationError) as exc_info:
+                app.sync_store.apply_batch(
+                    SyncChangesBatch(
+                        from_instance_id=peer,
+                        max_seq=4,
+                        tables={"custom_record_types": (bad_existing,)},
+                    )
+                )
+            assert exc_info.value.code == "WINDOWS_ONLY_TABLE"
+
+        # Mobile CANNOT create external, archived, deleted, inactive-field, or quick-note types.
+        invalid_creates = (
+            SyncRow(
+                table="custom_record_types",
+                pk="01950000-0000-7000-8000-000000000104",
+                payload=RecordType(
+                    "外部源", "", "Heart", "#b34b43", "external", False, 4, ()
+                ).payload(),
+                created_at=ts,
+                updated_at=ts,
+                updated_by=peer,
+            ),
+            SyncRow(
+                table="custom_record_types",
+                pk="01950000-0000-7000-8000-000000000105",
+                payload=RecordType(
+                    "已归档", "", "Leaf", "#77815b", "manual", True, 4, ()
+                ).payload(),
+                created_at=ts,
+                updated_at=ts,
+                updated_by=peer,
+            ),
+            SyncRow(
+                table="custom_record_types",
+                pk="01950000-0000-7000-8000-000000000106",
+                payload=RecordType("已删", "", "Leaf", "#77815b", "manual", False, 4, ()).payload(),
+                created_at=ts,
+                updated_at=ts,
+                updated_by=peer,
+                deleted_at=ts,
+            ),
+            SyncRow(
+                table="custom_record_types",
+                pk="01950000-0000-7000-8000-000000000107",
+                payload=RecordType(
+                    "含停用字段",
+                    "",
+                    "Leaf",
+                    "#77815b",
+                    "manual",
+                    False,
+                    4,
+                    (RecordField("legacy", "旧字段", "text", "", False, False),),
+                ).payload(),
+                created_at=ts,
+                updated_at=ts,
+                updated_by=peer,
+            ),
+        )
+        for bad_row in invalid_creates:
+            with pytest.raises(ValidationError) as exc_info:
+                app.sync_store.apply_batch(
+                    SyncChangesBatch(
+                        from_instance_id=peer,
+                        max_seq=5,
+                        tables={"custom_record_types": (bad_row,)},
+                    )
+                )
+            assert exc_info.value.code == "WINDOWS_ONLY_TABLE"
+
+        # Windows can edit the mobile-created type to append new fields; stale mobile echo is a no-op.
+        updated_win = app.records_service.save_type(
+            ios_type_id,
+            replace(
+                ios_type,
+                fields=(
+                    *ios_type.fields,
+                    RecordField("cost", "人均", "integer", "元", True, False),
+                ),
+            ),
+            ExpectedVersion(
+                instance_id=app.instance_id,
+                state="active",
+                sync_seq=stored_type.sync_seq,
+            ),
+        )
+        assert updated_win.sync_seq > stored_type.sync_seq
+        stale_res = app.sync_store.apply_batch(
+            SyncChangesBatch(
+                from_instance_id=peer, max_seq=6, tables={"custom_record_types": (type_row,)}
+            )
+        )
+        assert stale_res.mutated == 0
+
+
+def test_mobile_cannot_seed_quick_note_on_empty_host(tmp_path: Path) -> None:
+    from lifeprism.contexts.custom_records.domain.model import RecordType
+    from lifeprism.contexts.sync.domain import SyncChangesBatch
+    from lifeprism.shared import SyncRow
+
+    peer = InstanceId("ios#0123456789ab")
+    ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
+    with AppContainer.build(Settings.for_testing(tmp_path), enable_diary_mirror=False) as app:
+        forged_starter = SyncRow(
+            table="custom_record_types",
+            pk="quick-note",
+            payload=RecordType(
+                "随手记", "", "NotebookPen", "#437765", "manual", False, 0, ()
+            ).payload(),
+            created_at=ts,
+            updated_at=ts,
+            updated_by=peer,
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            app.sync_store.apply_batch(
+                SyncChangesBatch(
+                    from_instance_id=peer,
+                    max_seq=1,
+                    tables={"custom_record_types": (forged_starter,)},
+                )
+            )
+        assert exc_info.value.code == "WINDOWS_ONLY_TABLE"

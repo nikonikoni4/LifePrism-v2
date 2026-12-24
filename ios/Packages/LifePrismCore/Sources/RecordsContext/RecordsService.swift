@@ -19,6 +19,153 @@ public final class RecordsService: @unchecked Sendable {
         }
     }
 
+    /// Creates a brand-new active manual custom record type (with optional initial fields).
+    /// Existing types and their schemas remain Windows-authoritative and cannot be edited on iOS.
+    @discardableResult
+    public func createManualType(
+        name: String,
+        description: String = "",
+        icon: String = "NotebookPen",
+        color: String = "#437765",
+        fields: [NewRecordFieldSpec] = [],
+        typeId: String? = nil
+    ) throws -> CustomRecordType {
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty, trimmedName.unicodeScalars.count <= 60 else {
+            throw SyncCoreError.validation(
+                code: "INVALID_RECORD_TYPE",
+                detail: "请填写 1 至 60 字的类型名称。"
+            )
+        }
+        let trimmedDescription = description.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmedDescription.unicodeScalars.count <= 500 else {
+            throw SyncCoreError.validation(
+                code: "INVALID_RECORD_TYPE",
+                detail: "简短说明不能超过 500 个字。"
+            )
+        }
+        guard CustomRecordType.supportedIcons.contains(icon) else {
+            throw SyncCoreError.validation(
+                code: "INVALID_RECORD_TYPE",
+                detail: "不支持的记录类型图标。"
+            )
+        }
+        let normalizedColor = color.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidHexColor(normalizedColor, requireLowercase: false) else {
+            throw SyncCoreError.validation(
+                code: "INVALID_RECORD_TYPE",
+                detail: "强调色格式无效。"
+            )
+        }
+
+        let resolvedId: String
+        if let customId = typeId {
+            let checked = try requireIdentifier(customId, label: "custom_record_type_id")
+            let asciiOk = checked.utf8.allSatisfy { b in
+                (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
+            }
+            guard asciiOk, checked != "quick-note" else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_RECORD_TYPE",
+                    detail: "记录类型标识无效或为保留标识。"
+                )
+            }
+            resolvedId = checked
+        } else {
+            resolvedId = UUIDv7Generator.shared.next()
+        }
+
+        var usedKeys = Set<String>()
+        var seenNames = Set<String>()
+        var builtFields: [RecordField] = []
+        var highlightCount = 0
+        for (index, spec) in fields.enumerated() {
+            let fieldName = spec.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fieldName.isEmpty, fieldName.unicodeScalars.count <= 60 else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_RECORD_FIELD",
+                    detail: "请填写第 \(index + 1) 个字段的名称，且不超过 60 字。"
+                )
+            }
+            guard !seenNames.contains(fieldName) else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_RECORD_FIELD",
+                    detail: "字段名称「\(fieldName)」重复，请修改。"
+                )
+            }
+            seenNames.insert(fieldName)
+            let fieldUnit = spec.kind == .text ? "" : spec.unit.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard fieldUnit.unicodeScalars.count <= 20 else {
+                throw SyncCoreError.validation(
+                    code: "INVALID_RECORD_FIELD",
+                    detail: "字段「\(fieldName)」的单位不能超过 20 字。"
+                )
+            }
+            if spec.highlight {
+                highlightCount += 1
+                guard highlightCount <= 2 else {
+                    throw SyncCoreError.validation(
+                        code: "INVALID_RECORD_FIELD",
+                        detail: "最多只能选择 2 个重点字段。"
+                    )
+                }
+            }
+            let key = makeRecordFieldKey(displayName: fieldName, kind: spec.kind, used: &usedKeys)
+            builtFields.append(
+                try RecordField(
+                    fieldKey: key,
+                    displayName: fieldName,
+                    kind: spec.kind,
+                    unit: fieldUnit,
+                    active: true,
+                    highlight: spec.highlight
+                )
+            )
+        }
+
+        return try db.inTransaction {
+            guard try repo.fetchType(id: resolvedId) == nil else {
+                throw SyncCoreError.validation(
+                    code: "RECORD_TYPE_EXISTS",
+                    detail: "已有相同标识的记录类型。"
+                )
+            }
+            let existing = try repo.listTypes(includeArchived: true, includeDeleted: false)
+            if existing.contains(where: {
+                $0.sourceKind == .manual
+                    && $0.name.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedName
+            }) {
+                throw SyncCoreError.validation(
+                    code: "DUPLICATE_RECORD_TYPE_NAME",
+                    detail: "已有同名记录类型，请换一个名称。"
+                )
+            }
+            let maxSort = existing.map(\.sortOrder).max() ?? -1
+            let nextSort = min(max(0, maxSort + 1), 2_147_483_647)
+            let ts = formatUtcMicros(db.clock.nowUtcMicros())
+            let seq = try db.nextSyncSeq()
+            let saved = try CustomRecordType(
+                id: resolvedId,
+                name: trimmedName,
+                description: trimmedDescription,
+                icon: icon,
+                color: normalizedColor,
+                sourceKind: .manual,
+                archived: false,
+                sortOrder: nextSort,
+                fields: builtFields,
+                createdAt: ts,
+                updatedAt: ts,
+                updatedBy: instanceId,
+                deletedAt: nil,
+                receivedFromPeer: nil,
+                syncSeq: seq
+            )
+            try repo.upsertType(saved)
+            return saved
+        }
+    }
+
     public func listRecords(
         typeId: String? = nil,
         sourceKind: RecordSourceKind? = nil,

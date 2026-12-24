@@ -6,7 +6,7 @@ Windows v2 local backend (`Python` + `FastAPI` + `SQLite`, managed by `uv`).
 
 - Keep pure business logic (`domain` / `application`) decoupled from `FastAPI` and `LLM` adapters.
 - Window activity classification workflow calls `LLMProvider` directly; do not couple to a chat Agent runtime.
-- Custom record schema mutations happen here only (Windows-authoritative).
+- Existing custom record type/field schema mutations happen here only (Windows-authoritative; mobile sync may only push brand-new active manual types with UUIDv7 PKs).
 - Never point local scripts or tests at real user data; always use temp/in-memory SQLite in tests.
 - No global `LazySingleton` module variables, no `import`-time disk/DB side effects, and no generic `db.insert(table, dict)` CRUD base class.
 

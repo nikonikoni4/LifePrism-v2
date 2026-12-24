@@ -9,7 +9,7 @@ public final class SqliteRecordsRepository: @unchecked Sendable {
         self.db = db
     }
 
-    // MARK: - Custom Record Types (Windows-only authority; iOS NEVER seeds 'quick-note')
+    // MARK: - Custom Record Types (iOS may create new manual types; existing schema edits remain Windows-only; never seed 'quick-note')
 
     public func fetchType(id: String) throws -> CustomRecordType? {
         try db.queryOne(

@@ -767,4 +767,81 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         let actDates = try node.activity.listActiveDateKeys(year: 2026, month: 12, timeZone: utc)
         XCTAssertEqual(actDates, Set(["2026-12-20", "2026-12-21"]))
     }
+
+    func testMobileCreatedManualTypeAndRecordSyncRoundTrip() async throws {
+        let clock = try MutableClock()
+        let (hostDir, host) = try makeNode(prefix: "win", clock: clock)
+        let (peerDir, peer) = try makeNode(prefix: "ios", clock: clock)
+        defer {
+            host.close()
+            peer.close()
+            try? FileManager.default.removeItem(at: hostDir)
+            try? FileManager.default.removeItem(at: peerDir)
+        }
+
+        let createdType = try peer.records.createManualType(
+            name: "观影票根",
+            description: "院线观影记录",
+            icon: "Camera",
+            color: "#56637d",
+            fields: [
+                NewRecordFieldSpec(displayName: "片名", kind: .text, highlight: true),
+                NewRecordFieldSpec(displayName: "评分", kind: .float, unit: "分", highlight: true),
+            ]
+        )
+        let createdRecord = try peer.records.createManualRecord(
+            typeId: createdType.id,
+            contentMd: "慢节奏但很打动人",
+            fields: [
+                createdType.fields[0].fieldKey: .string("海街日记"),
+                createdType.fields[1].fieldKey: .double(8.9),
+            ]
+        )
+        XCTAssertLessThan(createdType.syncSeq, createdRecord.syncSeq)
+
+        let transport = InMemoryPeerTransport(host: host)
+        let summary = try await peer.syncEngine.syncWith(transport: transport, maxRounds: 3, syncBlobs: false)
+        XCTAssertTrue(summary.converged)
+
+        let hostTypes = try host.records.listTypes()
+        let syncedType = try XCTUnwrap(hostTypes.first(where: { $0.id == createdType.id }))
+        XCTAssertEqual(syncedType.name, "观影票根")
+        XCTAssertEqual(syncedType.fields.count, 2)
+        let hostRecords = try host.records.listRecords(typeId: createdType.id)
+        XCTAssertEqual(hostRecords.count, 1)
+        XCTAssertEqual(hostRecords[0].record.fields[createdType.fields[0].fieldKey], .string("海街日记"))
+
+        // Host appends another field; next sync pulls the updated schema back to iOS.
+        clock.advance(seconds: 60)
+        let laterTs = try hlcNext(nowUs: clock.nowUtcMicros(), prev: syncedType.updatedAt)
+        let extraField = try RecordField(
+            fieldKey: "cinema", displayName: "影院", kind: .text, unit: "", active: true, highlight: false
+        )
+        try host.db.inTransaction {
+            let expanded = try CustomRecordType(
+                id: syncedType.id,
+                name: syncedType.name,
+                description: syncedType.description,
+                icon: syncedType.icon,
+                color: syncedType.color,
+                sourceKind: .manual,
+                archived: false,
+                sortOrder: syncedType.sortOrder,
+                fields: syncedType.fields + [extraField],
+                createdAt: syncedType.createdAt,
+                updatedAt: laterTs,
+                updatedBy: host.instanceId,
+                deletedAt: nil,
+                receivedFromPeer: nil,
+                syncSeq: try host.db.nextSyncSeq()
+            )
+            try host.records.repo.upsertType(expanded)
+        }
+
+        let summary2 = try await peer.syncEngine.syncWith(transport: transport, maxRounds: 3, syncBlobs: false)
+        XCTAssertTrue(summary2.converged)
+        let peerUpdated = try XCTUnwrap(try peer.records.listTypes().first(where: { $0.id == createdType.id }))
+        XCTAssertEqual(peerUpdated.fields.count, 3)
+        XCTAssertEqual(peerUpdated.fields.last?.fieldKey, "cinema")
+    }
 }

@@ -27,7 +27,7 @@ private enum RecordScope: Equatable {
 }
 
 private enum RecordSheet: Identifiable {
-    case types, createType, calendar
+    case types, createType, newType, calendar
     var id: Self { self }
 }
 
@@ -48,6 +48,7 @@ struct RecordsView: View {
     @State private var searching = false
     @State private var sheet: RecordSheet?
     @State private var editor: RecordSession?
+    @State private var pendingNewTypeEditor: CustomRecordType?
     @State private var workspace: RecordWorkspace?
     @State private var failed = false
     @State private var retry = 0
@@ -67,8 +68,12 @@ struct RecordsView: View {
     private var manual: [CustomRecordType] { workspace?.types.filter { $0.sourceKind == .manual } ?? [] }
     private var selected: CustomRecordType? { manual.first { scope == .type($0.id) } }
     private var title: String { scope == .external ? "外部导入" : selected?.name ?? "全部记录" }
+    private var canCreate: Bool {
+        scope != .external && selected?.archived != true
+    }
+
     private var initialType: CustomRecordType? {
-        guard scope != .external, selected?.archived != true else { return nil }
+        guard canCreate else { return nil }
         return selected ?? manual.first { !$0.archived }
     }
 
@@ -150,11 +155,23 @@ struct RecordsView: View {
             }
         }
         .onChange(of: interval) { _ in loadedWeeks = 1 }
-        .sheet(item: $sheet) { page in
+        .sheet(item: $sheet, onDismiss: openPendingCreatedEditor) { page in
             Group {
                 switch page {
                 case .types: typePicker
                 case .createType: createTypePicker
+                case .newType:
+                    NavigationStack {
+                        RecordTypeCreatorView(
+                            store: store,
+                            existingTypes: workspace?.types ?? [],
+                            accent: accent,
+                            onClose: { sheet = nil },
+                            onCreated: handleCreatedType
+                        )
+                    }
+                    .presentationDetents([.fraction(0.9), .large])
+                    .presentationDragIndicator(.visible)
                 case .calendar: RecordCalendar(range: interval) { interval = $0 }
                 }
             }.tint(accent)
@@ -197,7 +214,7 @@ struct RecordsView: View {
                     Image(systemName: "calendar").foregroundColor(interval.start == nil ? palette.ink : accent)
                         .frame(width: 44, height: 44)
                 }.accessibilityLabel("日期范围")
-                if initialType != nil {
+                if canCreate {
                     Button { sheet = .createType } label: {
                         Image(systemName: "plus").foregroundColor(.white).frame(width: 32, height: 32)
                             .background(accent, in: Circle()).frame(width: 44, height: 44)
@@ -261,7 +278,9 @@ struct RecordsView: View {
                     Text("暂无外部导入记录")
                 } else if manual.isEmpty {
                     Text("还没有记录类型")
-                    Text("请先在 Windows 创建记录类型，再同步到这台设备。").font(.subheadline).foregroundColor(.secondary)
+                    Text("可以直接新建自定义记录类型，或同步 Windows 已创建的类型。").font(.subheadline).foregroundColor(.secondary)
+                    Button("新建记录类型") { sheet = .newType }
+                        .buttonStyle(.borderedProminent)
                 } else {
                     Text("还没有记录")
                     if initialType != nil { Button("写下第一条记录") { sheet = .createType } }
@@ -287,20 +306,97 @@ struct RecordsView: View {
         editor = RecordSession(workspace: workspace, type: type, row: nil)
     }
 
+    private func handleCreatedType(_ created: CustomRecordType, startWriting: Bool) {
+        if startWriting { pendingNewTypeEditor = created }
+        sheet = nil
+        store.showToast("已创建类型「\(created.name)」")
+    }
+
+    private func openPendingCreatedEditor() {
+        guard let created = pendingNewTypeEditor else { return }
+        pendingNewTypeEditor = nil
+        let startDay = windowStartDay
+        let endDay = windowEndDay
+        Task { @MainActor in
+            let refreshed = try? await store.runOnStorage {
+                try $0.recordWorkspace(startDay: startDay, endDay: endDay)
+            }
+            if let refreshed {
+                workspace = refreshed
+                focus = false
+                editor = RecordSession(workspace: refreshed, type: created, row: nil)
+            }
+        }
+    }
+
     private var createTypePicker: some View {
-        NavigationStack {
-            List {
-                Section("选择记录类型") {
-                    ForEach(manual.filter { !$0.archived }) { type in
-                        Button { openNew(type) } label: {
-                            HStack(spacing: 10) {
-                                RecordBadge(type: type)
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
-                            }.frame(minHeight: 40)
+        let activeManual = manual.filter { !$0.archived }
+        return NavigationStack {
+            VStack(spacing: 0) {
+                NavigationLink {
+                    RecordTypeCreatorView(
+                        store: store,
+                        existingTypes: workspace?.types ?? [],
+                        accent: accent,
+                        onClose: { sheet = nil },
+                        onCreated: handleCreatedType
+                    )
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "plus.circle")
+                            .font(.system(size: 20, weight: .medium))
+                            .foregroundColor(accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("新建记录类型")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundColor(accent)
+                            Text("可配置名称、图标、颜色与初始字段，创建后不开放修改已有字段")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(palette.diarySurface, in: RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.diaryBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .background(palette.diaryCanvas)
+
+                Divider()
+
+                List {
+                    Section("选择已有类型（\(activeManual.count)）") {
+                        if activeManual.isEmpty {
+                            Text("还没有可用的手动记录类型，点击上方「新建记录类型」创建第一个。")
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        } else {
+                            ForEach(activeManual) { type in
+                                Button { openNew(type) } label: {
+                                    HStack(spacing: 10) {
+                                        RecordBadge(type: type)
+                                        if !type.fields.isEmpty {
+                                            Text("\(type.fields.count) 字段")
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right").font(.caption).foregroundColor(.secondary)
+                                    }.frame(minHeight: 40)
+                                }
+                            }
                         }
                     }
                 }
+                .listStyle(.insetGrouped)
             }
             .navigationTitle("新建记录")
             .navigationBarTitleDisplayMode(.inline)
@@ -311,7 +407,7 @@ struct RecordsView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
+        .presentationDetents([.fraction(0.85), .large]).presentationDragIndicator(.visible)
     }
 
     private var typePicker: some View {
@@ -330,7 +426,7 @@ struct RecordsView: View {
                 Section {
                     choice(.external, label: "外部导入", icon: "tray.and.arrow.down",
                            count: all.filter { $0.record.sourceKind == .external }.count, note: "只读")
-                } footer: { Text("在 Windows 上管理记录类型与字段，同步后即可在这里使用。") }
+                } footer: { Text("可在右上角「＋」新建自定义记录类型（含初始字段）；已有类型的字段修改与归档请在 Windows 端完成。") }
             }
             .navigationTitle("选择记录类型").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) {

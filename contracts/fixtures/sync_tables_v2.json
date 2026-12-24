@@ -437,7 +437,6 @@
   "windows_only_push_rejection_tables": [
     "activity_categories",
     "activity_labels",
-    "custom_record_types",
     "window_activity"
   ]
 }

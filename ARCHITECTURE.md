@@ -59,8 +59,9 @@ Windows acts as the **LAN Sync Host** (serving HTTPS `/sync/v1/*` with OpenAPI/S
    - `diary` uses **Dotted Version Vectors (DVV) + HLC** with deterministic conflict copies (`diary_conflict_copies`, extra rank `deleted > resolved > unresolved`).
    - All other synced tables use deterministic **LWW** (`updated_at` HLC → tombstone beats active → `updated_by` UTF-8 bytes → JCS SHA-256 hash).
 5. **Write-Authority Boundaries**:
-   - **Windows-only** (`WINDOWS_ONLY_TABLE` on mobile push): `custom_record_types`, `window_activity`, `activity_categories`, `activity_labels`.
-   - **Bidirectional**: `diary`, `diary_conflict_copies`, `media_attachments`, `mood_entries`, `mood_words`, `mood_factors`, `core_values`, `value_scenarios`, `value_filaments`, `commitments`, `custom_records` (`manual` source only), `time_blocks`, `chat_session_files`.
+   - **Windows-only** (`WINDOWS_ONLY_TABLE` on mobile push): `window_activity`, `activity_categories`, `activity_labels`.
+   - **Scoped mobile create-only** (`custom_record_types`): iOS may create brand-new active `manual` types (UUIDv7 PK, `pk != 'quick-note'`, optional initial active fields); modifying or deleting any existing type/schema remains Windows-only (`WINDOWS_ONLY_TABLE`).
+   - **Bidirectional**: `diary`, `diary_conflict_copies`, `media_attachments`, `mood_entries`, `mood_words`, `mood_factors`, `core_values`, `value_scenarios`, `value_filaments`, `commitments`, `custom_records` (`manual` source only), `time_blocks`, `chat_session_files`, `agent_documents`.
    - **Offline Deleted-Type Tolerance**: If Windows soft-deletes a `custom_record_types` row while iOS offline creates/edits/deletes a `custom_records` entry for it, sync still accepts the entry (validated against the preserved type tombstone) without deadlocking; UI renders it under a read-only deleted-type fallback.
 6. **Deterministic Presets**: `mood_words`, `mood_factors`, `core_values`, `value_scenarios`, and `value_filaments` seed identically on both platforms using `SEED_TIMESTAMP = 2000-01-01T00:00:00.000000Z` and `SEED_ACTOR = seed#000000000000`. Windows-owned starter seeds (`custom_record_types` `quick-note`, `activity_categories`) are never seeded on iOS.
 

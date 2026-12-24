@@ -132,4 +132,75 @@ final class RecordWorkspaceTests: XCTestCase {
         XCTAssertTrue(try app.recordWorkspace().rows.isEmpty)
         XCTAssertTrue(try app.media.listActiveMedia(ownerType: "custom_record", ownerId: row.id).isEmpty)
     }
+
+    func testCreateManualTypeWithInitialFieldsValidationAndRecordSave() throws {
+        let (app, _) = try fixture()
+        var usedKeys = Set<String>()
+        XCTAssertEqual(makeRecordFieldKey(displayName: "Rating", kind: .float, used: &usedKeys), "rating")
+        XCTAssertEqual(makeRecordFieldKey(displayName: "Rating", kind: .float, used: &usedKeys), "rating_2")
+        XCTAssertEqual(makeRecordFieldKey(displayName: "评分", kind: .float, used: &usedKeys), "float")
+        XCTAssertEqual(makeRecordFieldKey(displayName: "constructor", kind: .text, used: &usedKeys), "text")
+
+        // Validation guards
+        XCTAssertThrowsError(try app.records.createManualType(name: "   "))
+        XCTAssertThrowsError(try app.records.createManualType(name: "读书")) // duplicate of fixture type
+        XCTAssertThrowsError(try app.records.createManualType(name: "保留", typeId: "quick-note"))
+        XCTAssertThrowsError(try app.records.createManualType(name: "非法图标", icon: "NotAnIcon"))
+        XCTAssertThrowsError(try app.records.createManualType(
+            name: "超额重点",
+            fields: [
+                NewRecordFieldSpec(displayName: "一", kind: .text, highlight: true),
+                NewRecordFieldSpec(displayName: "二", kind: .integer, highlight: true),
+                NewRecordFieldSpec(displayName: "三", kind: .float, highlight: true),
+            ]
+        ))
+        XCTAssertThrowsError(try app.records.createManualType(
+            name: "重名字段",
+            fields: [
+                NewRecordFieldSpec(displayName: "评分", kind: .float),
+                NewRecordFieldSpec(displayName: " 评分 ", kind: .integer),
+            ]
+        ))
+
+        // Valid creation with mixed initial fields (text unit auto-cleared)
+        let created = try app.records.createManualType(
+            name: " 探店笔记 ",
+            description: " 咖啡与甜品 ",
+            icon: "Coffee",
+            color: "#a16b44",
+            fields: [
+                NewRecordFieldSpec(displayName: "店名", kind: .text, unit: "忽略单位", highlight: true),
+                NewRecordFieldSpec(displayName: "评分", kind: .float, unit: "分", highlight: true),
+                NewRecordFieldSpec(displayName: "人均", kind: .integer, unit: "元", highlight: false),
+            ]
+        )
+        XCTAssertEqual(created.name, "探店笔记")
+        XCTAssertEqual(created.description, "咖啡与甜品")
+        XCTAssertEqual(created.sourceKind, .manual)
+        XCTAssertFalse(created.archived)
+        XCTAssertNil(created.receivedFromPeer)
+        XCTAssertGreaterThan(created.syncSeq, 0)
+        XCTAssertEqual(created.fields.count, 3)
+        XCTAssertEqual(created.fields[0].unit, "")
+        XCTAssertEqual(created.fields[1].unit, "分")
+        XCTAssertEqual(created.fields[2].kind, .integer)
+        XCTAssertTrue(created.fields.allSatisfy(\.active))
+
+        // Immediately write a record using the newly created type
+        var draft = RecordDraft(instanceId: app.instanceId, type: created)
+        draft.content = "安静的木桌"
+        draft.values[created.fields[0].fieldKey] = "白鸟咖啡"
+        draft.values[created.fields[1].fieldKey] = "4.8"
+        draft.values[created.fields[2].fieldKey] = "38"
+        let saved = try app.saveRecord(draft)
+        XCTAssertEqual(saved.typeId, created.id)
+        XCTAssertGreaterThan(saved.syncSeq, created.syncSeq)
+
+        let ws = try app.recordWorkspace()
+        XCTAssertTrue(ws.types.contains(where: { $0.id == created.id }))
+        let row = try XCTUnwrap(ws.rows.first(where: { $0.id == saved.id }))
+        XCTAssertEqual(row.record.fields[created.fields[0].fieldKey], .string("白鸟咖啡"))
+        XCTAssertEqual(row.record.fields[created.fields[1].fieldKey], .double(4.8))
+        XCTAssertEqual(row.record.fields[created.fields[2].fieldKey], .int(38))
+    }
 }

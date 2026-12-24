@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -250,13 +251,25 @@ class RecordsSyncAdapter:
             return TableApplyOutcome(mutated=0, generated_local_merges=0)
         incoming = decode(merged)
         if isinstance(incoming, RecordType):
-            # Windows owns the structure. A peer may only echo a known schema.
-            if not (
-                local is not None
-                and local.payload == merged.payload
-                and local.deleted_at == merged.deleted_at
-            ):
-                raise ValidationError("类型定义仅允许在 Windows 修改", code="WINDOWS_ONLY_TABLE")
+            # Mobile peers may create brand-new active manual types (including initial active
+            # fields), but modifying or deleting any existing type remains Windows-only.
+            if local is None:
+                if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", row.pk):
+                    raise ValidationError("记录类型标识无效", code="INVALID_SYNC_ROW")
+                if (
+                    row.pk == "quick-note"
+                    or incoming.source_kind != "manual"
+                    or merged.is_deleted
+                    or incoming.archived
+                    or not all(field.active for field in incoming.fields)
+                ):
+                    raise ValidationError(
+                        "移动端仅允许新建未归档的手动记录类型", code="WINDOWS_ONLY_TABLE"
+                    )
+            elif not (local.payload == merged.payload and local.deleted_at == merged.deleted_at):
+                raise ValidationError(
+                    "已有类型定义与字段仅允许在 Windows 修改", code="WINDOWS_ONLY_TABLE"
+                )
         else:
             schema = _get(conn, TYPES, incoming.type_id)
             check(incoming.source_kind == "manual", "不允许从移动端修改外部导入记录")

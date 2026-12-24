@@ -100,7 +100,7 @@ def test_sync_tables_v2_golden_vectors_and_windows_only_authority(tmp_path: Path
         assert nested_row.canonical_json() == nested["expected_canonical_json"]
         assert str(nested_row.canonical_hash()) == nested["expected_canonical_hash"]
 
-        # Verify all 4 Windows-only tables reject mobile pushes with WINDOWS_ONLY_TABLE.
+        # Verify strictly Windows-only tables reject mobile pushes with WINDOWS_ONLY_TABLE.
         peer = InstanceId("ios#000000000099")
         rows_by_table = {case["table"]: _row_from_fixture(case["row"]) for case in cases}
         for table_name in fixture["windows_only_push_rejection_tables"]:
@@ -113,6 +113,35 @@ def test_sync_tables_v2_golden_vectors_and_windows_only_authority(tmp_path: Path
             with pytest.raises(ValidationError) as exc_info:
                 app.sync_store.apply_batch(batch)
             assert exc_info.value.code == fixture["expected_windows_only_error_code"]
+
+        # Verify custom_record_types scoped mobile authority: creating a new manual type
+        # succeeds, while mutating that existing type from mobile rejects with WINDOWS_ONLY_TABLE.
+        type_row = rows_by_table["custom_record_types"]
+        created = app.sync_store.apply_batch(
+            SyncChangesBatch(
+                from_instance_id=peer,
+                max_seq=1,
+                tables={"custom_record_types": (type_row,)},
+            )
+        )
+        assert created.mutated == 1
+        mutated_type = SyncRow(
+            table=type_row.table,
+            pk=type_row.pk,
+            payload=dict(type_row.payload, name="非法移动端改名"),
+            created_at=type_row.created_at,
+            updated_at=UtcTimestamp("2099-01-01T00:00:00.000000Z"),
+            updated_by=peer,
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            app.sync_store.apply_batch(
+                SyncChangesBatch(
+                    from_instance_id=peer,
+                    max_seq=2,
+                    tables={"custom_record_types": (mutated_type,)},
+                )
+            )
+        assert exc_info.value.code == fixture["expected_windows_only_error_code"]
 
 
 def test_presets_v1_fixture_matches_live_seeded_sync_rows(tmp_path: Path) -> None:
