@@ -14,7 +14,7 @@ import TimeBlocksContext
 import ValuesContext
 
 /// Single explicit composition root for the iOS client mirroring Windows `backend/src/lifeprism/bootstrap.py`.
-/// Wires all 17 sync adapters, dual-partition `RoutedSyncBlobStore`, `SyncEngine`, and all 9 context services.
+/// Wires the sync adapters, dual-partition `RoutedSyncBlobStore`, `SyncEngine`, and business services.
 public final class AppContainer: @unchecked Sendable {
     public let paths: LifePrismDataPaths
     public let db: SqliteDatabase
@@ -109,6 +109,7 @@ public final class AppContainer: @unchecked Sendable {
             mediaAdapter,
             ActivityLabelSyncAdapter(),
             chatAdapter,
+            AgentDocuments(db: db),
         ]
 
         let syncStore = try SqliteSyncStore(

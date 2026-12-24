@@ -73,6 +73,7 @@
   "registered_tables": [
     "activity_categories",
     "activity_labels",
+    "agent_documents",
     "chat_session_files",
     "commitments",
     "core_values",
@@ -134,7 +135,7 @@
       "wire_type": "string"
     }
   },
-  "table_count": 17,
+  "table_count": 18,
   "tables": {
     "activity_categories": {
       "apply_order": 50,
@@ -212,6 +213,35 @@
       "pk_format": "uuidv7 (matches window_activity.id)",
       "preset_seeding": "none",
       "write_authority": "windows_only"
+    },
+    "agent_documents": {
+      "apply_order": 61,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww_with_version_vector_and_conflict_copies",
+      "notes": [
+        "Only the active document is injected. Empty text clears it."
+      ],
+      "payload_columns": {
+        "content_md": {
+          "constraints": "LF, no NUL, <= 32768 Unicode scalars",
+          "format": "markdown",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        },
+        "version_json": {
+          "constraints": "canonical, includes updated_by",
+          "format": "version_vector",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "'AGENTS.md' | sha256_hex(content_md) for preserved conflicts",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
     },
     "chat_session_files": {
       "apply_order": 60,

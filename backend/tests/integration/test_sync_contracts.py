@@ -87,7 +87,7 @@ def test_sync_tables_v2_golden_vectors_and_windows_only_authority(tmp_path: Path
         assert sorted(adapters.keys()) == schema["registered_tables"]
 
         cases = fixture["all_tables_canonical_cases"]
-        assert len(cases) == len(adapters) == 17
+        assert len(cases) == len(adapters) == 18
         for case in cases:
             row = _row_from_fixture(case["row"])
             adapters[row.table].validate_row(row)

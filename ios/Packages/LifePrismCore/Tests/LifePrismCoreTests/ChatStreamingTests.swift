@@ -17,7 +17,8 @@ private struct FixtureModel: LlmClientProtocol {
             XCTAssertTrue(system.contains("小屿") && system.contains("心理危机"))
             XCTAssertFalse(system.contains("<environment>"))
             XCTAssertTrue(system.contains("写日记前确认日期"))
-            XCTAssertFalse(system.contains("agent/") || system.contains("AGENTS.md"))
+            XCTAssertFalse(system.contains("agent/") || system.contains("agent_list_files"))
+            XCTAssertTrue(system.contains("AGENTS.md"))
             if !config.systemPrompt.isEmpty { XCTAssertTrue(system.contains(config.systemPrompt)) }
             XCTAssertEqual(messages.count, expected.count + 1)
             XCTAssertEqual(Array(messages.dropFirst().dropLast()), Array(expected.dropLast()))

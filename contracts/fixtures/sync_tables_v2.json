@@ -37,6 +37,23 @@
       "table": "activity_labels"
     },
     {
+      "expected_canonical_hash": "821b4f1c00978a5fb553806de048e93fc236410833e18f5a895eb0d98cfbb292",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"content_md\":\"先给结论。\",\"version_json\":\"{\\\"ios#000000000001\\\":1}\"},\"pk\":\"AGENTS.md\",\"table\":\"agent_documents\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "content_md": "先给结论。",
+          "version_json": "{\"ios#000000000001\":1}"
+        },
+        "pk": "AGENTS.md",
+        "table": "agent_documents",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "agent_documents"
+    },
+    {
       "expected_canonical_hash": "bcf3b0886226c2f2250eefbfdedb3279b291c4478726bd6bf3be68ffdb518412",
       "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"format_version\":1,\"sha256\":\"b7a23078adab6297a97cfcfef4d725551980fa9212617b77eb190d7d1876e066\",\"size_bytes\":1619,\"trace_id\":\"86000000-0000-4000-8000-000000000000\"},\"pk\":\"default\",\"table\":\"chat_session_files\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
       "row": {

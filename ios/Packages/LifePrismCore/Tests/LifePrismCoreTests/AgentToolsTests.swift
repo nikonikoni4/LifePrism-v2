@@ -1,9 +1,11 @@
 import ChatContext
+import ActivityContext
 import Foundation
 @testable import LifePrismAdapters
 import LifePrismBootstrap
 import LifePrismInfra
 import LifePrismShared
+import RecordsContext
 import XCTest
 
 private struct ScriptAgent: LlmClientProtocol {
@@ -120,6 +122,61 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertEqual(try invoke(current, "write_diary", args)["status"] as? String, "error")
         XCTAssertEqual(try invoke(current, "search_records", ["keyword":"示例"])["total"] as? Int, 0)
         XCTAssertEqual(try app.diary.getDiary(date: "2026-01-01")?.contentMd, "示例")
+    }
+
+    func testDocumentToolsOperateOnOnePathAndOnlyAffectSubsequentPrompts() throws {
+        let app = try node()
+        let tools = try app.agentTools.tools(session: "default", run: "r")
+        XCTAssertEqual(tools.count, 13)
+        XCTAssertFalse(tools.contains { $0.definition.name == "agent_list_files" })
+        let write = ["path": "AGENTS.md", "content": "先给结论。"]
+        XCTAssertEqual(try invoke(tools, "agent_write_file", write)["status"] as? String, "saved")
+        XCTAssertEqual(try invoke(tools, "agent_read_file", ["path": "../notes.md"])["status"] as? String, "error")
+        let next = try app.agentTools.tools(session: "default", run: "r2")
+        XCTAssertEqual(try invoke(next, "agent_read_file", ["path": "AGENTS.md"])["content"] as? String, write["content"])
+        let edit = ["path": "AGENTS.md", "old_text": "结论", "new_text": "摘要"]
+        XCTAssertEqual(try invoke(next, "agent_edit_file", edit)["status"] as? String, "saved")
+        XCTAssertEqual(try app.agentTools.reminder(session: "default"), "先给摘要。")
+        XCTAssertEqual(try invoke(next, "agent_write_file", write)["status"] as? String, "error")
+        var modes = AgentTools.defaults
+        modes["agents"] = .read
+        try app.agentTools.setAccess(modes)
+        let readOnly = try app.agentTools.tools(session: "default", run: "r3")
+        XCTAssertEqual(readOnly.map(\.definition.name).filter { $0.hasPrefix("agent_") }, ["agent_read_file"])
+    }
+
+    func testRecordTypesActivityAndCommitmentsUseLocalData() throws {
+        let app = try node()
+        let ts = formatUtcMicros(app.db.clock.nowUtcMicros())
+        try app.db.inTransaction {
+            let field = try RecordField(fieldKey: "pages", displayName: "页数", kind: .integer, unit: "页", active: true, highlight: true)
+            let type = try CustomRecordType(id: "books", name: "读书", description: "", icon: "BookOpen", color: "#2B4C6F",
+                sourceKind: .manual, archived: false, sortOrder: 1, fields: [field], createdAt: ts, updatedAt: ts,
+                updatedBy: app.instanceId, syncSeq: app.db.nextSyncSeq())
+            try app.records.repo.upsertType(type)
+            try app.activity.repo.upsertWindowActivity(try WindowActivity(
+                id: "act-1", app: "Code.exe", title: "例子", startedAt: "2026-12-20T07:00:00.000000Z",
+                endedAt: "2026-12-20T07:45:00.000000Z", createdAt: ts, updatedAt: ts, updatedBy: app.instanceId,
+                syncSeq: app.db.nextSyncSeq()))
+        }
+        _ = try app.commitments.createCommitment(content: "早睡", valueLabel: "健康")
+        let tools = try app.agentTools.tools(session: "default", run: "r")
+        let options = try invoke(tools, "list_options", ["kind": "record_types"])
+        let type = try XCTUnwrap((options["items"] as? [[String: Any]])?.first?["type_ref"] as? String)
+        let saved = try invoke(tools, "write_custom_record", ["action": "create", "type_ref": type, "fields": ["pages": 42]])
+        let token = try XCTUnwrap(saved["ref"] as? String)
+        let changed = try invoke(tools, "write_custom_record", ["action": "update", "ref": token, "patch": ["content_md": "笔记"]])
+        let detail = try invoke(tools, "get_record", ["ref": try XCTUnwrap(changed["ref"] as? String)])
+        XCTAssertEqual(detail["text"] as? String, "笔记")
+        let result = try invoke(tools, "query_custom_records", ["type_ref": type, "metrics": [["op": "sum", "field": "pages"]]])
+        let stats = try XCTUnwrap((result["groups"] as? [[String: Any]])?.first)
+        XCTAssertEqual((stats["sum_pages"] as? [String: Any])?["value"] as? Int, 42)
+        let activity = try invoke(tools, "query_activity", ["start_date": "2026-12-19", "end_date": "2026-12-21",
+                                                             "app": "code.exe", "metrics": ["sum_seconds"]])
+        let stats2 = try XCTUnwrap((activity["groups"] as? [[String: Any]])?.first)
+        XCTAssertEqual((stats2["sum_seconds"] as? [String: Any])?["value"] as? Int, 2700)
+        let values = try invoke(tools, "query_values_and_commitments", ["scope": "commitments", "value_label": "健康"])
+        XCTAssertEqual(values["total"] as? Int, 1)
     }
 
     func testMoodQueriesAggregateBeforePaginationAndValidateParameters() throws {

@@ -587,20 +587,20 @@ final class GoldenFixturesTests: XCTestCase {
         XCTAssertTrue(try container.activity.listCategories().isEmpty)
     }
 
-    func testAll17TablesContractFixtureAndNestedJcsAndPortableChatFixture() throws {
+    func testAllTablesContractFixtureAndNestedJcsAndPortableChatFixture() throws {
         let schemaData = try Data(contentsOf: repoRootURL().appendingPathComponent("contracts/sync-schema.v2.json"))
         let schema = try JSONDecoder().decode(SyncSchemaV2Summary.self, from: schemaData)
 
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("lifeprism-17tables-fixture-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("lifeprism-all-tables-fixture-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let container = try AppContainer(paths: try LifePrismDataPaths(rootURL: dir, excludeFromBackup: false), runRecovery: false)
         defer { container.close() }
 
         XCTAssertEqual(container.syncStore.registeredTables, schema.registeredTables)
-        XCTAssertEqual(container.syncStore.registeredTables.count, 17)
+        XCTAssertEqual(container.syncStore.registeredTables.count, 18)
 
-        // Architecture invariant: ZERO SQLite FOREIGN KEYs on ALL 17 syncable tables!
+        // Architecture invariant: ZERO SQLite FOREIGN KEYs on ALL 18 syncable tables!
         for table in schema.registeredTables {
             let fks = try container.db.foreignKeyTargets(table: table)
             XCTAssertTrue(fks.isEmpty, "Syncable table '\(table)' must not declare FOREIGN KEY constraints, found \(fks)")
@@ -608,7 +608,7 @@ final class GoldenFixturesTests: XCTestCase {
 
         let tablesData = try Data(contentsOf: fixturesDirURL().appendingPathComponent("sync_tables_v2.json"))
         let tablesFixture = try JSONDecoder().decode(SyncTablesV2Fixture.self, from: tablesData)
-        XCTAssertEqual(tablesFixture.allTablesCanonicalCases.count, 17)
+        XCTAssertEqual(tablesFixture.allTablesCanonicalCases.count, 18)
 
         var batchTables: [String: [SyncRow]] = [:]
         for item in tablesFixture.allTablesCanonicalCases {
@@ -618,10 +618,11 @@ final class GoldenFixturesTests: XCTestCase {
             batchTables[item.table, default: []].append(try row.with(syncSeq: 1))
         }
 
-        // Apply all 17 fixture rows into real iOS AppContainer via OCP SqliteSyncStore!
+        // Apply all 18 fixture rows into real iOS AppContainer via OCP SqliteSyncStore!
         let batch = try SyncChangesBatch(fromInstanceId: "win#000000000001", maxSeq: 1, tables: batchTables)
         let applyRes = try container.syncStore.applyBatch(batch, advancePullCursor: true)
-        XCTAssertEqual(applyRes.mutated, 17)
+        XCTAssertEqual(applyRes.mutated, 18)
+        XCTAssertEqual(try container.agentTools.reminder(session: "default"), "先给结论。")
 
         // Verify nested JCS fields_json formatting (`-0.0 -> 0`, `1.0 -> 1`, `1e-7 -> 1e-7`, `/` unescaped)
         let nestedCase = tablesFixture.nestedJsonJcsCase

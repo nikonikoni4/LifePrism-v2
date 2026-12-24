@@ -730,6 +730,28 @@ _TABLE_SPECS: dict[str, dict[str, Any]] = {
             "Content-addressed immutable blobs stored under isolated media/ partition and synced via /sync/v1/blobs/*.",
         ],
     },
+    "agent_documents": {
+        "pk_column": "id",
+        "pk_format": "'AGENTS.md' | sha256_hex(content_md) for preserved conflicts",
+        "merge_strategy": "lww_with_version_vector_and_conflict_copies",
+        "write_authority": "bidirectional",
+        "blob_partition": None,
+        "preset_seeding": "none",
+        "local_only_excluded_columns": [],
+        "columns": {
+            "content_md": {
+                "wire_type": "string",
+                "format": "markdown",
+                "constraints": "LF, no NUL, <= 32768 Unicode scalars",
+            },
+            "version_json": {
+                "wire_type": "string",
+                "format": "version_vector",
+                "constraints": "canonical, includes updated_by",
+            },
+        },
+        "notes": ["Only the active document is injected. Empty text clears it."],
+    },
     "chat_session_files": {
         "pk_column": "id",
         "pk_format": "'default' | canonical lowercase UUIDv4",
@@ -1326,6 +1348,17 @@ def _build_sync_tables_v2(container: AppContainer) -> dict[str, Any]:
                 "size_bytes": 4096,
                 "sort_order": 0,
                 "transcript_text": None,
+            },
+            created_at=ts,
+            updated_at=ts,
+            updated_by=ios,
+        ),
+        SyncRow(
+            table="agent_documents",
+            pk="AGENTS.md",
+            payload={
+                "content_md": "先给结论。",
+                "version_json": json.dumps({ios: 1}, separators=(",", ":")),
             },
             created_at=ts,
             updated_at=ts,

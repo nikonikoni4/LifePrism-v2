@@ -8,7 +8,7 @@ let package = Package(
     targets: [
         .target(
             name: "AgentPrompts", path: ".", exclude: ["tools/windows"],
-            resources: [.copy("prompts"), .copy("tools/common")]
+            resources: [.copy("prompts"), .copy("tools/common"), .copy("tools/ios")]
         )
     ]
 )

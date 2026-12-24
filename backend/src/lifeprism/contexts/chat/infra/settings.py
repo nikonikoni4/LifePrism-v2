@@ -32,7 +32,7 @@ def _validate_bot_name(raw: str) -> str:
     return cleaned
 
 
-def _validate_agents_md(raw: str) -> str:
+def validate_agents_md(raw: str) -> str:
     if "\x00" in raw:
         raise ValidationError("自定义提示词不能包含空字节")
     normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
@@ -45,9 +45,11 @@ def _assert_safe_local_file(root: Path, target: Path) -> None:
     if root.is_symlink() or root.is_junction():
         raise ValidationError("agent 目录不能是符号链接或联接点")
     resolved_root = root.resolve()
+    if target.is_symlink() or target.is_junction():
+        raise ValidationError("AGENTS.md 不能是符号链接")
     if target.exists():
-        if target.is_symlink() or target.is_junction():
-            raise ValidationError("AGENTS.md 不能是符号链接")
+        if target.stat().st_nlink != 1:
+            raise ValidationError("AGENTS.md 不能是硬链接")
         if target.is_dir():
             raise ValidationError("AGENTS.md 不能是目录")
         if not target.resolve().is_relative_to(resolved_root):
@@ -89,9 +91,9 @@ class LocalChatSettingsStore:
 
     def read_agents_md(self) -> str:
         target = self.agents_md_path
+        _assert_safe_local_file(self._agent_dir, target)
         if not target.exists():
             return ""
-        _assert_safe_local_file(self._agent_dir, target)
         try:
             text = target.read_text(encoding="utf-8")
         except UnicodeDecodeError as exc:
@@ -106,9 +108,8 @@ class LocalChatSettingsStore:
             agent_dir=str(self._agent_dir),
         )
 
-    def save(self, *, bot_name: str, agents_md: str) -> ChatSettings:
-        cleaned_name = _validate_bot_name(bot_name)
-        cleaned_md = _validate_agents_md(agents_md)
+    def write_document(self, agents_md: str) -> None:
+        cleaned_md = validate_agents_md(agents_md)
         self._agent_dir.mkdir(parents=True, exist_ok=True)
         target = self.agents_md_path
         _assert_safe_local_file(self._agent_dir, target)
@@ -131,6 +132,10 @@ class LocalChatSettingsStore:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
 
+    def save(self, *, bot_name: str, agents_md: str) -> ChatSettings:
+        cleaned_name = _validate_bot_name(bot_name)
+        cleaned_md = validate_agents_md(agents_md)
+        self.write_document(cleaned_md)
         self._preferences.write(
             _PREFS_KEY,
             json.dumps({"bot_name": cleaned_name}, ensure_ascii=False),

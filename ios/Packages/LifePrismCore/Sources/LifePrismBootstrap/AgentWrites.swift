@@ -76,6 +76,9 @@ extension AgentTools {
             SELECT result FROM chat_tool_actions WHERE session_id=? AND run_id=? AND fingerprint=?
             """, params: identity, map: { $0.text(0) }) { return previous }
         var bound = args
+        if source == "agents" {
+            guard try documents.current().revision == context.revision else { throw ToolFailure.conflict }
+        }
         if args.string("action") == "create", args["occurred_at"] == nil {
             bound["occurred_at"] = formatUtcMicros(db.clock.nowUtcMicros())
         }
@@ -105,6 +108,7 @@ extension AgentTools {
     }
 
     private func apply(_ name: String, _ args: Arguments) throws -> AgentChange {
+        if name == "agent_write_file" || name == "agent_edit_file" { return try changeDocument(name, args) }
         if name == "write_diary" { return try writeDiary(args) }
         let update = args.string("action") == "update"
         var patch = args

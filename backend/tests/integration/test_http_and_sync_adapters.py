@@ -184,6 +184,7 @@ def test_http_api_security_host_auth_cors_errors_and_diary_lifecycle(tmp_path: P
         assert health_body["status"] == "ok"
         assert health_body["mirror_enabled"] is True
         assert set(cast(list[str], health_body["registered_tables"])) == {
+            "agent_documents",
             "chat_session_files",
             "diary",
             "diary_conflict_copies",

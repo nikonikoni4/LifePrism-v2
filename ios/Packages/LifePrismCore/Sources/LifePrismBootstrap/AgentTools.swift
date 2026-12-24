@@ -83,6 +83,7 @@ public final class AgentTools: ChatToolProvider, @unchecked Sendable {
     static let sources = ["diary", "mood", "custom", "activity", "values"]
     static let options = ["record_types": "custom", "mood_options": "mood", "activity_categories": "activity"]
     let db: SqliteDatabase
+    public let documents: AgentDocuments
     let diary: DiaryService
     let mood: MoodService
     let records: RecordsService
@@ -93,6 +94,7 @@ public final class AgentTools: ChatToolProvider, @unchecked Sendable {
     init(db: SqliteDatabase, diary: DiaryService, mood: MoodService, records: RecordsService,
          activity: ActivityQueryService, values: ValuesService, commitments: CommitmentService) {
         self.db = db
+        self.documents = AgentDocuments(db: db)
         self.diary = diary
         self.mood = mood
         self.records = records
@@ -119,14 +121,26 @@ public final class AgentTools: ChatToolProvider, @unchecked Sendable {
             .filter { initial[$0.key] != nil && current[$0.key] != nil && $0.value != .off }
     }
 
-    public func reminder(session: String) throws -> String { "" }
+    public func reminder(session: String) throws -> String {
+        guard (try access()["agents"] ?? .off) != .off else { return "" }
+        return try documents.current().text
+    }
+
+    public func recentDecisions(session: String) throws -> String {
+        try db.queryAll("""
+            SELECT a.id,a.status FROM chat_tool_actions a
+            JOIN chat_turns t ON a.session_id=t.session_id AND a.run_id=t.current_run
+            WHERE a.session_id=? AND a.status IN ('saved','cancelled','conflict')
+            ORDER BY a.rowid DESC LIMIT 5
+            """, params: [.text(session)]) { $0.text(0) + " " + $0.text(1) }.joined(separator: "\n")
+    }
 
     public func tools(session: String, run: String) throws -> [ChatTool] {
         let initial = try access()
-        let context = ToolContext(session: session, run: run, initial: initial)
+        let context = ToolContext(session: session, run: run, initial: initial, revision: try documents.current().revision)
         let allowed = Self.sources.filter { (initial[$0] ?? .off) != .off }
         let kinds = Self.options.keys.filter { allowed.contains(Self.options[$0] ?? "") }.sorted()
-        return try RecordOperation.allCases.compactMap { op -> ChatTool? in
+        let operations = try RecordOperation.allCases.compactMap { op -> ChatTool? in
             let spec = op.spec
             guard !allowed.isEmpty, spec.source.isEmpty || allowed.contains(spec.source),
                   op != .list_options || !kinds.isEmpty else { return nil }
@@ -144,12 +158,14 @@ public final class AgentTools: ChatToolProvider, @unchecked Sendable {
                 try invoke(call, definition: definition, context: context, source: spec.source, write: write)
             }
         }
+        return try operations + documentTools(context)
     }
 
     struct ToolContext: Sendable {
         let session: String
         let run: String
         let initial: [String: AgentAccess]
+        let revision: Int64
     }
 
     func invoke(_ call: LlmToolCall, definition: LlmTool, context: ToolContext, source: String, write: Bool) throws -> String {
@@ -163,6 +179,10 @@ public final class AgentTools: ChatToolProvider, @unchecked Sendable {
                 guard source.isEmpty || modes[source] != nil else { throw ToolFailure.denied }
                 if write {
                     return try performWrite(call.name, args, source: source, context: context, mode: modes[source] ?? .off)
+                }
+                if source == "agents" {
+                    let doc = try documents.current()
+                    return try toolJSON(["path": "AGENTS.md", "content": doc.text])
                 }
                 let result = try query(call.name, args, access: modes)
                 let text = try toolJSON(result)

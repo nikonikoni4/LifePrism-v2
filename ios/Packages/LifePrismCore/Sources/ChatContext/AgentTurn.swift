@@ -18,6 +18,7 @@ public struct ChatTool: ToolPromptSource, Sendable {
 public protocol ChatToolProvider: Sendable {
     func tools(session: String, run: String) throws -> [ChatTool]
     func reminder(session: String) throws -> String
+    func recentDecisions(session: String) throws -> String
 }
 
 struct AgentTurn {

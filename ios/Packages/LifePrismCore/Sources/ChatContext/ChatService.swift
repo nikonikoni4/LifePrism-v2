@@ -252,7 +252,8 @@ public final class ChatService: @unchecked Sendable {
         return transcript.history(journal.runs)
     }
 
-    private func renderPrompt(config: LlmProviderConfig, agentsMD: String, tools: [ChatTool]) throws -> RenderedPrompt {
+    private func renderPrompt(config: LlmProviderConfig, agentsMD: String, tools: [ChatTool],
+                              decisions: String) throws -> RenderedPrompt {
         let now = Date(timeIntervalSince1970: Double(db.clock.nowUtcMicros()) / 1_000_000)
         let zone = TimeZone.current
         let formatter = DateFormatter()
@@ -265,6 +266,7 @@ public final class ChatService: @unchecked Sendable {
         return try PromptRegistry.load().render(tools: tools, values: [
             "platform": "iOS", "local_time": formatter.string(from: now), "timezone": offset,
             "bot_name": "小屿", "model_prompt": config.systemPrompt, "agents_md": agentsMD,
+            "recent_decisions": decisions,
         ])
     }
 
@@ -320,7 +322,8 @@ public final class ChatService: @unchecked Sendable {
         let run = "ios-\(randomShortHex12())"
         let tools = try provider?.tools(session: sessionId, run: run) ?? []
         let reminder = try provider?.reminder(session: sessionId) ?? ""
-        let prompt = try renderPrompt(config: config, agentsMD: agentsMD.isEmpty ? reminder : agentsMD, tools: tools)
+        let prompt = try renderPrompt(config: config, agentsMD: agentsMD.isEmpty ? reminder : agentsMD,
+                                      tools: tools, decisions: provider?.recentDecisions(session: sessionId) ?? "")
         var messages = [LlmMessage(role: "system", content: prompt.system)]
         if !prompt.reminder.isEmpty {
             messages.append(LlmMessage(role: "user", content: "<system-reminder>\(prompt.reminder)</system-reminder>"))

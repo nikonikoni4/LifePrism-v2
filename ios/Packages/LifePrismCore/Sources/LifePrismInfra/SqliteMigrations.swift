@@ -6,7 +6,7 @@ public struct SqliteMigration: Sendable {
     public let sql: String
 }
 
-/// Complete checksummed SQLite migrations covering all 17 syncable tables (zero SQLite FOREIGN KEYs)
+/// Complete checksummed SQLite migrations covering all syncable tables (zero SQLite FOREIGN KEYs)
 /// plus iOS local-only projection and preference tables, aligned 1:1 with `contracts/sync-schema.v2.json`.
 public enum SqliteMigrations {
     public static let schemaMigrationsTableSQL = """
@@ -584,6 +584,25 @@ public enum SqliteMigrations {
                 result TEXT NOT NULL,
                 UNIQUE(session_id, run_id, fingerprint)
             );
+            """
+        ),
+        SqliteMigration(
+            version: 13,
+            name: "0013_agent_documents",
+            sql: """
+            -- Only the shared prompt and preserved concurrent revisions. Empty content clears the prompt.
+            CREATE TABLE agent_documents (
+                id TEXT PRIMARY KEY NOT NULL,
+                content_md TEXT NOT NULL,
+                version_json TEXT NOT NULL,
+                created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.??????Z'),
+                updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.??????Z'),
+                updated_by TEXT NOT NULL,
+                deleted_at TEXT DEFAULT NULL CHECK (deleted_at IS NULL OR deleted_at GLOB '????-??-??T??:??:??.??????Z') CHECK (deleted_at IS NULL),
+                received_from_peer TEXT DEFAULT NULL,
+                sync_seq INTEGER NOT NULL CHECK (sync_seq >= 0)
+            );
+            CREATE INDEX agent_document_changes ON agent_documents(sync_seq);
             """
         ),
     ]

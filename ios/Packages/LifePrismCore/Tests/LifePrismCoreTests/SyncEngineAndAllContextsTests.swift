@@ -305,7 +305,42 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         XCTAssertEqual(try host.chat.getHistory(sessionId: defaultChatSessionId).last?.imageIds, [copy.id])
     }
 
-    func testAll17TablesBidirectionalSyncIncludingChatAndOutOfOrderActivity() async throws {
+    func testConcurrentAgentDocumentsKeepBothVersionsWithoutPropagatingPermissions() async throws {
+        let clock = try MutableClock()
+        let (a, win) = try makeNode(prefix: "win", clock: clock)
+        let (b, ios) = try makeNode(prefix: "ios", clock: clock)
+        defer {
+            win.close()
+            ios.close()
+            try? FileManager.default.removeItem(at: a)
+            try? FileManager.default.removeItem(at: b)
+        }
+        let first = win.agentTools.documents, second = ios.agentTools.documents
+        let base = try first.save("个人偏好\r\n先给结论", expected: 0)
+        let link = InMemoryPeerTransport(host: win)
+        _ = try await ios.syncEngine.syncWith(transport: link, maxRounds: 5, syncBlobs: true)
+        let local = try second.current()
+        XCTAssertEqual(local.text, "个人偏好\n先给结论")
+        XCTAssertThrowsError(try second.save("旧草稿", expected: 0))
+        try second.save("手机离线改动", expected: local.revision)
+        clock.advance(seconds: 2)
+        try first.save("电脑离线改动", expected: base.revision)
+        _ = try await ios.syncEngine.syncWith(transport: link, maxRounds: 5, syncBlobs: true)
+        XCTAssertEqual(try first.current().text, "电脑离线改动")
+        XCTAssertEqual(try second.current().text, "电脑离线改动")
+        XCTAssertEqual(try first.conflicts().map(\.text), ["手机离线改动"])
+        XCTAssertEqual(try second.conflicts().map(\.text), ["手机离线改动"])
+        var modes = AgentTools.defaults
+        modes["agents"] = .off
+        try ios.agentTools.setAccess(modes)
+        try second.save("新的约定", expected: second.current().revision)
+        _ = try await ios.syncEngine.syncWith(transport: link, maxRounds: 5, syncBlobs: true)
+        XCTAssertEqual(try ios.agentTools.reminder(session: "default"), "")
+        XCTAssertEqual(try win.agentTools.reminder(session: "default"), "新的约定")
+        XCTAssertEqual(try first.conflicts().count, 1)
+    }
+
+    func testAllTablesBidirectionalSyncIncludingChatAndOutOfOrderActivity() async throws {
         let clock = try MutableClock(startIso: "2026-12-20T08:00:00.000000Z")
         let (winDir, win) = try makeNode(prefix: "win", clock: clock, blobChunkBytes: 64)
         let (iosDir, ios) = try makeNode(prefix: "ios", clock: clock, blobChunkBytes: 64)
@@ -385,6 +420,7 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         }
 
         // 5. Bidirectional Chat Session (Turn 1 authored on Windows)
+        try win.agentTools.documents.save("本次先给结论", expected: 0)
         _ = try win.chat.appendCompletedTurn(
             sessionId: defaultChatSessionId,
             sessionName: "默认会话",
@@ -427,6 +463,7 @@ final class SyncEngineAndAllContextsTests: XCTestCase {
         XCTAssertEqual(iosDayBlocks.first(where: { $0.id == iosBlock.id })?.color, "#a7f3d0")
 
         let iosHistory1 = try ios.chat.getHistory(sessionId: defaultChatSessionId)
+        XCTAssertEqual(try ios.agentTools.documents.current().text, "本次先给结论")
         XCTAssertEqual(iosHistory1.count, 1)
         XCTAssertEqual(iosHistory1[0].question, "早上写了什么代码？")
 

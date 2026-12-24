@@ -13,6 +13,7 @@ from lifeprism.contexts.activity.infra.worker import ClassificationWorker
 from lifeprism.contexts.chat.application import ChatHistory, ChatSettingsPort
 from lifeprism.contexts.chat.application.monitor import ChatMonitor
 from lifeprism.contexts.chat.infra import LocalChatSettingsStore, SqliteChatHistory
+from lifeprism.contexts.chat.infra.documents import AgentDocuments
 from lifeprism.contexts.chat.infra.monitor import SqliteChatMonitor
 from lifeprism.contexts.chat.infra.record_actions import RecordActions
 from lifeprism.contexts.chat.infra.session_files import SessionFiles, safe_dir
@@ -301,6 +302,8 @@ class AppContainer:
             files = SessionFiles(db, root, snapshots, max_blob_bytes)
             chat = SqliteChatHistory(db, files)
             session_adapter = SessionSyncAdapter(max_blob_bytes)
+            chat_settings = LocalChatSettingsStore(preferences, settings.paths.agent_dir)
+            documents = AgentDocuments(db, chat_settings)
             sync_store = SqliteSyncStore(
                 db,
                 adapters=(
@@ -324,6 +327,7 @@ class AppContainer:
                     TimeBlockSyncAdapter(),
                     media_sync_adapter,
                     session_adapter,
+                    documents,
                 ),
                 blob_providers=(media_sync_adapter, session_adapter),
                 hard_payload_limit_bytes=hard_payload_limit_bytes,
@@ -333,12 +337,12 @@ class AppContainer:
                 uow=db,
                 clock=db.clock,
                 blobs=_SyncBlobs(blob_store, snapshots, files),
-                pre_sync_hooks=(
-                    (mirror_bridge,)
-                    if (mirror_bridge is not None and reconcile_before_sync)
-                    else ()
-                ),
-                post_sync_hooks=(mirror_bridge, files) if mirror_bridge is not None else (files,),
+                pre_sync_hooks=(mirror_bridge, documents)
+                if mirror_bridge is not None and reconcile_before_sync
+                else (documents,),
+                post_sync_hooks=(mirror_bridge, files, documents)
+                if mirror_bridge is not None
+                else (files, documents),
                 max_blob_bytes=max_blob_bytes,
                 blob_chunk_bytes=blob_chunk_bytes,
                 max_clock_skew_seconds=max_clock_skew_seconds,
@@ -378,7 +382,7 @@ class AppContainer:
                 chat=chat,
                 chat_monitor=SqliteChatMonitor(db),
                 record_actions=RecordActions(db),
-                chat_settings=LocalChatSettingsStore(preferences, settings.paths.agent_dir),
+                chat_settings=chat_settings,
                 classification=ClassificationWorker(
                     preferences,
                     settings.paths.data_dir,
