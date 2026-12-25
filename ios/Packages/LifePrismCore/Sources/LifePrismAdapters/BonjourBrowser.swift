@@ -89,6 +89,8 @@ public func parseBonjourTXTRecord(_ entries: [(String, String)]) -> BonjourTXTMe
 public final class LanSyncBonjourBrowser: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.lifeprism.bonjour.browser")
     private var browser: NWBrowser?
+    private var generation: UInt64 = 0
+    private var failedRestartAttempts: Int = 0
     private var pendingConnections: [String: NWConnection] = [:]
     private var resolvedHosts: [String: DiscoveredSyncHost] = [:]
     private let onHostsChanged: @Sendable ([DiscoveredSyncHost]) -> Void
@@ -103,6 +105,8 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
     }
 
     deinit {
+        browser?.stateUpdateHandler = nil
+        browser?.browseResultsChangedHandler = nil
         browser?.cancel()
         for (_, conn) in pendingConnections {
             conn.cancel()
@@ -112,43 +116,32 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
     public func start() {
         queue.async { [weak self] in
             guard let self = self, self.browser == nil else { return }
-            let params = NWParameters()
-            params.includePeerToPeer = false
-            let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(
-                type: SyncProtocolConstants.mdnsServiceType,
-                domain: nil
-            )
-            let nwBrowser = NWBrowser(for: descriptor, using: params)
-            nwBrowser.stateUpdateHandler = { [weak self] state in
-                guard let self = self else { return }
-                switch state {
-                case .ready:
-                    self.onLog("Bonjour browser ready for \(SyncProtocolConstants.mdnsServiceType)")
-                case .failed(let err):
-                    self.onLog("Bonjour browser failed: \(err)")
-                case .waiting(let err):
-                    self.onLog("Bonjour browser waiting (check iOS Local Network permission): \(err)")
-                default:
-                    break
-                }
+            self.failedRestartAttempts = 0
+            self.startLocked()
+        }
+    }
+
+    /// Atomically recycle the underlying `NWBrowser` and in-flight resolve sockets without
+    /// racing against a second `LanSyncBonjourBrowser` instance.
+    public func restart(clearResolved: Bool = false) {
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            self.cancelAllPendingLocked()
+            if clearResolved && !self.resolvedHosts.isEmpty {
+                self.resolvedHosts.removeAll()
+                self.emitSnapshot()
             }
-            nwBrowser.browseResultsChangedHandler = { [weak self] results, changes in
-                self?.handleResults(results, changes: changes)
-            }
-            self.browser = nwBrowser
-            nwBrowser.start(queue: self.queue)
+            self.failedRestartAttempts = 0
+            self.startLocked()
         }
     }
 
     public func stop() {
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.browser?.cancel()
-            self.browser = nil
-            for (_, conn) in self.pendingConnections {
-                conn.cancel()
-            }
-            self.pendingConnections.removeAll()
+            self.generation &+= 1
+            self.teardownBrowserLocked()
+            self.cancelAllPendingLocked()
             self.resolvedHosts.removeAll()
             self.emitSnapshot()
         }
@@ -162,21 +155,87 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
                 .map { $0.key }
             for name in staleNames {
                 self.resolvedHosts.removeValue(forKey: name)
-                self.pendingConnections.removeValue(forKey: name)?.cancel()
             }
+            self.cancelAllPendingLocked()
             if !staleNames.isEmpty {
                 self.emitSnapshot()
             }
             // A failed direct probe can happen before Bonjour has produced a
             // resolved host entry. Restart discovery in both cases so the UI
             // can recover from a stale LAN address without being recreated.
-            self.browser?.cancel()
-            self.browser = nil
-            self.start()
+            self.failedRestartAttempts = 0
+            self.startLocked()
         }
     }
 
-    private func handleResults(_ results: Set<NWBrowser.Result>, changes: Set<NWBrowser.Result.Change>) {
+    private func teardownBrowserLocked() {
+        browser?.stateUpdateHandler = nil
+        browser?.browseResultsChangedHandler = nil
+        browser?.cancel()
+        browser = nil
+    }
+
+    private func cancelAllPendingLocked() {
+        for (_, conn) in pendingConnections {
+            conn.stateUpdateHandler = nil
+            conn.cancel()
+        }
+        pendingConnections.removeAll()
+    }
+
+    private func startLocked() {
+        generation &+= 1
+        let activeGen = generation
+        teardownBrowserLocked()
+
+        let params = NWParameters()
+        params.includePeerToPeer = false
+        let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(
+            type: SyncProtocolConstants.mdnsServiceType,
+            domain: nil
+        )
+        let nwBrowser = NWBrowser(for: descriptor, using: params)
+        nwBrowser.stateUpdateHandler = { [weak self] state in
+            guard let self = self, self.generation == activeGen else { return }
+            switch state {
+            case .ready:
+                self.failedRestartAttempts = 0
+                self.onLog("Bonjour browser ready for \(SyncProtocolConstants.mdnsServiceType)")
+            case .failed(let err):
+                self.onLog("Bonjour browser failed: \(err)")
+                self.teardownBrowserLocked()
+                self.scheduleFailedRestartLocked(expectedGen: activeGen)
+            case .waiting(let err):
+                self.onLog("Bonjour browser waiting (check iOS Local Network permission): \(err)")
+            default:
+                break
+            }
+        }
+        nwBrowser.browseResultsChangedHandler = { [weak self] results, changes in
+            guard let self = self, self.generation == activeGen else { return }
+            self.handleResults(results, changes: changes, expectedGen: activeGen)
+        }
+        self.browser = nwBrowser
+        nwBrowser.start(queue: self.queue)
+    }
+
+    private func scheduleFailedRestartLocked(expectedGen: UInt64) {
+        let backoffSeconds: [TimeInterval] = [1.0, 3.0, 8.0]
+        guard failedRestartAttempts < backoffSeconds.count else { return }
+        let delay = backoffSeconds[failedRestartAttempts]
+        failedRestartAttempts += 1
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self, self.generation == expectedGen, self.browser == nil else { return }
+            self.onLog("Bonjour browser auto-restarting after failure (attempt \(self.failedRestartAttempts))")
+            self.startLocked()
+        }
+    }
+
+    private func handleResults(
+        _ results: Set<NWBrowser.Result>,
+        changes: Set<NWBrowser.Result.Change>,
+        expectedGen: UInt64
+    ) {
         var changedNames = Set<String>()
         for change in changes {
             switch change {
@@ -219,7 +278,7 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
             if !endpointChanged && pendingConnections[name] != nil {
                 continue
             }
-            resolveService(name: name, endpoint: result.endpoint, meta: meta)
+            resolveService(name: name, endpoint: result.endpoint, meta: meta, expectedGen: expectedGen)
         }
 
         for existing in Array(resolvedHosts.keys) where !activeNames.contains(existing) {
@@ -231,7 +290,7 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
         emitSnapshot()
     }
 
-    private func resolveService(name: String, endpoint: NWEndpoint, meta: BonjourTXTMeta) {
+    private func resolveService(name: String, endpoint: NWEndpoint, meta: BonjourTXTMeta, expectedGen: UInt64) {
         pendingConnections[name]?.cancel()
         let params = NWParameters.tcp
         if let ipOptions = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
@@ -241,7 +300,11 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
         pendingConnections[name] = conn
 
         conn.stateUpdateHandler = { [weak self, weak conn] state in
-            guard let self = self, let conn = conn, self.pendingConnections[name] === conn else { return }
+            guard let self = self,
+                  self.generation == expectedGen,
+                  let conn = conn,
+                  self.pendingConnections[name] === conn
+            else { return }
             switch state {
             case .ready:
                 if case .hostPort(let host, let port) = conn.currentPath?.remoteEndpoint {
@@ -274,7 +337,7 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
         conn.start(queue: queue)
 
         queue.asyncAfter(deadline: .now() + 5.0) { [weak self, weak conn] in
-            guard let self = self, let conn = conn else { return }
+            guard let self = self, self.generation == expectedGen, let conn = conn else { return }
             if self.pendingConnections[name] === conn {
                 self.onLog("Bonjour resolve timed out for '\(name)' (check Windows Firewall TCP port)")
                 self.pendingConnections.removeValue(forKey: name)

@@ -159,6 +159,7 @@ class RuntimeConfig:
     allow_mdns_loopback: bool = False
     enable_diary_mirror: bool = True
     mirror_retry_interval_s: float = 5.0
+    sync_network_watch_interval_s: float = 15.0
     graceful_shutdown_timeout_s: int = 5
     monitor_activity: bool = False
     idle_seconds: int = DEFAULT_IDLE_SECONDS
@@ -259,6 +260,9 @@ class BackendRuntime:
         self._server_tasks: list[asyncio.Task[None]] = []
         self._mirror_retry_task: asyncio.Task[None] | None = None
         self._mirror_stop_event: asyncio.Event | None = None
+        self._network_watch_task: asyncio.Task[None] | None = None
+        self._network_watch_stop_event: asyncio.Event | None = None
+        self._network_refresh_lock = asyncio.Lock()
         self._activity_thread: threading.Thread | None = None
         self._activity_stop = threading.Event()
         self._activity_wake = threading.Event()
@@ -311,45 +315,46 @@ class BackendRuntime:
         addresses: Sequence[str] | None = None,
     ) -> SyncHostRuntimeInfo:
         """Re-enumerate physical LAN adapters and refresh mDNS + SyncHostRuntimeInfo."""
-        cfg = self._config
-        if (
-            not self._sync_host_info.enabled
-            or self._sync_port is None
-            or self._tls_identity is None
-        ):
-            return self._sync_host_info
+        async with self._network_refresh_lock:
+            cfg = self._config
+            if (
+                not self._sync_host_info.enabled
+                or self._sync_port is None
+                or self._tls_identity is None
+            ):
+                return self._sync_host_info
 
-        explicit = addresses if addresses is not None else cfg.mdns_addresses
-        resolved = _resolve_sync_advertise_addresses(cfg.sync_host, explicit)
-        mdns_active = False
-        mdns_service_name: str | None = None
-        effective_addrs = resolved
+            explicit = addresses if addresses is not None else cfg.mdns_addresses
+            resolved = _resolve_sync_advertise_addresses(cfg.sync_host, explicit)
+            mdns_active = False
+            mdns_service_name: str | None = None
+            effective_addrs = resolved
 
-        if cfg.mdns_enabled and self._advertiser is not None:
-            effective_addrs = await self._advertiser.refresh_addresses(resolved)
-            mdns_active = self._advertiser.is_running
-            mdns_service_name = self._advertiser.service_name
+            if cfg.mdns_enabled and self._advertiser is not None:
+                effective_addrs = await self._advertiser.refresh_addresses(resolved)
+                mdns_active = self._advertiser.is_running
+                mdns_service_name = self._advertiser.service_name
 
-        updated = SyncHostRuntimeInfo(
-            enabled=True,
-            port=self._sync_port,
-            tls_fingerprint=str(self._tls_identity.fingerprint),
-            mdns_service_type=MDNS_SERVICE_TYPE,
-            mdns_service_name=mdns_service_name,
-            lan_addresses=effective_addrs,
-        )
-        self._sync_host_info = updated
-        if self._local_app is not None:
-            self._local_app.state.sync_host_info = updated
-        if self._endpoints is not None:
-            self._endpoints = replace(
-                self._endpoints,
-                sync_url=_compute_sync_url(cfg.sync_host, self._sync_port, effective_addrs),
-                mdns_enabled=mdns_active,
+            updated = SyncHostRuntimeInfo(
+                enabled=True,
+                port=self._sync_port,
+                tls_fingerprint=str(self._tls_identity.fingerprint),
+                mdns_service_type=MDNS_SERVICE_TYPE,
                 mdns_service_name=mdns_service_name,
                 lan_addresses=effective_addrs,
             )
-        return updated
+            self._sync_host_info = updated
+            if self._local_app is not None:
+                self._local_app.state.sync_host_info = updated
+            if self._endpoints is not None:
+                self._endpoints = replace(
+                    self._endpoints,
+                    sync_url=_compute_sync_url(cfg.sync_host, self._sync_port, effective_addrs),
+                    mdns_enabled=mdns_active,
+                    mdns_service_name=mdns_service_name,
+                    lan_addresses=effective_addrs,
+                )
+            return updated
 
     async def start(self) -> RuntimeEndpoints:
         if self._started and self._endpoints is not None:
@@ -525,6 +530,12 @@ class BackendRuntime:
                     self._run_mirror_retry_loop(container, cfg.mirror_retry_interval_s),
                     name="lifeprism-mirror-retry",
                 )
+            if sync_active and cfg.sync_network_watch_interval_s > 0 and cfg.mdns_addresses is None:
+                self._network_watch_stop_event = asyncio.Event()
+                self._network_watch_task = asyncio.create_task(
+                    self._run_sync_network_watch_loop(cfg.sync_network_watch_interval_s),
+                    name="lifeprism-sync-network-watch",
+                )
             return self._endpoints
         except BaseException:
             await self.stop()
@@ -650,9 +661,47 @@ class BackendRuntime:
                 if self._active_mirror_future is worker_future:
                     self._active_mirror_future = None
 
+    async def _run_sync_network_watch_loop(self, interval_s: float) -> None:
+        stop_event = self._network_watch_stop_event
+        if stop_event is None:
+            return
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval_s)
+                break
+            except TimeoutError:
+                pass
+            if stop_event.is_set() or not self._started:
+                break
+            try:
+                resolved = await asyncio.to_thread(
+                    _resolve_sync_advertise_addresses,
+                    self._config.sync_host,
+                    None,
+                )
+                if resolved != self._sync_host_info.lan_addresses:
+                    _LOGGER.info(
+                        "LAN sync IPv4 adapters changed (%s -> %s); refreshing mDNS",
+                        self._sync_host_info.lan_addresses,
+                        resolved,
+                    )
+                    await self.refresh_sync_network(resolved)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOGGER.warning("Background sync network check failed", exc_info=True)
+
     async def stop(self) -> None:
         try:
             self._started = False
+            net_stop = self._network_watch_stop_event
+            self._network_watch_stop_event = None
+            if net_stop is not None:
+                net_stop.set()
+            net_task = self._network_watch_task
+            self._network_watch_task = None
+            if net_task is not None:
+                await asyncio.gather(net_task, return_exceptions=True)
             if self._container is not None:
                 await asyncio.to_thread(self._container.classification.stop)
             async with self._capture_lock:

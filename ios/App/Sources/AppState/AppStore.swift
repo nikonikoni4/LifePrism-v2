@@ -82,13 +82,38 @@ enum AppDestination: Hashable, Sendable {
     case settingsDiagnostics
 }
 
-struct SyncConnectionTestResult: Equatable, Sendable {
-    let ok: Bool
-    let latencyMs: Int
-    let testedAt: Date
-    let resolvedUrl: String
-    let summary: String
-    let detail: String?
+enum SyncConnectionState: Equatable, Sendable {
+    case idle
+    case checking(isReconnecting: Bool)
+    case connected(latencyMs: Int, checkedAt: Date, resolvedUrl: String)
+    case unreachable(detail: String, checkedAt: Date)
+    case credentialInvalid(detail: String, checkedAt: Date)
+
+    var isChecking: Bool {
+        if case .checking = self { return true }
+        return false
+    }
+
+    var isConnected: Bool {
+        if case .connected = self { return true }
+        return false
+    }
+
+    var isUnreachable: Bool {
+        if case .unreachable = self { return true }
+        return false
+    }
+
+    var isCredentialInvalid: Bool {
+        if case .credentialInvalid = self { return true }
+        return false
+    }
+}
+
+enum ConflictResolveOutcome: Sendable {
+    case resolved
+    case stale(StaleVersionContext)
+    case failed(String)
 }
 
 // MARK: - Shared AppStore (Composition Bridge & Sync/Navigation Coordinator)
@@ -130,12 +155,14 @@ final class AppStore: ObservableObject {
     @Published private(set) var pairedCredential: PairedHostCredential?
     @Published private(set) var isSyncing: Bool = false
     @Published private(set) var isPairing: Bool = false
-    @Published private(set) var isTestingConnection: Bool = false
-    @Published private(set) var lastConnectionTest: SyncConnectionTestResult?
+    @Published private(set) var connectionState: SyncConnectionState = .idle
     @Published private(set) var lastSyncSummary: SyncSummary?
+    @Published private(set) var lastSyncAt: Date?
     @Published var lastErrorBanner: String?
     @Published private(set) var keychainWarning: String?
     @Published private(set) var keychainCorrupt: Bool = false
+
+    var isTestingConnection: Bool { connectionState.isChecking }
 
     let composer = ChatComposer()
     private var chatOrigin: AppTab = .home
@@ -159,6 +186,12 @@ final class AppStore: ObservableObject {
     var speechInput: (any SpeechInputProtocol)? { container?.speechInput }
     @Published private(set) var models: [LlmServiceSummary] = []
     private var bonjourBrowser: LanSyncBonjourBrowser?
+    private var bonjourGeneration: UInt64 = 0
+    private var networkWatcher: NetworkPathWatcher?
+    private var lastBackgroundedAt: Date?
+    private var lastObservedNetworkChangeAt: Date?
+    private var lastSilentProbeAt: Date?
+    private var activeSilentProbeTask: Task<Void, Never>?
     private var credentialGeneration: Int = 0
     private var activeSyncTask: Task<Void, Never>?
     private var activeSyncClient: HttpSyncClient?
@@ -284,6 +317,15 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func openSyncSettings() {
+        if selectedTab != .settings {
+            selectedTab = .settings
+        }
+        if settingsPath.last != .settingsSync {
+            settingsPath.append(.settingsSync)
+        }
+    }
+
     func showToast(_ message: String, durationSeconds: Double = 2.4) {
         toastClearTask?.cancel()
         toastMessage = message
@@ -299,13 +341,27 @@ final class AppStore: ObservableObject {
         resolvedPhase = themePreference.resolvedPhase()
     }
 
-    /// Rebuild the LAN discovery state when the app returns to the foreground.
-    /// The pairing credential remains local, while the host address may have
-    /// changed during suspension or a Wi-Fi transition.
+    func handleAppDidLeaveActive() {
+        lastBackgroundedAt = Date()
+    }
+
+    /// Rebuild LAN discovery when returning from real suspension or a network transition,
+    /// and send a throttled lightweight hello so both iOS and Windows see fresh reachability.
     func handleAppBecameActive() {
         refreshPhaseNow()
-        startBonjourDiscovery()
         Task { await refreshNodeCounters() }
+
+        let now = Date()
+        let backgroundSeconds = lastBackgroundedAt.map { now.timeIntervalSince($0) } ?? 0
+        let networkChanged = (lastObservedNetworkChangeAt ?? .distantPast) > (lastSilentProbeAt ?? .distantPast)
+        let needsDiscoveryRefresh = backgroundSeconds >= 5.0 || networkChanged || connectionState.isUnreachable
+
+        if needsDiscoveryRefresh {
+            restartBonjourDiscovery(clearResolved: networkChanged)
+        }
+        if backgroundSeconds >= 2.0 || networkChanged || !connectionState.isConnected {
+            triggerSilentProbeIfNeeded(minInterval: networkChanged ? 1.5 : 3.0)
+        }
     }
 
     // MARK: - Bootstrap & Node Counters
@@ -355,7 +411,11 @@ final class AppStore: ObservableObject {
                 await self?.refreshNodeCounters()
                 self?.dataVersion += 1
             }
+            startNetworkPathWatcher()
             startBonjourDiscovery()
+            if pairedCredential != nil {
+                triggerSilentProbeIfNeeded(minInterval: 0)
+            }
         } catch {
             startupError = error.localizedDescription
             logs.append("FATAL startup error: \(error.localizedDescription)")
@@ -391,26 +451,26 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func resolveSyncConflict(id: String, choice: DiaryConflictResolutionChoice) async -> Bool {
-        guard let review = syncConflictReviews.first(where: { $0.id == id }) else {
-            lastErrorBanner = "冲突版本已更新，请重新加载后再试。"
-            await refreshNodeCounters()
-            return false
-        }
+    func resolveSyncConflict(
+        review: DiaryConflictReview,
+        choice: DiaryConflictResolutionChoice
+    ) async -> ConflictResolveOutcome {
         do {
             let expected = try review.currentSnapshot.toExpectedVersion()
             _ = try await runOnStorage { c in
-                try c.diary.resolveConflict(id: id, choice: choice, expected: expected)
+                try c.diary.resolveConflict(id: review.id, choice: choice, expected: expected)
             }
             await notifyLocalMutation()
+            showToast("已保存")
+            return .resolved
+        } catch let SyncCoreError.staleVersion(ctx) {
+            logs.append("Blocked stale conflict resolution on \(review.conflict.diaryDate): \(ctx.detail)")
             await refreshNodeCounters()
-            showToast("冲突已处理")
-            return true
+            return .stale(ctx)
         } catch {
-            lastErrorBanner = error.localizedDescription
             logs.append("Resolve sync conflict error: \(error.localizedDescription)")
             await refreshNodeCounters()
-            return false
+            return .failed(error.localizedDescription)
         }
     }
 
@@ -432,13 +492,32 @@ final class AppStore: ObservableObject {
 
     // MARK: - Bonjour Discovery, Pairing & Bidirectional Sync
 
+    private func startNetworkPathWatcher() {
+        networkWatcher?.stop()
+        let watcher = NetworkPathWatcher { [weak self] isSatisfied in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                self.lastObservedNetworkChangeAt = Date()
+                self.logs.append("Network path changed (satisfied=\(isSatisfied)); refreshing LAN discovery")
+                self.restartBonjourDiscovery(clearResolved: true)
+                if isSatisfied && self.pairedCredential != nil {
+                    self.triggerSilentProbeIfNeeded(minInterval: 1.5)
+                }
+            }
+        }
+        self.networkWatcher = watcher
+        watcher.start()
+    }
+
     func startBonjourDiscovery() {
+        bonjourGeneration &+= 1
+        let activeGen = bonjourGeneration
         bonjourBrowser?.stop()
         let logger = self.logs
         let browser = LanSyncBonjourBrowser(
             onHostsChanged: { [weak self] hosts in
                 Task { @MainActor [weak self] in
-                    self?.handleDiscoveredHosts(hosts)
+                    self?.handleDiscoveredHosts(hosts, fromGeneration: activeGen)
                 }
             },
             onLog: { msg in
@@ -449,46 +528,108 @@ final class AppStore: ObservableObject {
         browser.start()
     }
 
-    private func handleDiscoveredHosts(_ hosts: [DiscoveredSyncHost]) {
+    func restartBonjourDiscovery(clearResolved: Bool = false) {
+        if let existing = bonjourBrowser {
+            existing.restart(clearResolved: clearResolved)
+        } else {
+            startBonjourDiscovery()
+        }
+    }
+
+    private func handleDiscoveredHosts(_ hosts: [DiscoveredSyncHost], fromGeneration gen: UInt64) {
+        guard gen == bonjourGeneration else { return }
         self.discoveredHosts = hosts
         guard let cred = pairedCredential else { return }
         guard let match = hosts.first(where: {
             utf8Equal($0.hostInstanceId, cred.hostInstanceId)
                 && constantTimeUTF8Equal($0.certFingerprint, cred.pinnedCertFingerprint)
-        }), !utf8Equal(match.baseURLString, cred.baseUrl) else {
+        }) else {
+            return
+        }
+
+        let addressChanged = !utf8Equal(match.baseURLString, cred.baseUrl)
+        guard addressChanged || connectionState.isUnreachable || connectionState == .idle else {
             return
         }
 
         let candidateURL = match.baseURLString
-        let gen = credentialGeneration
+        let credGen = credentialGeneration
         activeBonjourVerifyTask?.cancel()
         activeBonjourVerifyTask = Task { @MainActor [weak self] in
             guard let self = self else { return }
             do {
-                let probe = try HttpSyncClient(
-                    baseURLString: candidateURL,
-                    pinnedCertFingerprint: cred.pinnedCertFingerprint,
-                    bearerToken: cred.bearerToken,
-                    timeoutSeconds: 8.0
+                let (hello, latencyMs) = try await self.probeSingleCandidate(
+                    url: candidateURL,
+                    cred: cred,
+                    timeoutSeconds: 6.0
                 )
-                defer { probe.close() }
-                let hello = try await probe.hello()
-                guard !Task.isCancelled,
-                      self.credentialGeneration == gen,
-                      utf8Equal(hello.instanceId, cred.hostInstanceId)
-                else { return }
-                let updated = cred.updatingBaseUrl(candidateURL)
-                try await self.runOnStorageVoid { c in
-                    try c.credentialStore.save(updated)
+                guard !Task.isCancelled, self.credentialGeneration == credGen else { return }
+                if !utf8Equal(candidateURL, cred.baseUrl) {
+                    let updated = cred.updatingBaseUrl(candidateURL)
+                    try await self.runOnStorageVoid { c in
+                        try c.credentialStore.save(updated)
+                    }
+                    guard self.credentialGeneration == credGen else { return }
+                    self.pairedCredential = updated
+                    self.logs.append("Verified & updated paired host LAN address via Bonjour: \(updated.baseUrl)")
                 }
-                guard self.credentialGeneration == gen else { return }
-                self.pairedCredential = updated
-                self.logs.append("Verified & updated paired host LAN address via Bonjour: \(updated.baseUrl)")
+                if !self.isSyncing && !self.connectionState.isChecking {
+                    self.connectionState = .connected(
+                        latencyMs: latencyMs,
+                        checkedAt: Date(),
+                        resolvedUrl: candidateURL
+                    )
+                }
+                _ = hello
             } catch {
                 if !Task.isCancelled {
                     self.logs.append("Skipped unverified Bonjour address \(candidateURL): \(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    func triggerSilentProbeIfNeeded(minInterval: TimeInterval = 3.0) {
+        guard pairedCredential != nil, !isSyncing, !isPairing, !connectionState.isChecking else { return }
+        if let last = lastSilentProbeAt, Date().timeIntervalSince(last) < minInterval {
+            return
+        }
+        lastSilentProbeAt = Date()
+        activeSilentProbeTask?.cancel()
+        activeSilentProbeTask = Task { @MainActor [weak self] in
+            await self?.probeHostSilentlyIfPaired()
+        }
+    }
+
+    func probeHostSilentlyIfPaired() async {
+        guard let cred = pairedCredential, !isSyncing, !isPairing, !connectionState.isChecking else { return }
+        if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, instanceId) {
+            connectionState = .credentialInvalid(
+                detail: "本机实例 ID 已变更，请解除配对后重新扫码。",
+                checkedAt: Date()
+            )
+            return
+        }
+        let gen = credentialGeneration
+        do {
+            let outcome = try await resolveReachableHost(
+                cred: cred,
+                overrideBaseURL: nil,
+                allowRediscovery: false,
+                timeoutSeconds: 4.0,
+                gen: gen
+            )
+            guard !Task.isCancelled, self.credentialGeneration == gen, !self.isSyncing, !self.connectionState.isChecking else { return }
+            switch outcome {
+            case .reachable(let url, _, let latencyMs):
+                self.connectionState = .connected(latencyMs: latencyMs, checkedAt: Date(), resolvedUrl: url)
+            case .failed(let error):
+                self.applyConnectionFailure(error, for: cred, invalidateBonjour: false)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            return
         }
     }
 
@@ -509,12 +650,13 @@ final class AppStore: ObservableObject {
         guard let appContainer = container else { return false }
         cancelActiveSync()
         activeBonjourVerifyTask?.cancel()
+        activeSilentProbeTask?.cancel()
         credentialGeneration += 1
         let gen = credentialGeneration
 
         isPairing = true
         lastErrorBanner = nil
-        lastConnectionTest = nil
+        connectionState = .idle
         defer { isPairing = false }
 
         let trimmedURL = baseURLString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -555,8 +697,9 @@ final class AppStore: ObservableObject {
             self.pairedCredential = cred
             self.keychainCorrupt = false
             self.keychainWarning = nil
+            self.connectionState = .connected(latencyMs: 1, checkedAt: Date(), resolvedUrl: normalizedURL)
             logs.append("Pairing succeeded! host=\(resp.hostInstanceId), peer_id=\(resp.peerId)")
-            showToast("配对成功，可立即双向同步")
+            showToast("配对成功")
             return true
         } catch {
             lastErrorBanner = error.localizedDescription
@@ -606,143 +749,218 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private enum HostProbeOutcome {
+        case reachable(url: String, hello: SyncHello, latencyMs: Int)
+        case failed(Error)
+    }
+
+    private func probeSingleCandidate(
+        url: String,
+        cred: PairedHostCredential,
+        timeoutSeconds: TimeInterval
+    ) async throws -> (SyncHello, Int) {
+        let started = Date()
+        let client = try HttpSyncClient(
+            baseURLString: url,
+            pinnedCertFingerprint: cred.pinnedCertFingerprint,
+            bearerToken: cred.bearerToken,
+            timeoutSeconds: timeoutSeconds
+        )
+        defer { client.close() }
+        let hello = try await client.hello()
+        let elapsedMs = max(1, Int((Date().timeIntervalSince(started) * 1000.0).rounded()))
+
+        guard utf8Equal(hello.instanceId, cred.hostInstanceId) else {
+            throw SyncCoreError.conflict(
+                code: "PEER_INSTANCE_MISMATCH",
+                detail: "目标电脑与当前已配对设备不一致"
+            )
+        }
+        guard hello.protocolVersion == SyncProtocolConstants.protocolVersion else {
+            throw SyncCoreError.validation(
+                code: "UNSUPPORTED_SYNC_PROTOCOL",
+                detail: "同步协议版本不兼容（电脑 v\(hello.protocolVersion)，手机 v\(SyncProtocolConstants.protocolVersion)）"
+            )
+        }
+        return (hello, elapsedMs)
+    }
+
+    private func persistVerifiedHostURLIfNeeded(
+        _ verifiedURL: String,
+        cred: PairedHostCredential,
+        gen: Int
+    ) async {
+        guard self.credentialGeneration == gen, !utf8Equal(verifiedURL, cred.baseUrl) else { return }
+        let updated = cred.updatingBaseUrl(verifiedURL)
+        do {
+            try await runOnStorageVoid { c in
+                try c.credentialStore.save(updated)
+            }
+            if self.credentialGeneration == gen {
+                self.pairedCredential = updated
+                self.logs.append("Persisted verified host LAN address: \(verifiedURL)")
+            }
+        } catch {
+            self.logs.append("Failed to persist verified host URL in Keychain: \(error.localizedDescription)")
+        }
+    }
+
+    private func resolveReachableHost(
+        cred: PairedHostCredential,
+        overrideBaseURL: String?,
+        allowRediscovery: Bool,
+        timeoutSeconds: TimeInterval,
+        gen: Int
+    ) async throws -> HostProbeOutcome {
+        let initialCandidates = planSyncHostCandidates(
+            overrideBaseURL: overrideBaseURL,
+            discoveredHosts: discoveredHosts,
+            pairedCredential: cred
+        )
+        var triedURLs: [String] = []
+        var lastError: Error = SyncCoreError.network(statusCode: nil, code: "NO_CANDIDATE_URL", detail: "缺少可用局域网地址")
+
+        for candidateURL in initialCandidates {
+            try Task.checkCancellation()
+            triedURLs.append(candidateURL)
+            do {
+                let (hello, elapsedMs) = try await probeSingleCandidate(
+                    url: candidateURL,
+                    cred: cred,
+                    timeoutSeconds: timeoutSeconds
+                )
+                await persistVerifiedHostURLIfNeeded(candidateURL, cred: cred, gen: gen)
+                return .reachable(url: candidateURL, hello: hello, latencyMs: elapsedMs)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+                self.logs.append("Host probe failed on \(candidateURL): \(error.localizedDescription)")
+                if case .credentialInvalid(_, let failFast) = classifySyncError(error), failFast {
+                    return .failed(error)
+                }
+            }
+        }
+
+        // Phase 2: Automatic short-window Bonjour rediscovery when direct candidates failed.
+        if allowRediscovery, normalizeSyncBaseURL(overrideBaseURL) == nil {
+            self.logs.append("All cached candidates failed; restarting Bonjour discovery for \(cred.hostInstanceId)")
+            self.bonjourBrowser?.invalidateHost(hostInstanceId: cred.hostInstanceId)
+            var retriedAfterRediscovery = false
+            for _ in 0..<10 {
+                try await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled, self.credentialGeneration == gen else {
+                    throw CancellationError()
+                }
+                let matchingDiscovered = discoveredHosts.filter {
+                    utf8Equal($0.hostInstanceId, cred.hostInstanceId)
+                        && constantTimeUTF8Equal($0.certFingerprint, cred.pinnedCertFingerprint)
+                }
+                for host in matchingDiscovered {
+                    guard let candidateURL = normalizeSyncBaseURL(host.baseURLString) else { continue }
+                    let isNewURL = !triedURLs.contains(where: { utf8Equal($0, candidateURL) })
+                    guard isNewURL || !retriedAfterRediscovery else { continue }
+                    if !isNewURL { retriedAfterRediscovery = true }
+                    triedURLs.append(candidateURL)
+                    do {
+                        let (hello, elapsedMs) = try await probeSingleCandidate(
+                            url: candidateURL,
+                            cred: cred,
+                            timeoutSeconds: timeoutSeconds
+                        )
+                        await persistVerifiedHostURLIfNeeded(candidateURL, cred: cred, gen: gen)
+                        return .reachable(url: candidateURL, hello: hello, latencyMs: elapsedMs)
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        lastError = error
+                        self.logs.append("Rediscovered host probe failed on \(candidateURL): \(error.localizedDescription)")
+                        if case .credentialInvalid(_, let failFast) = classifySyncError(error), failFast {
+                            return .failed(error)
+                        }
+                    }
+                }
+            }
+        }
+
+        return .failed(lastError)
+    }
+
+    private func applyConnectionFailure(
+        _ error: Error,
+        for cred: PairedHostCredential,
+        invalidateBonjour: Bool
+    ) {
+        let now = Date()
+        switch classifySyncError(error) {
+        case .credentialInvalid(let msg, _):
+            connectionState = .credentialInvalid(detail: msg, checkedAt: now)
+        case .unreachable(let msg):
+            connectionState = .unreachable(detail: msg, checkedAt: now)
+            if invalidateBonjour {
+                bonjourBrowser?.invalidateHost(hostInstanceId: cred.hostInstanceId)
+            }
+        case .other(let msg):
+            connectionState = .unreachable(detail: msg, checkedAt: now)
+        }
+    }
+
     func testHostConnection(overrideBaseURL: String? = nil) async {
         guard let cred = pairedCredential else {
             lastErrorBanner = "尚未配对 Windows 电脑"
             return
         }
-        guard !isTestingConnection else { return }
+        guard !isTestingConnection && !isSyncing else { return }
         if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, instanceId) {
-            lastConnectionTest = SyncConnectionTestResult(
-                ok: false,
-                latencyMs: 0,
-                testedAt: Date(),
-                resolvedUrl: cred.baseUrl,
-                summary: "本地凭据已失效",
-                detail: "本机实例 ID 已变更，请解除配对后重新扫码。"
+            connectionState = .credentialInvalid(
+                detail: "本机实例 ID 已变更，请解除配对后重新扫码。",
+                checkedAt: Date()
             )
             return
         }
 
         let gen = credentialGeneration
-        let rawOverride = overrideBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let primaryURL: String = {
-            if let ov = rawOverride, !ov.isEmpty {
-                return ov.hasSuffix("/") ? String(ov.dropLast()) : ov
-            }
-            return cred.baseUrl
-        }()
-
-        isTestingConnection = true
+        let isReconnecting = connectionState.isUnreachable
+        activeSilentProbeTask?.cancel()
+        connectionState = .checking(isReconnecting: isReconnecting)
         lastErrorBanner = nil
-        defer { isTestingConnection = false }
 
-        // Build candidate URLs: primary first, plus verified Bonjour address fallback if LAN IP changed.
-        var candidates = [primaryURL]
-        if rawOverride == nil || rawOverride?.isEmpty == true {
-            if let match = discoveredHosts.first(where: {
-                utf8Equal($0.hostInstanceId, cred.hostInstanceId)
-                    && constantTimeUTF8Equal($0.certFingerprint, cred.pinnedCertFingerprint)
-                    && !utf8Equal($0.baseURLString, primaryURL)
-            }) {
-                candidates.append(match.baseURLString)
-            }
-        }
-
-        var lastError: Error?
-        for candidateURL in candidates {
-            let started = Date()
-            do {
-                let client = try HttpSyncClient(
-                    baseURLString: candidateURL,
-                    pinnedCertFingerprint: cred.pinnedCertFingerprint,
-                    bearerToken: cred.bearerToken,
-                    timeoutSeconds: 6.0
-                )
-                defer { client.close() }
-                let hello = try await client.hello()
-                let elapsedMs = max(1, Int((Date().timeIntervalSince(started) * 1000.0).rounded()))
-
-                guard utf8Equal(hello.instanceId, cred.hostInstanceId) else {
-                    throw SyncCoreError.conflict(
-                        code: "PEER_INSTANCE_MISMATCH",
-                        detail: "目标宿主 ID（\(hello.instanceId)）与已配对电脑不匹配"
-                    )
-                }
-                guard hello.protocolVersion == SyncProtocolConstants.protocolVersion else {
-                    throw SyncCoreError.validation(
-                        code: "UNSUPPORTED_SYNC_PROTOCOL",
-                        detail: "同步协议版本不兼容（宿主 v\(hello.protocolVersion)，本机 v\(SyncProtocolConstants.protocolVersion)）"
-                    )
-                }
-
-                guard self.credentialGeneration == gen else { return }
-
-                // Persist new LAN address if discovered via Bonjour or overridden cleanly.
-                if !utf8Equal(candidateURL, cred.baseUrl) {
-                    let updated = cred.updatingBaseUrl(candidateURL)
-                    try? await runOnStorageVoid { c in
-                        try c.credentialStore.save(updated)
-                    }
-                    if self.credentialGeneration == gen {
-                        self.pairedCredential = updated
-                    }
-                }
-
-                let result = SyncConnectionTestResult(
-                    ok: true,
+        do {
+            let outcome = try await resolveReachableHost(
+                cred: cred,
+                overrideBaseURL: overrideBaseURL,
+                allowRediscovery: isReconnecting || normalizeSyncBaseURL(overrideBaseURL) == nil,
+                timeoutSeconds: 5.0,
+                gen: gen
+            )
+            guard self.credentialGeneration == gen else { return }
+            switch outcome {
+            case .reachable(let resolvedURL, let hello, let elapsedMs):
+                self.connectionState = .connected(
                     latencyMs: elapsedMs,
-                    testedAt: Date(),
-                    resolvedUrl: candidateURL,
-                    summary: "连接正常 · \(elapsedMs) ms",
-                    detail: "电脑同步服务可用"
+                    checkedAt: Date(),
+                    resolvedUrl: resolvedURL
                 )
-                self.lastConnectionTest = result
-                self.logs.append("Connection test OK: \(candidateURL) (\(elapsedMs)ms, host_seq=\(hello.currentSyncSeq))")
-                self.showToast("连接正常（\(elapsedMs) ms）")
-                return
-            } catch {
-                lastError = error
-                self.logs.append("Connection test probe failed on \(candidateURL): \(error.localizedDescription)")
+                self.logs.append("Connection test OK: \(resolvedURL) (\(elapsedMs)ms, host_seq=\(hello.currentSyncSeq))")
+                self.showToast(isReconnecting ? "连接已恢复" : "连接正常")
+            case .failed(let error):
+                self.applyConnectionFailure(error, for: cred, invalidateBonjour: false)
+            }
+        } catch is CancellationError {
+            if self.credentialGeneration == gen {
+                self.connectionState = .idle
+            }
+        } catch {
+            if self.credentialGeneration == gen {
+                self.applyConnectionFailure(error, for: cred, invalidateBonjour: false)
             }
         }
-
-        guard self.credentialGeneration == gen else { return }
-        let friendlyDetail = Self.friendlyConnectionFailure(lastError)
-        self.lastConnectionTest = SyncConnectionTestResult(
-            ok: false,
-            latencyMs: 0,
-            testedAt: Date(),
-            resolvedUrl: primaryURL,
-            summary: "连接失败",
-            detail: friendlyDetail
-        )
-        self.bonjourBrowser?.invalidateHost(hostInstanceId: cred.hostInstanceId)
-    }
-
-    private static func friendlyConnectionFailure(_ error: Error?) -> String {
-        guard let err = error else { return "无法连接到 Windows 电脑" }
-        if let syncErr = err as? SyncCoreError {
-            switch syncErr {
-            case .dataIntegrity(let code, _) where code == "TLS_PIN_MISMATCH":
-                return "TLS 证书指纹不匹配，请在电脑端重新生成二维码并扫码配对。"
-            case .validation(let code, let detail):
-                if code == "HTTP_401" || code == "HTTP_403" || code == "UNAUTHORIZED" || code == "REVOKED" {
-                    return "配对凭据已失效或已被电脑端撤销，请重新扫码配对。"
-                }
-                return detail
-            case .network:
-                return "无法访问电脑同步端口，请确认手机与电脑在同一 Wi-Fi 且 Windows 端已开启同步服务。"
-            default:
-                return syncErr.localizedDescription
-            }
-        }
-        return err.localizedDescription
     }
 
     func unpairAsync() async {
         cancelActiveSync()
         activeBonjourVerifyTask?.cancel()
+        activeSilentProbeTask?.cancel()
         credentialGeneration += 1
         do {
             try await runOnStorageVoid { c in
@@ -750,7 +968,8 @@ final class AppStore: ObservableObject {
             }
             self.pairedCredential = nil
             self.lastSyncSummary = nil
-            self.lastConnectionTest = nil
+            self.lastSyncAt = nil
+            self.connectionState = .idle
             self.keychainCorrupt = false
             self.keychainWarning = nil
             logs.append("Cleared paired host credentials from Keychain (note: revoke peer on Windows if re-pairing)")
@@ -763,30 +982,21 @@ final class AppStore: ObservableObject {
 
     func runSync(overrideBaseURL: String? = nil) async {
         guard let appContainer = container, let cred = pairedCredential else {
-            lastErrorBanner = "请先在「设置 → 配对与同步」连接 Windows 宿主"
+            lastErrorBanner = "请先配对 Windows 电脑"
             return
         }
         guard !isSyncing else { return }
         if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, instanceId) {
-            lastErrorBanner = "本机实例 ID 与 Keychain 凭据不一致，请先解除配对并重新配对"
+            connectionState = .credentialInvalid(
+                detail: "本机实例 ID 已变更，请解除配对后重新扫码。",
+                checkedAt: Date()
+            )
+            lastErrorBanner = "本机实例 ID 与配对凭据不一致，请解除配对后重新扫码。"
             return
         }
 
         let gen = credentialGeneration
-        let rawOverride = overrideBaseURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let targetURL: String = {
-            if let ov = rawOverride, !ov.isEmpty {
-                return ov.hasSuffix("/") ? String(ov.dropLast()) : ov
-            }
-            if let discovered = discoveredHosts.first(where: {
-                utf8Equal($0.hostInstanceId, cred.hostInstanceId)
-                    && constantTimeUTF8Equal($0.certFingerprint, cred.pinnedCertFingerprint)
-            }) {
-                return discovered.baseURLString
-            }
-            return cred.baseUrl
-        }()
-
+        activeSilentProbeTask?.cancel()
         isSyncing = true
         lastErrorBanner = nil
 
@@ -799,8 +1009,36 @@ final class AppStore: ObservableObject {
                 self.activeSyncTask = nil
             }
 
-            self.logs.append("Starting sync with \(cred.hostInstanceId) @ \(targetURL)")
             do {
+                let probe = try await self.resolveReachableHost(
+                    cred: cred,
+                    overrideBaseURL: overrideBaseURL,
+                    allowRediscovery: true,
+                    timeoutSeconds: 5.0,
+                    gen: gen
+                )
+                guard !Task.isCancelled, self.credentialGeneration == gen else {
+                    throw CancellationError()
+                }
+                let targetURL: String
+                let preflightLatencyMs: Int
+                switch probe {
+                case .reachable(let url, _, let latencyMs):
+                    targetURL = url
+                    preflightLatencyMs = latencyMs
+                    self.connectionState = .connected(
+                        latencyMs: latencyMs,
+                        checkedAt: Date(),
+                        resolvedUrl: url
+                    )
+                case .failed(let error):
+                    self.applyConnectionFailure(error, for: cred, invalidateBonjour: false)
+                    self.lastErrorBanner = classifySyncError(error).userMessage
+                    self.logs.append("Sync preflight FAILED: \(error.localizedDescription)")
+                    return
+                }
+
+                self.logs.append("Starting sync with \(cred.hostInstanceId) @ \(targetURL)")
                 let client = try HttpSyncClient(
                     baseURLString: targetURL,
                     pinnedCertFingerprint: cred.pinnedCertFingerprint,
@@ -824,21 +1062,15 @@ final class AppStore: ObservableObject {
                     self.logs.append("Ignored post-sync credential write-back because pairing state changed")
                     return
                 }
+                let finishedAt = Date()
                 self.lastSyncSummary = summary
-
-                if !utf8Equal(targetURL, cred.baseUrl) {
-                    let updated = cred.updatingBaseUrl(targetURL)
-                    do {
-                        try await self.runOnStorageVoid { c in
-                            try c.credentialStore.save(updated)
-                        }
-                        if self.credentialGeneration == gen {
-                            self.pairedCredential = updated
-                        }
-                    } catch {
-                        self.logs.append("Failed to persist override URL in Keychain: \(error.localizedDescription)")
-                    }
-                }
+                self.lastSyncAt = finishedAt
+                self.connectionState = .connected(
+                    latencyMs: preflightLatencyMs,
+                    checkedAt: finishedAt,
+                    resolvedUrl: targetURL
+                )
+                await self.persistVerifiedHostURLIfNeeded(targetURL, cred: cred, gen: gen)
 
                 self.logs.append(
                     "Sync COMPLETE: rounds=\(summary.rounds), pull_pages=\(summary.pullPages), push_pages=\(summary.pushPages), "
@@ -846,7 +1078,7 @@ final class AppStore: ObservableObject {
                     + "blobs_down=\(summary.blobsDownloaded), blobs_up=\(summary.blobsUploaded), "
                     + "blobs_missing=\(summary.blobsSkippedMissing), stop=\(summary.stopReason.rawValue), converged=\(summary.converged)"
                 )
-                self.showToast(summary.converged ? "同步完成（拉取 \(summary.pulledRows) · 推送 \(summary.pushedRows)）" : "已保存同步进度，请再次点击同步")
+                self.showToast(summary.converged ? "同步完成" : "已保存部分进度，请再次同步")
             } catch is CancellationError {
                 await self.notifyLocalMutation(blobsChanged: true)
                 self.logs.append("Sync cancelled")
@@ -858,10 +1090,8 @@ final class AppStore: ObservableObject {
                     return
                 }
                 if self.credentialGeneration == gen {
-                    self.lastErrorBanner = error.localizedDescription
-                }
-                if let syncErr = error as? SyncCoreError, case .network = syncErr {
-                    self.bonjourBrowser?.invalidateHost(hostInstanceId: cred.hostInstanceId)
+                    self.applyConnectionFailure(error, for: cred, invalidateBonjour: true)
+                    self.lastErrorBanner = classifySyncError(error).userMessage
                 }
                 self.logs.append("Sync FAILED: \(error.localizedDescription)")
             }

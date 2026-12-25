@@ -2686,8 +2686,16 @@ export interface components {
             display_name: string;
             /** Is Revoked */
             is_revoked: boolean;
+            /** Last Activity At */
+            last_activity_at?: string | null;
+            /** Last Hello At */
+            last_hello_at?: string | null;
+            /** Last Remote Ip */
+            last_remote_ip?: string | null;
             /** Last Seen At */
             last_seen_at: string | null;
+            /** Last Sync At */
+            last_sync_at?: string | null;
             /** Peer Id */
             peer_id: string;
             /** Peer Instance Id */

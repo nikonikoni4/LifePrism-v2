@@ -25,7 +25,6 @@ enum DiaryScreenMode: String, CaseIterable, Identifiable {
 private struct DiaryDayLoadPayload: Sendable {
     let snapshot: DiaryVersionSnapshot
     let allDiaries: [DiaryEntry]
-    let conflicts: [DiaryConflictCopy]
     let attachments: [MediaAttachment]
     let dayMoods: [MoodEntry]
     let blobs: LocalBlobStore
@@ -53,9 +52,8 @@ final class DiaryViewModel: ObservableObject {
     @Published var deleteConflict: StaleVersionContext?
     @Published var showingDeleteConflictAlert: Bool = false
 
-    // Archive, Conflicts, Media, Linked Mood
+    // Archive, Media, Linked Mood
     @Published private(set) var allDiaries: [DiaryEntry] = []
-    @Published private(set) var conflicts: [DiaryConflictCopy] = []
     @Published private(set) var gallery = MediaGallery<UIImage>()
     @Published private(set) var isAttachingPhoto = false
     private var mediaSubscription: AnyCancellable?
@@ -73,10 +71,6 @@ final class DiaryViewModel: ObservableObject {
 
     var wordCount: Int64 {
         countDiaryWords(contentText)
-    }
-
-    var currentDateConflicts: [DiaryConflictCopy] {
-        conflicts.filter { utf8Equal($0.diaryDate, selectedDate) }
     }
 
     var streakDays: Int {
@@ -128,7 +122,6 @@ final class DiaryViewModel: ObservableObject {
             let payload: DiaryDayLoadPayload = try await store.runOnStorage { c in
                 let snap = try c.diary.getDiarySnapshot(date: targetDate)
                 let all = try c.diary.listActiveDiaries()
-                let conflicts = try c.diary.listConflicts(includeResolved: false)
                 let media = try c.media.listActiveMedia(ownerType: "diary", ownerId: targetDate)
                 let bounds = try localDayUtcBounds(dateString: targetDate)
                 let moods = try c.mood
@@ -137,7 +130,6 @@ final class DiaryViewModel: ObservableObject {
                 return DiaryDayLoadPayload(
                     snapshot: snap,
                     allDiaries: all,
-                    conflicts: conflicts,
                     attachments: media,
                     dayMoods: moods,
                     blobs: c.mediaBlobs
@@ -146,7 +138,6 @@ final class DiaryViewModel: ObservableObject {
 
             guard utf8Equal(selectedDate, targetDate), mediaRefresh === refresh else { return }
             self.allDiaries = payload.allDiaries
-            self.conflicts = payload.conflicts
             self.dayMoods = payload.dayMoods
 
             if switchingDay {
@@ -341,20 +332,6 @@ final class DiaryViewModel: ObservableObject {
         } catch let SyncCoreError.staleVersion(ctx) {
             deleteConflict = ctx
             showingDeleteConflictAlert = true
-        } catch {
-            errorBanner = error.localizedDescription
-        }
-    }
-
-    func resolveConflict(id: String, store: AppStore) async {
-        do {
-            let resolved: DiaryConflictCopy = try await store.runOnStorage { c in
-                try c.diary.resolveConflict(id: id)
-            }
-            store.logs.append("Resolved diary conflict \(resolved.id)")
-            await store.notifyLocalMutation()
-            await load(store: store, forceResetDraft: false)
-            store.showToast("已标记冲突副本为已解决")
         } catch {
             errorBanner = error.localizedDescription
         }

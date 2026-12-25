@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { settingsCommand, type SettingsCommand } from '@bridge/settings';
 import { createAppQueryClient } from '@renderer/app/queryClient';
@@ -10,11 +10,18 @@ const request = vi.hoisted(() => vi.fn());
 vi.mock('@renderer/platform/settingsAdapter', () => ({ requestSettings: request }));
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   request.mockReset();
 });
 
-function mountSync(paired = false) {
+function mountSync(
+  paired = false,
+  options?: {
+    probeOverride?: () => unknown;
+    peersOverride?: () => unknown;
+  },
+) {
   const store = useBackendStatusStore.getState();
   store.setStatus({ ...store.status, state: 'ready', instanceId: 'win#abc123def456' });
   request.mockImplementation(async (raw: SettingsCommand) => {
@@ -32,23 +39,45 @@ function mountSync(paired = false) {
         error_detail: null,
       };
     }
-    if (cmd.kind === 'peers') return paired ? [{
-      peer_id: 'paired', peer_instance_id: 'ios#test', display_name: 'Phone', is_revoked: false,
-      created_at: '2026-12-21T00:00:00.000000Z',
-    }] : [];
-    if (cmd.kind === 'models') return {
-      revision: 7, instance_id: 'win#abc123def456', secured: ['online'],
-      config: { providers: [
-        { id: 'online', name: 'DeepSeek', base_url: 'https://api.deepseek.com', models: [{name:'one'}] },
-        { id: 'local', name: 'Ollama', base_url: 'http://localhost:11434/v1', models: [{name:'two'}] },
-      ] },
-    };
+    if (cmd.kind === 'peers') {
+      if (options?.peersOverride) return options.peersOverride();
+      return paired
+        ? [
+            {
+              peer_id: 'paired',
+              peer_instance_id: 'ios#test',
+              display_name: 'Phone',
+              is_revoked: false,
+              created_at: '2026-12-21T00:00:00.000000Z',
+              last_seen_at: null,
+              last_hello_at: null,
+              last_sync_at: null,
+              last_activity_at: null,
+              last_remote_ip: null,
+              revoked_at: null,
+            },
+          ]
+        : [];
+    }
+    if (cmd.kind === 'models')
+      return {
+        revision: 7,
+        instance_id: 'win#abc123def456',
+        secured: ['online'],
+        config: {
+          providers: [
+            { id: 'online', name: 'DeepSeek', base_url: 'https://api.deepseek.com', models: [{ name: 'one' }] },
+            { id: 'local', name: 'Ollama', base_url: 'http://localhost:11434/v1', models: [{ name: 'two' }] },
+          ],
+        },
+      };
     if (cmd.kind === 'transferStatus') {
       return request.mock.calls.some(([c]) => c.kind === 'authorizeProviders')
-        ? {grant_id:'test',state:'pending',remaining_seconds:120} : null;
+        ? { grant_id: 'test', state: 'pending', remaining_seconds: 120 }
+        : null;
     }
-    if (cmd.kind === 'authorizeProviders') return { grant_id:'test',state:'pending',remaining_seconds:120 };
-    if (cmd.kind === 'revokeTransfer') return { grant_id:'test',state:'revoked',remaining_seconds:0 };
+    if (cmd.kind === 'authorizeProviders') return { grant_id: 'test', state: 'pending', remaining_seconds: 120 };
+    if (cmd.kind === 'revokeTransfer') return { grant_id: 'test', state: 'revoked', remaining_seconds: 0 };
     if (cmd.kind === 'history') return { events: [] };
     if (cmd.kind === 'pair') {
       return {
@@ -59,21 +88,32 @@ function mountSync(paired = false) {
       };
     }
     if (cmd.kind === 'probeSync') {
+      if (options?.probeOverride) return options.probeOverride();
       return {
         ok: true,
+        stage: 'host_ready_no_peers',
         latencyMs: 6,
         url: 'https://172.20.10.3:64306',
+        port: 64306,
         fingerprintMatched: true,
         mdnsActive: true,
         peerCount: 0,
-        message: '同步服务正常（6 ms · TLS 指纹正常 · 局域网发现已广播 · 等待手机扫码配对）',
+        verifiedPeerName: null,
+        verifiedPeerIp: null,
+        verifiedAt: null,
+        checkedAt: new Date().toISOString(),
+        message: '本机服务已监听 172.20.10.3:64306（mDNS 已广播），等待手机扫码配对。',
       };
     }
     throw new Error(`Unexpected command: ${cmd.kind}`);
   });
   Object.assign(HTMLDialogElement.prototype, {
-    showModal(this: HTMLDialogElement) { this.open = true; },
-    close(this: HTMLDialogElement) { this.open = false; },
+    showModal(this: HTMLDialogElement) {
+      this.open = true;
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false;
+    },
   });
 
   render(
@@ -94,42 +134,137 @@ function mountSync(paired = false) {
   );
 }
 
-it('shows one-tap QR pairing and runs live sync probe on demand', async () => {
+it('shows local host ready (not false phone-connected) when no peers are paired', async () => {
   mountSync();
 
   const pairBtn = await screen.findByRole('button', { name: /扫码配对/ });
   await waitFor(() => expect(pairBtn).toBeEnabled());
 
-  // Advanced technical details are collapsed by default.
   const detailsEl = document.querySelector('details');
   expect(detailsEl).not.toBeNull();
   expect(detailsEl?.open).toBe(false);
 
-  // Clicking 测试连接 probes the LAN sync host and renders the result banner.
   fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
-  expect(await screen.findByText('连接测试通过')).toBeInTheDocument();
+  expect(await screen.findByText('本机同步服务就绪')).toBeInTheDocument();
+  expect(screen.queryByText('手机端连通正常')).not.toBeInTheDocument();
   expect(request).toHaveBeenCalledWith({ kind: 'probeSync', address: '172.20.10.3' });
 
-  // Clicking 扫码配对 opens the QR modal directly.
   fireEvent.click(pairBtn);
   expect(await screen.findByAltText('一次性配对二维码')).toBeInTheDocument();
 });
 
-it.each([false, true])('requires explicit model selection and optional credential consent (%s)', async (keys) => {
-  mountSync(true);
-  fireEvent.click(await screen.findByText('发送模型配置'));
-  expect(await screen.findByRole('checkbox', { name: /Ollama/ })).toBeDisabled();
-  expect(screen.getByText('发送配置')).toBeDisabled();
-  fireEvent.click(screen.getByRole('checkbox', { name: /DeepSeek/ }));
-  const consent = screen.getByRole('switch', { name: /API Key/ });
-  expect(consent).toHaveAttribute('aria-checked', 'false');
-  if (keys) fireEvent.click(consent);
-  fireEvent.click(screen.getByText(keys ? '授权发送配置与密钥' : '发送配置'));
-  expect(await screen.findByText('等待 iPhone 确认')).toBeInTheDocument();
-  expect(request).toHaveBeenCalledWith({kind:'authorizeProviders',data:{
-    peer_id:'paired', revision:7, instance_id:'win#abc123def456', provider_ids:['online'],include_keys:keys,
-  }});
-  fireEvent.click(screen.getByText('撤回授权'));
-  expect(await screen.findByText('已撤回授权')).toBeInTheDocument();
-  expect(request).toHaveBeenCalledWith({kind:'revokeTransfer',data:{peer_id:'paired',grant_id:'test'}});
+it('waits for real phone handshake and upgrades to verified only after phone hits host', async () => {
+  let phoneArrived = false;
+  mountSync(true, {
+    probeOverride: () => ({
+      ok: true,
+      stage: 'host_ready_awaiting_peer',
+      latencyMs: 5,
+      url: 'https://172.20.10.3:64306',
+      port: 64306,
+      fingerprintMatched: true,
+      mdnsActive: true,
+      peerCount: 1,
+      verifiedPeerName: null,
+      verifiedPeerIp: null,
+      verifiedAt: null,
+      checkedAt: new Date().toISOString(),
+      message: '本机服务已监听 172.20.10.3:64306（mDNS 已广播），但尚未收到手机实测握手。',
+    }),
+    peersOverride: () => [
+      {
+        peer_id: 'paired',
+        peer_instance_id: 'ios#test',
+        display_name: 'My iPhone',
+        is_revoked: false,
+        created_at: '2026-12-21T00:00:00.000000Z',
+        last_seen_at: null,
+        last_hello_at: phoneArrived ? new Date().toISOString() : null,
+        last_sync_at: null,
+        last_activity_at: phoneArrived ? new Date().toISOString() : null,
+        last_remote_ip: phoneArrived ? '172.20.10.9' : null,
+        revoked_at: null,
+      },
+    ],
+  });
+
+  await screen.findByText('My iPhone');
+  fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+
+  expect(await screen.findByText(/本机服务就绪，正在等待手机握手验证/)).toBeInTheDocument();
+  expect(screen.queryByText('手机端连通正常')).not.toBeInTheDocument();
+
+  // Simulate iPhone sending an authenticated /sync/v1/hello while Windows is polling.
+  phoneArrived = true;
+  await waitFor(
+    () => {
+      expect(screen.getByText('手机端连通正常')).toBeInTheDocument();
+    },
+    { timeout: 4000 },
+  );
+  expect(screen.getByText(/My iPhone（172\.20\.10\.9）/)).toBeInTheDocument();
 });
+
+it('shows honest troubleshooting warning instead of success when no phone handshake arrives', async () => {
+  mountSync(true, {
+    probeOverride: () => ({
+      ok: true,
+      stage: 'host_ready_awaiting_peer',
+      latencyMs: 5,
+      url: 'https://172.20.10.3:64306',
+      port: 64306,
+      fingerprintMatched: true,
+      mdnsActive: true,
+      peerCount: 1,
+      verifiedPeerName: null,
+      verifiedPeerIp: null,
+      verifiedAt: null,
+      checkedAt: new Date().toISOString(),
+      message: '本机服务已监听 172.20.10.3:64306（mDNS 已广播），但尚未收到手机实测握手。',
+    }),
+  });
+
+  await screen.findByText('Phone');
+  fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+  expect(await screen.findByText(/正在等待手机握手验证/)).toBeInTheDocument();
+
+  // User cancels wait -> honest unverified host-only state with firewall/port guidance.
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '停止等待' }));
+  });
+  expect(await screen.findByText(/未验证手机连通/)).toBeInTheDocument();
+  expect(screen.getByText(/TCP 端口 64306/)).toBeInTheDocument();
+  expect(screen.queryByText('手机端连通正常')).not.toBeInTheDocument();
+});
+
+it.each([false, true])(
+  'requires explicit model selection and optional credential consent (%s)',
+  async (keys) => {
+    mountSync(true);
+    fireEvent.click(await screen.findByText('发送模型配置'));
+    expect(await screen.findByRole('checkbox', { name: /Ollama/ })).toBeDisabled();
+    expect(screen.getByText('发送配置')).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox', { name: /DeepSeek/ }));
+    const consent = screen.getByRole('switch', { name: /API Key/ });
+    expect(consent).toHaveAttribute('aria-checked', 'false');
+    if (keys) fireEvent.click(consent);
+    fireEvent.click(screen.getByText(keys ? '授权发送配置与密钥' : '发送配置'));
+    expect(await screen.findByText('等待 iPhone 确认')).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith({
+      kind: 'authorizeProviders',
+      data: {
+        peer_id: 'paired',
+        revision: 7,
+        instance_id: 'win#abc123def456',
+        provider_ids: ['online'],
+        include_keys: keys,
+      },
+    });
+    fireEvent.click(screen.getByText('撤回授权'));
+    expect(await screen.findByText('已撤回授权')).toBeInTheDocument();
+    expect(request).toHaveBeenCalledWith({
+      kind: 'revokeTransfer',
+      data: { peer_id: 'paired', grant_id: 'test' },
+    });
+  },
+);

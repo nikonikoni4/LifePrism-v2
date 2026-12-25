@@ -5,6 +5,7 @@ import secrets
 import threading
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from typing import Literal
 
 from lifeprism.contexts.sync.domain import (
     DEFAULT_PAIRING_TTL_SECONDS,
@@ -25,6 +26,7 @@ from lifeprism.shared import (
     NotFoundError,
     Sha256Hex,
     UnitOfWork,
+    UtcTimestamp,
     ValidationError,
     format_utc_us,
     new_uuid7,
@@ -42,6 +44,16 @@ _LAST_SEEN_TOUCH_INTERVAL_SECONDS = 60
 @dataclass(frozen=True, slots=True)
 class _PendingChallenge:
     expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class PeerLiveActivity:
+    """In-memory per-peer live connectivity timestamps (unthrottled, never persisted to sync rows)."""
+
+    last_hello_at: UtcTimestamp | None = None
+    last_sync_at: UtcTimestamp | None = None
+    last_activity_at: UtcTimestamp | None = None
+    last_remote_ip: str | None = None
 
 
 class PairingService:
@@ -67,6 +79,7 @@ class PairingService:
         self._host_instance_id = host_instance_id
         self._lock = threading.Lock()
         self._pending: dict[Sha256Hex, _PendingChallenge] = {}
+        self._live_activity: dict[str, PeerLiveActivity] = {}
         self._default_cert_fingerprint: Sha256Hex | None = (
             validate_sha256(str(default_cert_fingerprint))
             if default_cert_fingerprint is not None
@@ -217,6 +230,9 @@ class PairingService:
                 )
             saved = self._repo.save(peer)
 
+        with self._lock:
+            self._live_activity[saved.peer_id] = PeerLiveActivity(last_activity_at=now_ts)
+
         return ClaimedPairing(
             peer=saved,
             bearer_token=raw_token,
@@ -252,6 +268,33 @@ class PairingService:
             return replace(peer, last_seen_at=now_ts)
         return peer
 
+    def record_peer_activity(
+        self,
+        peer_id: str,
+        *,
+        kind: Literal["hello", "sync", "other"] = "other",
+        remote_ip: str | None = None,
+    ) -> PeerLiveActivity:
+        """Record an unthrottled authenticated LAN request from a paired peer in memory."""
+        now_ts = format_utc_us(self._clock.now_utc())
+        cleaned_ip = remote_ip.strip() if remote_ip is not None else None
+        if cleaned_ip == "":
+            cleaned_ip = None
+        with self._lock:
+            prev = self._live_activity.get(peer_id, PeerLiveActivity())
+            updated = PeerLiveActivity(
+                last_hello_at=now_ts if kind == "hello" else prev.last_hello_at,
+                last_sync_at=now_ts if kind == "sync" else prev.last_sync_at,
+                last_activity_at=now_ts,
+                last_remote_ip=cleaned_ip if cleaned_ip is not None else prev.last_remote_ip,
+            )
+            self._live_activity[peer_id] = updated
+            return updated
+
+    def get_peer_activity(self, peer_id: str) -> PeerLiveActivity:
+        with self._lock:
+            return self._live_activity.get(peer_id, PeerLiveActivity())
+
     def list_peers(self, *, include_revoked: bool = False) -> list[PairedPeer]:
         return self._repo.list_all(include_revoked=include_revoked)
 
@@ -260,6 +303,9 @@ class PairingService:
             cleaned_id = require_identifier(peer_id, "peer_id")
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_PEER_ID") from exc
+
+        with self._lock:
+            self._live_activity.pop(cleaned_id, None)
 
         with self._uow.transaction():
             existing = self._repo.get(cleaned_id)

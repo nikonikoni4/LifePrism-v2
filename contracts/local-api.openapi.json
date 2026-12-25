@@ -3995,6 +3995,45 @@
             "title": "Is Revoked",
             "type": "boolean"
           },
+          "last_activity_at": {
+            "anyOf": [
+              {
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Activity At"
+          },
+          "last_hello_at": {
+            "anyOf": [
+              {
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Hello At"
+          },
+          "last_remote_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Remote Ip"
+          },
           "last_seen_at": {
             "anyOf": [
               {
@@ -4008,6 +4047,20 @@
               }
             ],
             "title": "Last Seen At"
+          },
+          "last_sync_at": {
+            "anyOf": [
+              {
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Sync At"
           },
           "peer_id": {
             "title": "Peer Id",

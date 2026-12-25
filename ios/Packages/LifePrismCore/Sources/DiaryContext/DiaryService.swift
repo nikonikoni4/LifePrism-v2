@@ -156,11 +156,12 @@ public final class DiaryService: @unchecked Sendable {
     ) throws -> [DiaryConflictReview] {
         try db.inRead {
             try repo.listConflicts(diaryDate: diaryDate, includeResolved: includeResolved).map { conflict in
-                let current = try repo.fetchDiary(date: conflict.diaryDate)
+                let existing = try repo.fetchDiary(date: conflict.diaryDate)
+                let snapshot = try makeSnapshot(date: conflict.diaryDate, existing: existing)
                 return DiaryConflictReview(
                     conflict: conflict,
-                    current: current,
-                    currentSnapshot: try makeSnapshot(date: conflict.diaryDate, existing: current)
+                    current: snapshot.latest,
+                    currentSnapshot: snapshot
                 )
             }
         }
@@ -185,16 +186,15 @@ public final class DiaryService: @unchecked Sendable {
 
             let current = try repo.fetchDiary(date: existingConflict.diaryDate)
             let actual = try makeSnapshot(date: existingConflict.diaryDate, existing: current)
+            if existingConflict.isResolved {
+                return DiaryConflictResolutionResult(diary: actual.latest, conflict: existingConflict)
+            }
             try verifyExpectedDiaryVersion(expected: expected, actual: actual)
 
             let resolvedDiary: DiaryEntry?
             switch choice {
             case .keepCurrent:
-                if let current, !current.isDeleted {
-                    resolvedDiary = current
-                } else {
-                    resolvedDiary = nil
-                }
+                resolvedDiary = actual.latest
             case .keepConflict:
                 resolvedDiary = try saveDiaryInTransaction(
                     date: existingConflict.diaryDate,
@@ -209,15 +209,9 @@ public final class DiaryService: @unchecked Sendable {
                 )
             }
 
-            let resolved = existingConflict.isResolved
-                ? existingConflict
-                : try existingConflict.resolved(nowUs: db.clock.nowUtcMicros(), actor: instanceId)
-            let savedConflict = existingConflict.isResolved
-                ? existingConflict
-                : try resolved.with(syncSeq: db.nextSyncSeq())
-            if !existingConflict.isResolved {
-                try repo.upsertConflict(savedConflict)
-            }
+            let resolved = try existingConflict.resolved(nowUs: db.clock.nowUtcMicros(), actor: instanceId)
+            let savedConflict = try resolved.with(syncSeq: db.nextSyncSeq())
+            try repo.upsertConflict(savedConflict)
             return DiaryConflictResolutionResult(diary: resolvedDiary, conflict: savedConflict)
         }
     }

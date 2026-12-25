@@ -1,8 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  Clock,
   QrCode,
   RefreshCw,
   Smartphone,
@@ -16,6 +18,28 @@ import type { ShellProps } from './System';
 import { ProviderTransfer } from './ProviderTransfer';
 
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false });
+const PEER_VERIFY_WAIT_SECONDS = 15;
+const PEER_VERIFY_POLL_MS = 1200;
+
+function findFreshHandshakePeer(
+  list: Results['peers'],
+  sinceMs: number,
+): { name: string; ip: string | null; at: string } | null {
+  for (const peer of list) {
+    if (peer.is_revoked) continue;
+    const rawTs = peer.last_activity_at ?? peer.last_hello_at ?? peer.last_sync_at ?? null;
+    if (!rawTs) continue;
+    const tsMs = Date.parse(rawTs);
+    if (Number.isFinite(tsMs) && tsMs >= sinceMs - 2000) {
+      return {
+        name: peer.display_name,
+        ip: peer.last_remote_ip ?? null,
+        at: rawTs,
+      };
+    }
+  }
+  return null;
+}
 
 function Pair({
   value,
@@ -88,7 +112,10 @@ export function Sync({ shell, update, busy }: ShellProps) {
     [problem, setProblem] = useState(''),
     [loading, setLoading] = useState(false),
     [testing, setTesting] = useState(false),
-    [probe, setProbe] = useState<SyncProbeResult | null>(null);
+    [probe, setProbe] = useState<SyncProbeResult | null>(null),
+    [waitState, setWaitState] = useState<{ startedAtMs: number; secondsLeft: number } | null>(null),
+    [peerTimedOut, setPeerTimedOut] = useState(false);
+  const waitRunIdRef = useRef(0);
   const [qr, setQR] = useState<{ image: Results['pair']; previous: string[] }>();
   const [target, setTarget] = useState<string>();
   const recipient = peers.data?.find(p => p.peer_id === target && !p.is_revoked);
@@ -97,6 +124,64 @@ export function Sync({ shell, update, busy }: ShellProps) {
   const data = host.data;
   const addresses = data?.lan_addresses ?? [];
   const chosen = (addresses.includes(address) ? address : addresses[0]) || '';
+
+  useEffect(() => {
+    if (!waitState) return;
+    const runId = waitRunIdRef.current;
+    let active = true;
+
+    const countdown = setInterval(() => {
+      if (!active || waitRunIdRef.current !== runId) return;
+      const elapsedSec = Math.floor((Date.now() - waitState.startedAtMs) / 1000);
+      const remaining = Math.max(0, PEER_VERIFY_WAIT_SECONDS - elapsedSec);
+      if (remaining <= 0) {
+        setWaitState(null);
+        setPeerTimedOut(true);
+      } else {
+        setWaitState((prev) => (prev ? { ...prev, secondsLeft: remaining } : null));
+      }
+    }, 500);
+
+    const poll = setInterval(() => {
+      if (!active || waitRunIdRef.current !== runId) return;
+      void requestSettings({ kind: 'peers' })
+        .then((latestPeers) => {
+          if (!active || waitRunIdRef.current !== runId) return;
+          const hit = findFreshHandshakePeer(latestPeers, waitState.startedAtMs);
+          if (hit) {
+            const ipNote = hit.ip ? `（${hit.ip}）` : '';
+            setWaitState(null);
+            setPeerTimedOut(false);
+            setProbe((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    ok: true,
+                    stage: 'peer_verified',
+                    verifiedPeerName: hit.name,
+                    verifiedPeerIp: hit.ip,
+                    verifiedAt: hit.at,
+                    message: `已收到 ${hit.name}${ipNote} 的实测握手，端到端连通正常。`,
+                  }
+                : prev,
+            );
+            void peers.refetch();
+          }
+        })
+        .catch(() => {});
+    }, PEER_VERIFY_POLL_MS);
+
+    return () => {
+      active = false;
+      clearInterval(countdown);
+      clearInterval(poll);
+    };
+  }, [waitState?.startedAtMs]);
+
+  function stopPeerWait() {
+    waitRunIdRef.current += 1;
+    setWaitState(null);
+  }
 
   async function run(action: () => Promise<unknown>) {
     setProblem('');
@@ -120,14 +205,21 @@ export function Sync({ shell, update, busy }: ShellProps) {
   }
 
   async function handleTestSync() {
+    stopPeerWait();
+    setPeerTimedOut(false);
     setProblem('');
     setTesting(true);
     try {
+      const startedAtMs = Date.now();
       const res = await requestSettings({
         kind: 'probeSync',
         address: chosen || undefined,
       });
       setProbe(res);
+      if (res.stage === 'host_ready_awaiting_peer') {
+        waitRunIdRef.current += 1;
+        setWaitState({ startedAtMs, secondsLeft: PEER_VERIFY_WAIT_SECONDS });
+      }
       await Promise.all([host.refetch(), peers.refetch()]);
     } catch (e) {
       setProblem(message(e));
@@ -185,6 +277,8 @@ export function Sync({ shell, update, busy }: ShellProps) {
             disabled={busy}
             value={shell.sync}
             onChange={(v) => {
+              stopPeerWait();
+              setPeerTimedOut(false);
               setProbe(null);
               update('sync', v);
             }}
@@ -196,19 +290,64 @@ export function Sync({ shell, update, busy }: ShellProps) {
 
         {probe && (
           <div className="row" role="status">
-            <div className="flex">
-              {probe.ok ? (
+            <div className="flex" style={{ alignItems: 'flex-start' }}>
+              {probe.stage === 'peer_verified' ? (
                 <CheckCircle2 className="green" />
-              ) : (
+              ) : probe.stage === 'host_failed' ? (
                 <XCircle className="danger" />
+              ) : waitState ? (
+                <Clock style={{ color: 'var(--blue)' }} />
+              ) : probe.stage === 'host_ready_no_peers' ? (
+                <Wifi style={{ color: 'var(--blue)' }} />
+              ) : (
+                <AlertTriangle style={{ color: '#b4690e' }} />
               )}
               <div>
-                <h3 className={probe.ok ? 'green' : 'danger'}>
-                  {probe.ok ? '连接测试通过' : '连接测试未通过'}
-                </h3>
-                <p>{probe.message}</p>
+                {probe.stage === 'peer_verified' ? (
+                  <>
+                    <h3 className="green">手机端连通正常</h3>
+                    <p>{probe.message}</p>
+                  </>
+                ) : probe.stage === 'host_failed' ? (
+                  <>
+                    <h3 className="danger">本机同步服务未就绪</h3>
+                    <p>{probe.message}</p>
+                  </>
+                ) : probe.stage === 'host_ready_no_peers' ? (
+                  <>
+                    <h3>本机同步服务就绪</h3>
+                    <p>{probe.message}</p>
+                  </>
+                ) : waitState ? (
+                  <>
+                    <h3>
+                      本机服务就绪，正在等待手机握手验证（剩余 {waitState.secondsLeft} 秒）
+                    </h3>
+                    <p>
+                      本机自检不代表手机可达。请在 iPhone 打开 LifePrism（或点击「测试连接」），收到真实握手后即确认连通。
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <h3 style={{ color: '#9a5b0c' }}>
+                      {peerTimedOut
+                        ? '本机同步服务正常，但尚未收到手机响应'
+                        : '本机同步服务就绪（未验证手机连通）'}
+                    </h3>
+                    <p>{probe.message}</p>
+                    <p className="small" style={{ marginTop: 6 }}>
+                      排查建议：① 确认 iPhone 当前已打开 LifePrism；② 确认手机与电脑在同一 Wi-Fi 且未开启路由器 AP 隔离；③ 确认 Windows 防火墙已放行 TCP 端口{' '}
+                      {probe.port ?? data?.port ?? ''}（当前地址 {probe.url ?? chosen}）；④ 若电脑刚切换网络，请在手机端点击「重新连接」。
+                    </p>
+                  </>
+                )}
               </div>
             </div>
+            {waitState && (
+              <button className="plain sub" onClick={stopPeerWait}>
+                停止等待
+              </button>
+            )}
           </div>
         )}
 
@@ -267,9 +406,15 @@ export function Sync({ shell, update, busy }: ShellProps) {
               key={peer.peer_id}
               label={peer.display_name}
               description={
-                peer.last_seen_at
-                  ? '上次同步 ' + time(peer.last_seen_at)
-                  : '配对于 ' + time(peer.created_at)
+                peer.last_sync_at
+                  ? '上次同步 ' + time(peer.last_sync_at)
+                  : peer.last_activity_at
+                    ? '最近握手 ' +
+                      time(peer.last_activity_at) +
+                      (peer.last_remote_ip ? ' · ' + peer.last_remote_ip : '')
+                    : peer.last_seen_at
+                      ? '最近活动 ' + time(peer.last_seen_at)
+                      : '配对于 ' + time(peer.created_at)
               }
               icon={<Smartphone />}
             >

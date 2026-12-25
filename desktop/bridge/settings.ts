@@ -18,13 +18,25 @@ export type ShellOptions = {
   autostart: boolean;
   canAutostart: boolean;
 };
+export type SyncProbeStage =
+  | 'host_failed'
+  | 'host_ready_no_peers'
+  | 'host_ready_awaiting_peer'
+  | 'peer_verified';
+
 export type SyncProbeResult = {
   ok: boolean;
+  stage: SyncProbeStage;
   latencyMs: number;
   url: string | null;
+  port: number | null;
   fingerprintMatched: boolean;
   mdnsActive: boolean;
   peerCount: number;
+  verifiedPeerName: string | null;
+  verifiedPeerIp: string | null;
+  verifiedAt: string | null;
+  checkedAt: string;
   message: string;
 };
 

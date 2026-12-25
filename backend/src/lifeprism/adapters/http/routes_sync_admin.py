@@ -90,7 +90,13 @@ def list_paired_peers(
     include_revoked: Annotated[bool, Query()] = False,
 ) -> list[PairedPeerResponse]:
     peers = container.pairing_service.list_peers(include_revoked=include_revoked)
-    return [PairedPeerResponse.from_domain(p) for p in peers]
+    return [
+        PairedPeerResponse.from_domain(
+            p,
+            activity=container.pairing_service.get_peer_activity(p.peer_id),
+        )
+        for p in peers
+    ]
 
 
 @router.delete("/pairing/peers/{peer_id}", response_model=PairedPeerResponse)

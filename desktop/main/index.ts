@@ -422,6 +422,9 @@ void app.whenReady().then(async () => {
 
   powerMonitor.on('resume', () => {
     notifyFocusRevalidate();
+    if (backend.getStatus().state === 'ready') {
+      void apiClient.settings({ kind: 'network' }).catch(() => {});
+    }
   });
 
   await backend.start();

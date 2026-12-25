@@ -143,7 +143,7 @@ struct HomeView: View {
 
     private var conflictNoticeBanner: some View {
         Button {
-            store.push(.settingsSync, in: .settings)
+            store.openSyncSettings()
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -172,7 +172,7 @@ struct HomeView: View {
 
     private func warningBanner(_ text: String) -> some View {
         Button {
-            store.push(.settingsSync, in: .settings)
+            store.openSyncSettings()
         } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "key.fill")

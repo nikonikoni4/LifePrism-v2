@@ -22,6 +22,7 @@ from lifeprism.contexts.diary.domain import (
 )
 from lifeprism.contexts.media.domain import MediaAttachment, MediaKind
 from lifeprism.contexts.mood.domain import MoodEntry, MoodFactor, MoodWord
+from lifeprism.contexts.sync.application import PeerLiveActivity
 from lifeprism.contexts.sync.domain import (
     MDNS_SERVICE_TYPE,
     SYNC_PROTOCOL_VERSION,
@@ -498,17 +499,42 @@ class PairedPeerResponse(BaseModel):
     display_name: str
     created_at: CanonicalUtcField
     last_seen_at: CanonicalUtcField | None
+    last_hello_at: CanonicalUtcField | None = None
+    last_sync_at: CanonicalUtcField | None = None
+    last_activity_at: CanonicalUtcField | None = None
+    last_remote_ip: str | None = None
     revoked_at: CanonicalUtcField | None
     is_revoked: bool
 
     @classmethod
-    def from_domain(cls, peer: PairedPeer) -> PairedPeerResponse:
+    def from_domain(
+        cls,
+        peer: PairedPeer,
+        *,
+        activity: PeerLiveActivity | None = None,
+    ) -> PairedPeerResponse:
         return cls(
             peer_id=peer.peer_id,
             peer_instance_id=str(peer.peer_instance_id),
             display_name=peer.display_name,
             created_at=str(peer.created_at),
             last_seen_at=str(peer.last_seen_at) if peer.last_seen_at is not None else None,
+            last_hello_at=(
+                str(activity.last_hello_at)
+                if activity is not None and activity.last_hello_at is not None
+                else None
+            ),
+            last_sync_at=(
+                str(activity.last_sync_at)
+                if activity is not None and activity.last_sync_at is not None
+                else None
+            ),
+            last_activity_at=(
+                str(activity.last_activity_at)
+                if activity is not None and activity.last_activity_at is not None
+                else None
+            ),
+            last_remote_ip=activity.last_remote_ip if activity is not None else None,
             revoked_at=str(peer.revoked_at) if peer.revoked_at is not None else None,
             is_revoked=peer.is_revoked,
         )

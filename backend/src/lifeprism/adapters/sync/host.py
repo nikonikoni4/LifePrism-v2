@@ -259,6 +259,13 @@ def _require_paired_peer(
             headers=auth_headers,
         )
     request.state.sync_device = peer.display_name
+    remote_ip = request.client.host if request.client is not None else None
+    activity_kind = "hello" if request.url.path == "/sync/v1/hello" else "other"
+    container.pairing_service.record_peer_activity(
+        peer.peer_id,
+        kind=activity_kind,
+        remote_ip=remote_ip,
+    )
     return peer
 
 
@@ -475,6 +482,7 @@ def create_sync_app(
 
     @app.get("/sync/v1/changes")
     def pull_changes(
+        request: Request,
         peer: AuthPeerDep,
         _proto: ProtocolHeaderDep,
         app_container: ContainerDep,
@@ -506,6 +514,11 @@ def create_sync_app(
             upper_seq=upper_seq,
             max_bytes=clamped_max_bytes,
         )
+        app_container.pairing_service.record_peer_activity(
+            peer.peer_id,
+            kind="sync",
+            remote_ip=request.client.host if request.client is not None else None,
+        )
         raw_bytes = encode_page_wire_bytes(page)
         return Response(
             content=raw_bytes,
@@ -515,6 +528,7 @@ def create_sync_app(
 
     @app.post("/sync/v1/changes", response_model=PushAckWire)
     def push_changes(
+        request: Request,
         peer: AuthPeerDep,
         _proto: ProtocolHeaderDep,
         body: SyncChangesBatchWire,
@@ -528,6 +542,11 @@ def create_sync_app(
             )
         batch = wire_to_batch(body)
         ack = app_container.sync_engine.handle_push(batch)
+        app_container.pairing_service.record_peer_activity(
+            peer.peer_id,
+            kind="sync",
+            remote_ip=request.client.host if request.client is not None else None,
+        )
         return ack_to_wire(ack)
 
     @app.post("/sync/v1/blobs/missing", response_model=MissingBlobsResponse)

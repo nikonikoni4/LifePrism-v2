@@ -22,6 +22,7 @@ struct RootTabView: View {
             if newPhase == .active {
                 store.handleAppBecameActive()
             } else {
+                store.handleAppDidLeaveActive()
                 voice.abort(store: store)
             }
         }
