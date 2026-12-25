@@ -398,7 +398,7 @@ final class AppStore: ObservableObject {
             return false
         }
         do {
-            let expected = review.currentSnapshot.toExpectedVersion()
+            let expected = try review.currentSnapshot.toExpectedVersion()
             _ = try await runOnStorage { c in
                 try c.diary.resolveConflict(id: id, choice: choice, expected: expected)
             }
