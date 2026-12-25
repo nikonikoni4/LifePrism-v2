@@ -1,6 +1,7 @@
 # Local dev data & scratch (never commit)
 .local/
 .scratch/
+.worktree/
 .hypothesis
 uv.lock
 # Secrets & env

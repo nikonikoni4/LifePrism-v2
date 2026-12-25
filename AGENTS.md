@@ -36,6 +36,7 @@ Read only the matching doc or local `AGENTS.md` needed for the current task (sin
 | ACT values & commitments axis | [docs/product/价值与承诺主轴设计.md](docs/product/价值与承诺主轴设计.md) |
 | Tech stack & backend architecture | [docs/product/技术选型与后端总体架构.md](docs/product/技术选型与后端总体架构.md) |
 | Design roadmap & UI prototype notes | [docs/product/下一阶段设计顺序.md](docs/product/下一阶段设计顺序.md), [docs/product/交互与原型备忘.md](docs/product/交互与原型备忘.md) |
+| iOS UI & prototype design guidelines | [docs/product/ui/iOS界面设计规范.md](docs/product/ui/iOS界面设计规范.md) |
 | Architecture Decision Records | `docs/adr/` |
 | Cross-module invariants & traps | `docs/internals/` |
 | Bugs, limitations & tech debt log | `docs/history-bugs/` |
