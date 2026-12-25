@@ -292,6 +292,17 @@ struct HomeView: View {
                     store.push(.diary(date: dateKey, startInEdit: false), in: .home)
                 }
             )
+        case .recentTimeline:
+            HomeTimelineWidgetCard(
+                todayKey: snapshot.todayKey,
+                timeBlocks: snapshot.todayTimeBlocks,
+                activitySegments: snapshot.todayActivitySegments,
+                activityCategories: snapshot.activityCategories,
+                palette: palette,
+                onTap: {
+                    store.push(.timeTimeline(date: snapshot.todayKey), in: .home)
+                }
+            )
         case .moodOverview:
             HomeMoodWidgetCard(
                 snapshot: snapshot,

@@ -6,6 +6,7 @@ import LifePrismShared
 import MoodContext
 import RecordsContext
 import SwiftUI
+import TimeBlocksContext
 import ValuesContext
 
 struct HomeDiaryDayDot: Identifiable, Sendable, Equatable {
@@ -25,6 +26,9 @@ struct HomeSnapshot: Sendable {
     let todayMoods: [MoodEntry]
     let activitySummary: ActivityDailySummary?
     let activitySunburst: SunburstTreeResult?
+    let todayTimeBlocks: [TimeBlock]
+    let todayActivitySegments: [ActivityTimelineSegment]
+    let activityCategories: [ActivityCategory]
     let activeCommitmentCount: Int
     let topCommitmentTitle: String?
     let coreValueCount: Int
@@ -145,20 +149,21 @@ final class HomeViewModel: ObservableObject {
                     .listEntries(startTime: bounds.startUtc, endTime: bounds.endUtc)
                     .sorted { utf8LessThan($0.occurredAt, $1.occurredAt) }
 
-                // Today's Windows computer activity (read-only)
+                // Today's Windows computer activity (read-only) & standalone manual time blocks
                 let activity = try? c.activity.dailySummary(dateString: today)
+                let todayActivitySegments = (try? c.activity.listTimeline(startUtc: bounds.startUtc, endUtc: bounds.endUtc)) ?? []
+                let activityCategories = (try? c.activity.listCategories()) ?? []
                 let activitySunburst: SunburstTreeResult? = {
-                    guard let segs = try? c.activity.listTimeline(startUtc: bounds.startUtc, endUtc: bounds.endUtc),
-                          let cats = try? c.activity.listCategories()
-                    else { return nil }
-                    let events = DayActivityEvent.fromSegments(segs, dateString: today)
-                    let lookup = TimeCategoryLookup(categories: cats)
+                    guard !todayActivitySegments.isEmpty || !activityCategories.isEmpty else { return nil }
+                    let events = DayActivityEvent.fromSegments(todayActivitySegments, dateString: today)
+                    let lookup = TimeCategoryLookup(categories: activityCategories)
                     return SunburstTreeBuilder.build(
                         events: events,
                         lookup: lookup,
                         includeIdle: false
                     )
                 }()
+                let todayTimeBlocks = (try? c.timeBlocks.listBlocks(startUtc: bounds.startUtc, endUtc: bounds.endUtc)) ?? []
 
                 // Active commitments
                 let commitments = try c.commitments.listCommitments(status: .active)
@@ -181,6 +186,9 @@ final class HomeViewModel: ObservableObject {
                     todayMoods: todayMoods,
                     activitySummary: activity,
                     activitySunburst: activitySunburst,
+                    todayTimeBlocks: todayTimeBlocks,
+                    todayActivitySegments: todayActivitySegments,
+                    activityCategories: activityCategories,
                     activeCommitmentCount: commitments.count,
                     topCommitmentTitle: commitments.first?.content,
                     coreValueCount: universe.values.count,
@@ -237,6 +245,7 @@ extension HomeModuleKind {
     var displayTitle: String {
         switch self {
         case .recentDiary: return "今日日记"
+        case .recentTimeline: return "时间线"
         case .moodOverview: return "今日心情"
         case .commitments: return "承诺清单"
         case .syncConnection: return "设备同步"
@@ -249,6 +258,7 @@ extension HomeModuleKind {
     var systemImage: String {
         switch self {
         case .recentDiary: return "book.closed"
+        case .recentTimeline: return "clock"
         case .moodOverview: return "face.smiling"
         case .commitments: return "checklist"
         case .syncConnection: return "arrow.triangle.2.circlepath"
@@ -259,7 +269,7 @@ extension HomeModuleKind {
     }
 
     var supportsHalfWidth: Bool {
-        self != .recentDiary && self != .activitySunburst
+        self != .recentDiary && self != .recentTimeline && self != .activitySunburst
     }
 }
 

@@ -4,6 +4,7 @@ import LifePrismShared
 
 public enum HomeModuleKind: String, Sendable, Codable, CaseIterable, Identifiable {
     case recentDiary = "diary"
+    case recentTimeline = "timeline"
     case moodOverview = "mood"
     case commitments = "commitments"
     case syncConnection = "sync"
@@ -157,12 +158,13 @@ public struct HomeLayoutConfig: Sendable, Codable, Equatable {
 
     public static let defaultWideModules: [HomeModuleKind] = [
         .recentDiary,
+        .recentTimeline,
         .syncConnection,
         .activitySunburst,
     ]
 
     public static let `default` = HomeLayoutConfig(
-        enabledModules: [.recentDiary, .moodOverview, .commitments, .syncConnection, .activitySunburst],
+        enabledModules: [.recentDiary, .recentTimeline, .moodOverview, .commitments, .syncConnection, .activitySunburst],
         lastBrowseModuleId: nil,
         wideModules: defaultWideModules
     )
@@ -207,7 +209,7 @@ public struct HomeLayoutConfig: Sendable, Codable, Equatable {
     }
 
     public func isWide(_ module: HomeModuleKind) -> Bool {
-        if module == .recentDiary || module == .activitySunburst {
+        if module == .recentDiary || module == .recentTimeline || module == .activitySunburst {
             return true
         }
         return wideModules.contains(module)

@@ -1,8 +1,9 @@
 import type { ModuleDeclaration } from '@renderer/shared/navigation';
 import { lazy } from 'react';
 import { extension, reportViews } from '@renderer/shared/widgets';
-import { ChartLine, ChartPie, Monitor } from 'lucide-react';
+import { ChartLine, ChartPie, Clock, Monitor } from 'lucide-react';
 import { ActivityCard } from './ActivityCard';
+import { TimelineHomeCard } from './TimelineHomeCard';
 import './widgets.css';
 
 const TrendCard = lazy(() => import('./report/TrendCard'));
@@ -11,6 +12,15 @@ const ActivityPage = lazy(() => import('./ActivityPage').then((mod) => ({ defaul
 export const activityModule: ModuleDeclaration = {
   moduleId: 'activity',
   widgets: [
+    {
+      ...extension('activity.timeline'),
+      title: '时间线',
+      icon: Clock,
+      detail: '最近 4 小时的时段记录与电脑活动',
+      sizes: ['m'],
+      views: { home: { size: 'm', order: 15 } },
+      component: TimelineHomeCard,
+    },
     {
       kind: 'activity',
       title: '电脑活动',
