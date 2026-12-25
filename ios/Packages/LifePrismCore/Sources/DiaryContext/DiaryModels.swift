@@ -29,6 +29,43 @@ public func deterministicConflictId(
 public typealias DiaryVersionSnapshot = VersionSnapshot<DiaryEntry>
 public typealias DiaryDeleteResult = DeleteResult
 
+/// The user-facing decision made when resolving two active diary versions.
+/// The current diary row remains the local winner until a keep-conflict or merge
+/// decision explicitly writes a new local row.
+public enum DiaryConflictResolutionChoice: Sendable, Equatable {
+    case keepCurrent
+    case keepConflict
+    case merge(contentMd: String)
+}
+
+public struct DiaryConflictReview: Sendable, Identifiable {
+    public let conflict: DiaryConflictCopy
+    public let current: DiaryEntry?
+    public let currentSnapshot: DiaryVersionSnapshot
+
+    public var id: String { conflict.id }
+
+    public init(
+        conflict: DiaryConflictCopy,
+        current: DiaryEntry?,
+        currentSnapshot: DiaryVersionSnapshot
+    ) {
+        self.conflict = conflict
+        self.current = current
+        self.currentSnapshot = currentSnapshot
+    }
+}
+
+public struct DiaryConflictResolutionResult: Sendable {
+    public let diary: DiaryEntry?
+    public let conflict: DiaryConflictCopy
+
+    public init(diary: DiaryEntry?, conflict: DiaryConflictCopy) {
+        self.diary = diary
+        self.conflict = conflict
+    }
+}
+
 public extension StaleVersionContext {
     var latestDiary: DiaryEntry? {
         guard case .row(let syncRow) = latestPayload,

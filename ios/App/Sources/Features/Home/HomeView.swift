@@ -143,7 +143,7 @@ struct HomeView: View {
 
     private var conflictNoticeBanner: some View {
         Button {
-            store.push(.diary(date: vm.todayKey, startInEdit: false), in: .home)
+            store.push(.settingsSync, in: .settings)
         } label: {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")

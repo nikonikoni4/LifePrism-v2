@@ -20,7 +20,7 @@ struct RootTabView: View {
         .preferredColorScheme(palette.colorScheme)
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
-                store.refreshPhaseNow()
+                store.handleAppBecameActive()
             } else {
                 voice.abort(store: store)
             }

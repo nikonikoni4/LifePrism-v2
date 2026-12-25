@@ -16,7 +16,6 @@ struct DiaryView: View {
     @State private var deferredAction: (() -> Void)?
 
     @State private var showingCalendarSheet = false
-    @State private var showingConflictsSheet = false
     @State private var showingFormatStrip = false
     @State private var showingDeleteConfirm = false
     @State private var pendingDateSwitch: String?
@@ -42,10 +41,6 @@ struct DiaryView: View {
             if let err = vm.errorBanner {
                 noticeStrip(text: err, color: palette.danger)
             }
-            if !vm.conflicts.isEmpty {
-                conflictBanner
-            }
-
             if vm.isLoading {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if vm.mode == .read {
@@ -56,7 +51,7 @@ struct DiaryView: View {
         }
         .background(palette.diaryCanvas.ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
-        .interactivePopGesture(enabled: !busy && !vm.hasUnsavedEdits && !showingCalendarSheet && !showingConflictsSheet && !showingMore && lightboxStartIndex == nil)
+        .interactivePopGesture(enabled: !busy && !vm.hasUnsavedEdits && !showingCalendarSheet && !showingMore && lightboxStartIndex == nil)
         .environment(\.colorScheme, palette.colorScheme)
         .sheet(isPresented: $showingMore, onDismiss: sheetDismissed) { moreSheet }
         .task(id: "\(store.dataVersion)-\(store.blobRefreshToken)") {
@@ -99,18 +94,6 @@ struct DiaryView: View {
                 }
             )
             .presentationDetents([.large])
-        }
-        .sheet(isPresented: $showingConflictsSheet) {
-            DiaryConflictsSheet(
-                conflicts: vm.conflicts,
-                palette: palette,
-                onResolve: { id in
-                    Task { await vm.resolveConflict(id: id, store: store) }
-                },
-                onClose: {
-                    showingConflictsSheet = false
-                }
-            )
         }
         .alert("当前草稿尚未保存", isPresented: $showingUnsavedSwitchAlert) {
             Button("保存") { continueAfterDraft(save: true) }
@@ -342,29 +325,6 @@ struct DiaryView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
             .background(color.opacity(0.1))
-    }
-
-    private var conflictBanner: some View {
-        Button {
-            endEditingFocus()
-            showingConflictsSheet = true
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundColor(palette.danger)
-                Text("存在 \(vm.conflicts.count) 条并发冲突副本（点击查看/合并）")
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(palette.danger)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.caption2)
-                    .foregroundColor(palette.danger)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 9)
-            .background(palette.danger.opacity(0.1))
-        }
-        .buttonStyle(.plain)
     }
 
     // MARK: - View Mode (Apple Journal style: Photos on top, editorial text below)

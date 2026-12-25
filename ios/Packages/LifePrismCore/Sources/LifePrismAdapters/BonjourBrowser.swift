@@ -166,10 +166,13 @@ public final class LanSyncBonjourBrowser: @unchecked Sendable {
             }
             if !staleNames.isEmpty {
                 self.emitSnapshot()
-                self.browser?.cancel()
-                self.browser = nil
-                self.start()
             }
+            // A failed direct probe can happen before Bonjour has produced a
+            // resolved host entry. Restart discovery in both cases so the UI
+            // can recover from a stale LAN address without being recreated.
+            self.browser?.cancel()
+            self.browser = nil
+            self.start()
         }
     }
 

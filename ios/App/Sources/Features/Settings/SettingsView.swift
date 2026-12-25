@@ -44,7 +44,7 @@ struct SettingsView: View {
                     settingsRow(
                         icon: "arrow.triangle.2.circlepath",
                         title: "配对与同步",
-                        subtitle: store.pairedCredential.map { "已配对 \($0.hostInstanceId)" } ?? "尚未配对 Windows 宿主",
+                        subtitle: store.pairedCredential.map { _ in "已配对 Windows 电脑" } ?? "尚未配对 Windows 电脑",
                         destination: .settingsSync
                     )
                     Divider().padding(.leading, 56)
@@ -92,10 +92,9 @@ struct SettingsView: View {
                     Circle()
                         .fill(palette.success)
                         .frame(width: 7, height: 7)
-                    Text("本地节点 \(store.instanceId)")
-                        .font(.caption.monospaced())
+                    Text("数据保存在此设备")
+                        .font(.caption)
                         .foregroundColor(palette.mute)
-                        .lineLimit(1)
                     Spacer()
                     Text("iOS")
                         .font(.caption)

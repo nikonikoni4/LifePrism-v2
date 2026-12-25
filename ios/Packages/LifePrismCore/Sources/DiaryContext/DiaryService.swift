@@ -83,31 +83,34 @@ public final class DiaryService: @unchecked Sendable {
     ) throws -> DiaryEntry {
         let checkedDate = try validateLocalDate(date)
         return try db.inTransaction {
-            let existing = try repo.fetchDiary(date: checkedDate)
-            let actual = try makeSnapshot(date: checkedDate, existing: existing)
-            try verifyExpectedDiaryVersion(expected: expected, actual: actual)
-
-            let normalized = normalizeDiaryContent(contentMd)
-            if let existing = existing, !existing.isDeleted, utf8Equal(existing.contentMd, normalized) {
-                return existing
-            }
-            let nowUs = db.clock.nowUtcMicros()
-            let updated: DiaryEntry
-            if let existing = existing {
-                updated = try existing.edited(contentMd: normalized, nowUs: nowUs, actor: instanceId)
-            } else {
-                updated = try DiaryEntry.create(
-                    diaryDate: checkedDate,
-                    contentMd: normalized,
-                    nowUs: nowUs,
-                    actor: instanceId
-                )
-            }
-            let seq = try db.nextSyncSeq()
-            let saved = try updated.with(syncSeq: seq)
-            try repo.upsertDiary(saved)
-            return saved
+            try saveDiaryInTransaction(date: checkedDate, contentMd: contentMd, expected: expected)
         }
+    }
+
+    private func saveDiaryInTransaction(
+        date: String,
+        contentMd: String,
+        expected: ExpectedVersion
+    ) throws -> DiaryEntry {
+        let existing = try repo.fetchDiary(date: date)
+        let actual = try makeSnapshot(date: date, existing: existing)
+        try verifyExpectedDiaryVersion(expected: expected, actual: actual)
+
+        let normalized = normalizeDiaryContent(contentMd)
+        if let existing = existing, !existing.isDeleted, utf8Equal(existing.contentMd, normalized) {
+            return existing
+        }
+        let nowUs = db.clock.nowUtcMicros()
+        let updated: DiaryEntry
+        if let existing = existing {
+            updated = try existing.edited(contentMd: normalized, nowUs: nowUs, actor: instanceId)
+        } else {
+            updated = try DiaryEntry.create(diaryDate: date, contentMd: normalized, nowUs: nowUs, actor: instanceId)
+        }
+        let seq = try db.nextSyncSeq()
+        let saved = try updated.with(syncSeq: seq)
+        try repo.upsertDiary(saved)
+        return saved
     }
 
     @discardableResult
@@ -144,6 +147,78 @@ public final class DiaryService: @unchecked Sendable {
     public func listConflicts(diaryDate: String? = nil, includeResolved: Bool = false) throws -> [DiaryConflictCopy] {
         try db.inRead {
             try repo.listConflicts(diaryDate: diaryDate, includeResolved: includeResolved)
+        }
+    }
+
+    public func listConflictReviews(
+        diaryDate: String? = nil,
+        includeResolved: Bool = false
+    ) throws -> [DiaryConflictReview] {
+        try db.inRead {
+            try repo.listConflicts(diaryDate: diaryDate, includeResolved: includeResolved).map { conflict in
+                let current = try repo.fetchDiary(date: conflict.diaryDate)
+                return DiaryConflictReview(
+                    conflict: conflict,
+                    current: current,
+                    currentSnapshot: try makeSnapshot(date: conflict.diaryDate, existing: current)
+                )
+            }
+        }
+    }
+
+    @discardableResult
+    public func resolveConflict(
+        id: String,
+        choice: DiaryConflictResolutionChoice,
+        expected: ExpectedVersion
+    ) throws -> DiaryConflictResolutionResult {
+        try db.inTransaction {
+            guard let existingConflict = try repo.fetchConflict(id: id) else {
+                throw SyncCoreError.notFound(code: "NOT_FOUND", detail: "Conflict copy not found: \(id)")
+            }
+            guard !existingConflict.isDeleted else {
+                throw SyncCoreError.conflict(
+                    code: "INVALID_TRANSITION",
+                    detail: "Cannot resolve deleted diary conflict copy '\(id)'"
+                )
+            }
+
+            let current = try repo.fetchDiary(date: existingConflict.diaryDate)
+            let actual = try makeSnapshot(date: existingConflict.diaryDate, existing: current)
+            try verifyExpectedDiaryVersion(expected: expected, actual: actual)
+
+            let resolvedDiary: DiaryEntry?
+            switch choice {
+            case .keepCurrent:
+                if let current, !current.isDeleted {
+                    resolvedDiary = current
+                } else {
+                    resolvedDiary = nil
+                }
+            case .keepConflict:
+                resolvedDiary = try saveDiaryInTransaction(
+                    date: existingConflict.diaryDate,
+                    contentMd: existingConflict.contentMd,
+                    expected: expected
+                )
+            case .merge(let contentMd):
+                resolvedDiary = try saveDiaryInTransaction(
+                    date: existingConflict.diaryDate,
+                    contentMd: contentMd,
+                    expected: expected
+                )
+            }
+
+            let resolved = existingConflict.isResolved
+                ? existingConflict
+                : try existingConflict.resolved(nowUs: db.clock.nowUtcMicros(), actor: instanceId)
+            let savedConflict = existingConflict.isResolved
+                ? existingConflict
+                : try resolved.with(syncSeq: db.nextSyncSeq())
+            if !existingConflict.isResolved {
+                try repo.upsertConflict(savedConflict)
+            }
+            return DiaryConflictResolutionResult(diary: resolvedDiary, conflict: savedConflict)
         }
     }
 

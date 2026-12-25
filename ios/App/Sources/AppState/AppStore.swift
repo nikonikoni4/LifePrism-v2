@@ -148,6 +148,7 @@ final class AppStore: ObservableObject {
     // Lightweight counts for Settings & Placeholder badges
     @Published private(set) var registeredSyncTableCount: Int = 17
     @Published private(set) var unresolvedConflictCount: Int = 0
+    @Published private(set) var syncConflictReviews: [DiaryConflictReview] = []
 
     nonisolated let logs = DiagnosticsLog()
 
@@ -298,6 +299,15 @@ final class AppStore: ObservableObject {
         resolvedPhase = themePreference.resolvedPhase()
     }
 
+    /// Rebuild the LAN discovery state when the app returns to the foreground.
+    /// The pairing credential remains local, while the host address may have
+    /// changed during suspension or a Wi-Fi transition.
+    func handleAppBecameActive() {
+        refreshPhaseNow()
+        startBonjourDiscovery()
+        Task { await refreshNodeCounters() }
+    }
+
     // MARK: - Bootstrap & Node Counters
 
     private func startMinutePhaseWatcher() {
@@ -354,7 +364,7 @@ final class AppStore: ObservableObject {
 
     private struct NodeCountersSnapshot: Sendable {
         let syncSeq: Int64
-        let conflictCount: Int
+        let conflicts: [DiaryConflictReview]
         let sessions: [ChatSessionSummary]
     }
 
@@ -362,12 +372,13 @@ final class AppStore: ObservableObject {
         do {
             let result: NodeCountersSnapshot = try await runOnStorage { c in
                 let seq = try c.syncStore.currentSyncSeq()
-                let conflicts = try c.diary.listConflicts(includeResolved: false).count
+                let conflicts = try c.diary.listConflictReviews(includeResolved: false)
                 let sessions = try c.chat.listSessions()
-                return NodeCountersSnapshot(syncSeq: seq, conflictCount: conflicts, sessions: sessions)
+                return NodeCountersSnapshot(syncSeq: seq, conflicts: conflicts, sessions: sessions)
             }
             self.currentSyncSeq = result.syncSeq
-            self.unresolvedConflictCount = result.conflictCount
+            self.syncConflictReviews = result.conflicts
+            self.unresolvedConflictCount = result.conflicts.count
             let previous = chatSessions
             self.chatSessions = result.sessions
             if !result.sessions.contains(where: { $0.id == activeChatSessionID }),
@@ -377,6 +388,29 @@ final class AppStore: ObservableObject {
             }
         } catch {
             logs.append("Refresh counters error: \(error.localizedDescription)")
+        }
+    }
+
+    func resolveSyncConflict(id: String, choice: DiaryConflictResolutionChoice) async -> Bool {
+        guard let review = syncConflictReviews.first(where: { $0.id == id }) else {
+            lastErrorBanner = "冲突版本已更新，请重新加载后再试。"
+            await refreshNodeCounters()
+            return false
+        }
+        do {
+            let expected = review.currentSnapshot.toExpectedVersion()
+            _ = try await runOnStorage { c in
+                try c.diary.resolveConflict(id: id, choice: choice, expected: expected)
+            }
+            await notifyLocalMutation()
+            await refreshNodeCounters()
+            showToast("冲突已处理")
+            return true
+        } catch {
+            lastErrorBanner = error.localizedDescription
+            logs.append("Resolve sync conflict error: \(error.localizedDescription)")
+            await refreshNodeCounters()
+            return false
         }
     }
 
@@ -661,7 +695,7 @@ final class AppStore: ObservableObject {
                     testedAt: Date(),
                     resolvedUrl: candidateURL,
                     summary: "连接正常 · \(elapsedMs) ms",
-                    detail: "已验证 TLS 指纹 · 宿主序列 #\(hello.currentSyncSeq) · \(hello.registeredTables.count) 张表就绪"
+                    detail: "电脑同步服务可用"
                 )
                 self.lastConnectionTest = result
                 self.logs.append("Connection test OK: \(candidateURL) (\(elapsedMs)ms, host_seq=\(hello.currentSyncSeq))")
@@ -743,6 +777,12 @@ final class AppStore: ObservableObject {
         let targetURL: String = {
             if let ov = rawOverride, !ov.isEmpty {
                 return ov.hasSuffix("/") ? String(ov.dropLast()) : ov
+            }
+            if let discovered = discoveredHosts.first(where: {
+                utf8Equal($0.hostInstanceId, cred.hostInstanceId)
+                    && constantTimeUTF8Equal($0.certFingerprint, cred.pinnedCertFingerprint)
+            }) {
+                return discovered.baseURLString
             }
             return cred.baseUrl
         }()

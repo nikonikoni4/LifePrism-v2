@@ -1,7 +1,7 @@
+import DiaryContext
 import LifePrismAdapters
 import LifePrismShared
 import SwiftUI
-import SyncContext
 import UIKit
 
 struct SyncAndPairingView: View {
@@ -10,657 +10,498 @@ struct SyncAndPairingView: View {
     @State private var showingQRScanner = false
     @State private var reviewingModels = false
     @State private var showingUnpairConfirm = false
-    @State private var showManualFallback = false
-    @State private var showAdvancedOptions = false
-
-    // Fallback / advanced states (hidden by default)
-    @State private var manualURLOverride: String = ""
-    @State private var hostURL: String = ""
-    @State private var certFingerprint: String = ""
-    @State private var pairCode: String = ""
-    @State private var expectedHostInstanceId: String?
-    @State private var deviceName: String = ""
-    @State private var fallbackNotice: String?
-    @State private var fallbackIsError: Bool = false
+    @State private var presentedConflict: DiaryConflictReview?
+    @State private var deviceName = ""
 
     private var palette: LifePrismPalette { store.palette }
+    private var hasPairedHost: Bool { store.pairedCredential != nil }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 22) {
                 if let warning = store.keychainWarning {
-                    warningCard(warning)
+                    notice(text: warning, color: palette.warning, icon: "exclamationmark.triangle.fill")
+                }
+                if let error = store.lastErrorBanner {
+                    notice(text: error, color: palette.danger, icon: "exclamationmark.circle.fill")
                 }
 
-                if let banner = store.lastErrorBanner {
-                    errorCard(banner)
+                if !store.syncConflictReviews.isEmpty {
+                    conflictSection
                 }
-
-                if let cred = store.pairedCredential {
-                    pairedHostCard(cred)
-                    Button {
-                        reviewingModels = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: "square.and.arrow.down").foregroundColor(palette.brand)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("查看待导入的模型配置").font(.headline).foregroundColor(palette.ink)
-                                Text("需在电脑单独授权，日常同步不传输密钥")
-                                    .font(.caption).foregroundColor(palette.mute)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundColor(palette.mute)
-                        }.padding(18).background(cardBackground)
-                    }
-                    .buttonStyle(.plain)
-                    .sheet(isPresented: $reviewingModels) { ProviderImportView(store: store) }
-
-                    if let summary = store.lastSyncSummary {
-                        lastSyncCard(summary)
-                    }
-
-                    pairedActionsCard
-                    advancedPairedDisclosure
-                } else {
-                    unpairedHeroCard
-                    manualFallbackDisclosure
+                connectionSection
+                syncSection
+                if store.syncConflictReviews.isEmpty {
+                    conflictSection
                 }
+                modelImportSection
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 28)
+            .padding(.top, 14)
+            .padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.interactively)
         .background(palette.base.ignoresSafeArea())
         .navigationTitle("配对与同步")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if deviceName.isEmpty {
-                deviceName = UIDevice.current.name
-            }
+            if deviceName.isEmpty { deviceName = UIDevice.current.name }
+            Task { await store.refreshNodeCounters() }
         }
         .sheet(isPresented: $showingQRScanner) {
             QRScannerSheet(
                 onScanned: { code in
                     showingQRScanner = false
-                    dismissKeyboard()
-                    Task {
-                        let ok = await store.pairFromQRPayload(code, deviceDisplayName: deviceName)
-                        if !ok {
-                            fillFallbackFieldsSilently(from: code)
-                        }
-                    }
+                    Task { _ = await store.pairFromQRPayload(code, deviceDisplayName: deviceName) }
                 },
-                onCancel: {
-                    showingQRScanner = false
-                }
+                onCancel: { showingQRScanner = false }
             )
         }
+        .sheet(item: $presentedConflict) { review in
+            SyncConflictResolutionSheet(
+                review: review,
+                store: store,
+                palette: palette,
+                onClose: { presentedConflict = nil }
+            )
+        }
+        .sheet(isPresented: $reviewingModels) { ProviderImportView(store: store) }
         .alert("确认解除本地配对？", isPresented: $showingUnpairConfirm) {
-            Button("解除配对", role: .destructive) {
-                Task { await store.unpairAsync() }
-            }
+            Button("解除配对", role: .destructive) { Task { await store.unpairAsync() } }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("解除后将清除本机保存的同步凭据；如需重新配对同一台 Windows，请先在电脑端撤销旧设备。")
+            Text("解除后会清除本机保存的同步凭据。重新使用时，需要在电脑端重新生成二维码并扫码。")
         }
     }
 
-    // MARK: - Unpaired: Single-Button QR Hero
+    // MARK: - 1. Sync connection configuration
 
-    private var unpairedHeroCard: some View {
-        VStack(spacing: 16) {
-            ZStack {
-                Circle()
-                    .fill(palette.soft)
-                    .frame(width: 68, height: 68)
-                Image(systemName: "qrcode.viewfinder")
-                    .font(.system(size: 30, weight: .medium))
-                    .foregroundColor(palette.brand)
-            }
-            .padding(.top, 6)
-
-            VStack(spacing: 6) {
-                Text("连接 Windows 电脑")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(palette.ink)
-                Text("在电脑端打开「设置 → 设备与同步」点击扫码配对，用手机扫描屏幕上的二维码即可一步完成连接。")
-                    .font(.system(size: 13.5))
-                    .foregroundColor(palette.mute)
-                    .multilineTextAlignment(.center)
-                    .lineSpacing(3)
-            }
-
-            Button {
-                store.lastErrorBanner = nil
-                showingQRScanner = true
-            } label: {
-                HStack(spacing: 8) {
-                    if store.isPairing {
-                        ProgressView().tint(palette.onBrand)
-                        Text("正在验证并配对…")
-                    } else {
-                        Image(systemName: "qrcode.viewfinder")
-                        Text("扫码配对")
-                    }
-                }
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(palette.onBrand)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(
-                    RoundedRectangle(cornerRadius: 15, style: .continuous)
-                        .fill(palette.brand)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(store.isPairing)
-
-            if !store.discoveredHosts.isEmpty {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(palette.success)
-                        .frame(width: 7, height: 7)
-                    Text("已发现同局域网电脑 \(store.discoveredHosts.count) 台，可直接扫码")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                }
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity)
-        .background(cardBackground)
-    }
-
-    // MARK: - Paired: Status + Sync + Test Connection
-
-    private func pairedHostCard(_ cred: PairedHostCredential) -> some View {
-        let dotColor: Color = {
-            if let test = store.lastConnectionTest {
-                return test.ok ? palette.success : palette.danger
-            }
-            return palette.brand
-        }()
-
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.soft)
-                        .frame(width: 44, height: 44)
+    private var connectionSection: some View {
+        settingsSection(title: "同步连接配置", symbol: "link") {
+            if let credential = store.pairedCredential {
+                HStack(spacing: 12) {
                     Image(systemName: "desktopcomputer")
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundColor(palette.brand)
-                }
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(dotColor)
-                            .frame(width: 8, height: 8)
-                        Text("已配对 Windows 电脑")
+                        .font(.system(size: 19, weight: .medium))
+                        .foregroundStyle(palette.brand)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("已配对电脑")
                             .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(palette.ink)
+                            .foregroundStyle(palette.ink)
+                        Text(credential.displayName.isEmpty ? "Windows 电脑" : credential.displayName)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.mute)
                     }
-                    Text("\(cred.hostInstanceId) · \(cred.baseUrl)")
-                        .font(.caption.monospaced())
-                        .foregroundColor(palette.mute)
-                        .lineLimit(1)
+                    Spacer()
+                    Circle().fill(connectionDotColor).frame(width: 9, height: 9)
                 }
-                Spacer(minLength: 4)
-            }
+                .padding(.horizontal, 16)
+                .padding(.top, 15)
 
-            if let test = store.lastConnectionTest {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: test.ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                        .font(.system(size: 15))
-                        .foregroundColor(test.ok ? palette.success : palette.danger)
-                        .padding(.top, 1)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(test.summary)
-                            .font(.system(size: 13.5, weight: .semibold))
-                            .foregroundColor(test.ok ? palette.success : palette.danger)
-                        if let detail = test.detail, !detail.isEmpty {
-                            Text(detail)
-                                .font(.caption)
-                                .foregroundColor(palette.mute)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer(minLength: 0)
+                Divider().padding(.leading, 58)
+                actionRow(title: "重新扫码配对", symbol: "qrcode.viewfinder", tint: palette.brand) {
+                    store.lastErrorBanner = nil
+                    showingQRScanner = true
                 }
-                .padding(11)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill((test.ok ? palette.success : palette.danger).opacity(0.1))
-                )
-            }
-
-            VStack(spacing: 10) {
-                Button {
-                    dismissKeyboard()
-                    Task {
-                        await store.runSync(overrideBaseURL: manualURLOverride)
-                    }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.isSyncing {
-                            ProgressView().tint(palette.onBrand)
-                            Text("正在同步…")
-                        } else {
-                            Image(systemName: "arrow.triangle.2.circlepath")
-                            Text("立即同步")
-                        }
-                    }
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(palette.onBrand)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(palette.brand)
-                    )
+                Divider().padding(.leading, 58)
+                actionRow(title: "解除配对", symbol: "link.badge.minus", tint: palette.danger) {
+                    showingUnpairConfirm = true
                 }
-                .buttonStyle(.plain)
-                .disabled(store.isSyncing || store.isTestingConnection)
-
-                if store.isSyncing {
-                    Button(role: .destructive) {
-                        store.cancelActiveSync()
-                    } label: {
-                        Text("取消同步")
-                            .font(.system(size: 14.5, weight: .medium))
-                            .foregroundColor(palette.danger)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 42)
-                            .background(
-                                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                    .fill(palette.danger.opacity(0.1))
-                            )
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Button {
-                        dismissKeyboard()
-                        Task {
-                            await store.testHostConnection(overrideBaseURL: manualURLOverride)
-                        }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if store.isTestingConnection {
-                                ProgressView()
-                                    .scaleEffect(0.85)
-                                Text("正在测试连接…")
-                            } else {
-                                Image(systemName: "antenna.radiowaves.left.and.right")
-                                Text("测试连接")
-                            }
-                        }
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(palette.brand)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                .fill(palette.soft)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(store.isTestingConnection)
-                }
-            }
-        }
-        .padding(18)
-        .background(cardBackground)
-    }
-
-    private func lastSyncCard(_ summary: SyncSummary) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("上次同步")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(palette.ink)
-                Spacer()
-                Text(Self.convergenceLabel(summary))
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(summary.converged ? palette.success : palette.warning)
-            }
-
-            HStack(spacing: 14) {
-                syncStatPill(label: "拉取", value: "\(summary.pulledRows)")
-                syncStatPill(label: "推送", value: "\(summary.pushedRows)")
-                syncStatPill(label: "媒体", value: "↓\(summary.blobsDownloaded) ↑\(summary.blobsUploaded)")
-            }
-        }
-        .padding(16)
-        .background(cardBackground)
-    }
-
-    private func syncStatPill(label: String, value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(palette.mute)
-            Text(value)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(palette.ink)
-                .monospacedDigit()
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(palette.base)
-        )
-    }
-
-    private var pairedActionsCard: some View {
-        VStack(spacing: 0) {
-            Button {
-                store.lastErrorBanner = nil
-                showingQRScanner = true
-            } label: {
+            } else {
                 HStack(spacing: 12) {
                     Image(systemName: "qrcode.viewfinder")
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundColor(palette.brand)
-                        .frame(width: 24)
-                    Text("重新扫码配对")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(palette.ink)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(palette.mute.opacity(0.6))
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(store.isPairing || store.isSyncing)
-
-            Divider().padding(.leading, 52)
-
-            Button {
-                showingUnpairConfirm = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "trash")
-                        .font(.system(size: 15.5, weight: .medium))
-                        .foregroundColor(palette.danger)
-                        .frame(width: 24)
-                    Text("解除配对")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(palette.danger)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(store.isSyncing)
-        }
-        .background(cardBackground)
-    }
-
-    // MARK: - Collapsed Advanced / Fallback Disclosures
-
-    private var advancedPairedDisclosure: some View {
-        DisclosureGroup("高级选项", isExpanded: $showAdvancedOptions) {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("临时覆盖局域网地址（可选）")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                    TextField("https://192.168.x.x:64306", text: $manualURLOverride)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                        .font(.subheadline.monospaced())
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 9)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(palette.base)
-                        )
-                }
-
-                HStack {
-                    Text("局域网发现：\(store.discoveredHosts.count) 台电脑")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                    Spacer()
-                    Button("重新扫描") {
-                        store.startBonjourDiscovery()
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(palette.brand)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("尚未连接电脑")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Text("扫描电脑端显示的二维码完成配对")
+                            .font(.subheadline)
+                            .foregroundStyle(palette.mute)
                     }
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(palette.brand)
+                    Spacer()
                 }
-            }
-            .padding(.top, 10)
-        }
-        .font(.system(size: 14, weight: .medium))
-        .foregroundColor(palette.mute)
-        .padding(16)
-        .background(cardBackground)
-    }
+                .padding(16)
 
-    private var manualFallbackDisclosure: some View {
-        DisclosureGroup("手动配对（备用）", isExpanded: $showManualFallback) {
-            VStack(alignment: .leading, spacing: 12) {
                 Button {
-                    if let raw = UIPasteboard.general.string {
-                        dismissKeyboard()
-                        Task {
-                            let ok = await store.pairFromQRPayload(raw, deviceDisplayName: deviceName)
-                            if !ok {
-                                fillFallbackFieldsSilently(from: raw)
-                            }
-                        }
-                    } else {
-                        fallbackIsError = true
-                        fallbackNotice = "剪贴板为空"
-                    }
+                    store.lastErrorBanner = nil
+                    showingQRScanner = true
                 } label: {
-                    Label("从剪贴板粘贴配对 JSON 并配对", systemImage: "doc.on.clipboard")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(palette.brand)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .fill(palette.soft)
-                        )
+                    HStack(spacing: 8) {
+                        if store.isPairing { ProgressView().tint(palette.onBrand) }
+                        Image(systemName: "qrcode.viewfinder")
+                        Text(store.isPairing ? "正在配对…" : "扫码配对")
+                    }
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.onBrand)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(palette.brand))
                 }
                 .buttonStyle(.plain)
                 .disabled(store.isPairing)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            }
+        }
+    }
 
-                if !store.discoveredHosts.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("局域网发现（点击填入地址）")
-                            .font(.caption)
-                            .foregroundColor(palette.mute)
-                        ForEach(store.discoveredHosts) { host in
-                            Button {
-                                hostURL = host.baseURLString
-                                expectedHostInstanceId = host.hostInstanceId
-                                fallbackIsError = false
-                                fallbackNotice = "已填入地址 \(host.baseURLString)"
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(host.hostInstanceId)
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundColor(palette.ink)
-                                        Text(host.baseURLString)
-                                            .font(.caption2.monospaced())
-                                            .foregroundColor(palette.mute)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "arrow.down.circle")
-                                        .foregroundColor(palette.brand)
-                                }
-                                .padding(10)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(palette.base)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
+    // MARK: - 2. Sync
+
+    private var syncSection: some View {
+        settingsSection(title: "同步", symbol: "arrow.triangle.2.circlepath") {
+            if !hasPairedHost {
+                emptyRow("完成电脑配对后，可以在这里同步")
+            } else {
+                Button { Task { await store.runSync() } } label: {
+                    HStack(spacing: 8) {
+                        if store.isSyncing { ProgressView().tint(palette.onBrand) }
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                        Text(store.isSyncing ? "正在同步…" : "立即同步")
                     }
-                }
-
-                if let notice = fallbackNotice {
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundColor(fallbackIsError ? palette.danger : palette.mute)
-                }
-
-                VStack(spacing: 8) {
-                    fallbackField("Windows HTTPS 地址 (https://IP:Port)", text: $hostURL, keyboard: .URL)
-                    fallbackField("TLS 证书 SHA-256 指纹 (64位)", text: $certFingerprint, keyboard: .asciiCapable)
-                    fallbackField("一次性配对码 (pair_code)", text: $pairCode, keyboard: .asciiCapable)
-                    fallbackField("本机名称", text: $deviceName, keyboard: .default)
-                }
-
-                Button {
-                    dismissKeyboard()
-                    Task {
-                        await store.pairWithHost(
-                            baseURLString: hostURL,
-                            certFingerprint: certFingerprint,
-                            pairCode: pairCode,
-                            deviceDisplayName: deviceName,
-                            expectedHostInstanceId: expectedHostInstanceId
-                        )
-                    }
-                } label: {
-                    HStack {
-                        Spacer()
-                        if store.isPairing {
-                            ProgressView().tint(palette.onBrand)
-                        } else {
-                            Text("发起配对")
-                                .font(.system(size: 14.5, weight: .semibold))
-                        }
-                        Spacer()
-                    }
-                    .foregroundColor(palette.onBrand)
-                    .frame(height: 42)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(palette.brand)
-                    )
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.onBrand)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(palette.brand))
                 }
                 .buttonStyle(.plain)
-                .disabled(hostURL.isEmpty || certFingerprint.isEmpty || pairCode.isEmpty || store.isPairing)
+                .disabled(store.isSyncing || store.isTestingConnection)
+                .padding(.horizontal, 16)
+                .padding(.top, 15)
+
+                Divider().padding(.leading, 58)
+                actionRow(
+                    title: store.lastConnectionTest?.ok == false ? "重新连接" : "测试连接",
+                    symbol: store.lastConnectionTest?.ok == false ? "arrow.clockwise" : "antenna.radiowaves.left.and.right",
+                    tint: palette.brand
+                ) { Task { await store.testHostConnection() } }
+                .disabled(store.isTestingConnection || store.isSyncing)
+
+                if let test = store.lastConnectionTest {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: test.ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                            .foregroundStyle(test.ok ? palette.success : palette.danger)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(test.summary)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(test.ok ? palette.success : palette.danger)
+                            if let detail = test.detail {
+                                Text(detail)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.mute)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 11).fill((test.ok ? palette.success : palette.danger).opacity(0.1)))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
+                }
+
+                if let summary = store.lastSyncSummary {
+                    Text("上次同步 · 拉取 \(summary.pulledRows) · 推送 \(summary.pushedRows)")
+                        .font(.caption)
+                        .foregroundStyle(palette.mute)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 14)
+                }
             }
-            .padding(.top, 12)
         }
-        .font(.system(size: 14, weight: .medium))
-        .foregroundColor(palette.mute)
-        .padding(16)
-        .background(cardBackground)
     }
 
-    private func fallbackField(_ placeholder: String, text: Binding<String>, keyboard: UIKeyboardType) -> some View {
-        TextField(placeholder, text: text)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .keyboardType(keyboard)
-            .font(.caption.monospaced())
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.base)
-            )
-    }
+    // MARK: - 3. Conflict handling
 
-    // MARK: - Warning & Error Cards
-
-    private func warningCard(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundColor(palette.warning)
-                Text(text)
-                    .font(.caption)
-                    .foregroundColor(palette.ink)
+    private var conflictSection: some View {
+        settingsSection(title: "冲突处理", symbol: "square.split.2x1") {
+            if store.syncConflictReviews.isEmpty {
+                emptyRow("当前没有待处理冲突", symbol: "checkmark.circle")
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(store.syncConflictReviews) { review in
+                        Button { presentedConflict = review } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(palette.warning)
+                                    .frame(width: 30)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(review.conflict.diaryDate)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(palette.ink)
+                                    Text("电脑版本与手机版本内容不同")
+                                        .font(.caption)
+                                        .foregroundStyle(palette.mute)
+                                }
+                                Spacer()
+                                Text("处理")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(palette.brand)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.mute)
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if review.id != store.syncConflictReviews.last?.id {
+                            Divider().padding(.leading, 58)
+                        }
+                    }
+                }
             }
-            Button("清除本地凭据", role: .destructive) {
-                Task { await store.unpairAsync() }
-            }
-            .font(.caption.weight(.semibold))
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.card)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(palette.warning.opacity(0.45), lineWidth: 1)
-                )
-        )
     }
 
-    private func errorCard(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "xmark.octagon.fill")
-                .foregroundColor(palette.danger)
-                .padding(.top, 1)
-            Text(text)
-                .font(.caption)
-                .foregroundColor(palette.danger)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 4)
-            Button {
-                store.lastErrorBanner = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
-                    .foregroundColor(palette.mute)
+    // MARK: - 4. Model configuration import
+
+    private var modelImportSection: some View {
+        settingsSection(title: "导入模型配置", symbol: "square.and.arrow.down") {
+            Button { reviewingModels = true } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "square.and.arrow.down")
+                        .foregroundStyle(palette.brand)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("从电脑导入模型配置")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(palette.ink)
+                        Text("需在电脑端单独授权，密钥不会随日常同步传输")
+                            .font(.caption)
+                            .foregroundStyle(palette.mute)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(palette.mute)
+                }
+                .padding(16)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(13)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.danger.opacity(0.1))
-        )
     }
 
-    private var cardBackground: some View {
-        RoundedRectangle(cornerRadius: 20, style: .continuous)
-            .fill(palette.card)
-            .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
+    private var connectionDotColor: Color {
+        guard let test = store.lastConnectionTest else { return palette.brand }
+        return test.ok ? palette.success : palette.danger
     }
 
-    private func fillFallbackFieldsSilently(from raw: String) {
-        guard let parsed = try? PairingQRPayload.parse(from: raw) else { return }
-        if let url = parsed.url, !url.isEmpty { hostURL = url }
-        if let fp = parsed.certFingerprint, !fp.isEmpty { certFingerprint = fp }
-        if let hid = parsed.hostInstanceId, !hid.isEmpty { expectedHostInstanceId = hid }
-        pairCode = parsed.pairCode
+    private func settingsSection<Content: View>(
+        title: String,
+        symbol: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label(title, systemImage: symbol)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(palette.mute)
+                .padding(.leading, 4)
+            VStack(spacing: 0, content: content)
+                .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(palette.card))
+        }
     }
 
-    private static func convergenceLabel(_ summary: SyncSummary) -> String {
-        if !summary.converged {
-            switch summary.stopReason {
-            case .pullPageLimit, .pushPageLimit:
-                return "已分批保存进度，请再次同步"
-            case .roundLimit, .converged:
-                return "未完全收敛"
+    private func actionRow(title: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).foregroundStyle(tint).frame(width: 30)
+                Text(title)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(palette.ink)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.mute.opacity(0.7))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func emptyRow(_ title: String, symbol: String = "info.circle") -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).foregroundStyle(palette.mute).frame(width: 30)
+            Text(title).font(.subheadline).foregroundStyle(palette.mute)
+            Spacer()
+        }
+        .padding(16)
+    }
+
+    private func notice(text: String, color: Color, icon: String) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            Image(systemName: icon).foregroundStyle(color)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer()
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(color.opacity(0.1)))
+    }
+}
+
+private struct SyncConflictResolutionSheet: View {
+    let review: DiaryConflictReview
+    @ObservedObject var store: AppStore
+    let palette: LifePrismPalette
+    let onClose: () -> Void
+
+    @State private var selectedVersion: ConflictVersion = .current
+    @State private var mergeText: String
+    @State private var editingMerge = false
+    @State private var isSaving = false
+
+    init(review: DiaryConflictReview, store: AppStore, palette: LifePrismPalette, onClose: @escaping () -> Void) {
+        self.review = review
+        self.store = store
+        self.palette = palette
+        self.onClose = onClose
+        _mergeText = State(initialValue: [review.current?.contentMd, review.conflict.contentMd]
+            .compactMap { $0 }
+            .joined(separator: "\n\n"))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("选择要保留的版本，或者编辑合并后保存。保存前会再次检查当前正文是否被同步更新。")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.mute)
+
+                    versionCard(
+                        title: platformLabel(for: review.current?.updatedBy, fallback: "当前版本"),
+                        content: review.current?.contentMd ?? "当前没有可用正文",
+                        version: .current
+                    )
+                    versionCard(
+                        title: platformLabel(for: review.conflict.sourceDevice, fallback: "冲突版本"),
+                        content: review.conflict.contentMd,
+                        version: .conflict
+                    )
+
+                    if editingMerge {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("合并后的内容")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.ink)
+                            TextEditor(text: $mergeText)
+                                .font(.system(size: 15, design: .serif))
+                                .foregroundStyle(palette.ink)
+                                .frame(minHeight: 180)
+                                .padding(8)
+                                .background(RoundedRectangle(cornerRadius: 12).fill(palette.base))
+                        }
+                        .padding(14)
+                        .background(RoundedRectangle(cornerRadius: 15).fill(palette.card))
+                    }
+
+                    Button {
+                        editingMerge.toggle()
+                        if editingMerge { selectedVersion = .merge }
+                    } label: {
+                        Label(editingMerge ? "继续编辑合并内容" : "编辑合并后保存", systemImage: "pencil.and.outline")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.brand)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(RoundedRectangle(cornerRadius: 12).fill(palette.soft))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button { Task { await saveSelection() } } label: {
+                        HStack(spacing: 8) {
+                            if isSaving { ProgressView().tint(palette.onBrand) }
+                            Text("保存选择")
+                        }
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.onBrand)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(palette.brand))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSaving)
+                }
+                .padding(16)
+            }
+            .background(palette.base.ignoresSafeArea())
+            .navigationTitle("处理冲突 · \(review.conflict.diaryDate)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消", action: onClose) }
             }
         }
-        if summary.blobsSkippedMissing > 0 {
-            return "元数据已同步，\(summary.blobsSkippedMissing) 个文件待补齐"
-        }
-        return "已同步"
     }
+
+    private func versionCard(title: String, content: String, version: ConflictVersion) -> some View {
+        Button {
+            selectedVersion = version
+            editingMerge = false
+        } label: {
+            VStack(alignment: .leading, spacing: 9) {
+                HStack {
+                    Image(systemName: selectedVersion == version ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selectedVersion == version ? palette.brand : palette.mute)
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                    Spacer()
+                }
+                Text(content)
+                    .font(.system(size: 14.5, design: .serif))
+                    .foregroundStyle(palette.ink)
+                    .lineSpacing(4)
+                    .lineLimit(7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .fill(palette.card)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .stroke(selectedVersion == version ? palette.brand : palette.line, lineWidth: selectedVersion == version ? 1.5 : 0.8)
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func platformLabel(for source: String?, fallback: String) -> String {
+        guard let source else { return fallback }
+        if utf8Equal(source, store.instanceId) { return "手机版本" }
+        if let host = store.pairedCredential?.hostInstanceId, utf8Equal(source, host) {
+            return "电脑版本"
+        }
+        return fallback
+    }
+
+    private func saveSelection() async {
+        isSaving = true
+        let choice: DiaryConflictResolutionChoice
+        switch selectedVersion {
+        case .current: choice = .keepCurrent
+        case .conflict: choice = .keepConflict
+        case .merge: choice = .merge(contentMd: mergeText)
+        }
+        let success = await store.resolveSyncConflict(id: review.id, choice: choice)
+        isSaving = false
+        if success { onClose() }
+    }
+}
+
+private enum ConflictVersion: Equatable {
+    case current
+    case conflict
+    case merge
 }
