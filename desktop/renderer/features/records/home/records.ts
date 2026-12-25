@@ -28,7 +28,19 @@ export function recordsInRange(
     .sort((a, b) => Date.parse(b.occurred_at) - Date.parse(a.occurred_at));
 }
 
-export function recentPhotos(items: RecordEntryDto[], media: MediaAttachmentDto[]) {
+export function entryPhotos(entryId: string, media: readonly MediaAttachmentDto[]) {
+  return media
+    .filter(
+      (m) =>
+        m.owner_type === 'custom_record' &&
+        m.owner_id === entryId &&
+        m.media_kind === 'image' &&
+        !m.deleted_at,
+    )
+    .sort((a, b) => a.sort_order - b.sort_order);
+}
+
+export function recentPhotos(items: RecordEntryDto[], media: readonly MediaAttachmentDto[]) {
   const order = new Map(items.map((e, i) => [e.id, i]));
   return media
     .filter(
@@ -40,4 +52,13 @@ export function recentPhotos(items: RecordEntryDto[], media: MediaAttachmentDto[
     )
     .sort((a, b) => order.get(a.owner_id)! - order.get(b.owner_id)! || a.sort_order - b.sort_order)
     .slice(0, 3);
+}
+
+export function isPurePhotoRecord(
+  entry: RecordEntryDto | undefined,
+  photos: readonly MediaAttachmentDto[],
+  mode: RecordConfig['mode'],
+) {
+  if (!entry || mode === 'trend' || photos.length === 0) return false;
+  return entry.content_md.trim().length === 0;
 }

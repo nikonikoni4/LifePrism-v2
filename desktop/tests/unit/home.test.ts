@@ -4,7 +4,12 @@ import type { RecordConfig } from '@bridge/home';
 import { arrange, moveWidget } from '@renderer/features/canvas/layout';
 import { appCatalog } from '@renderer/app/catalog';
 import { defaultWidgets as defaults } from '@renderer/shared/widgets';
-import { recordsInRange, recentPhotos } from '@renderer/features/records/home/records';
+import {
+  entryPhotos,
+  isPurePhotoRecord,
+  recordsInRange,
+  recentPhotos,
+} from '@renderer/features/records/home/records';
 
 const defaultWidgets = () => defaults([...appCatalog.widgets.values()], 'home');
 
@@ -110,5 +115,28 @@ describe('custom home records', () => {
         photo('e', 'r14', 2),
       ]).map((p) => p.id),
     ).toEqual(['c', 'b', 'a']);
+  });
+  it('extracts per-entry active image attachments sorted by sort_order and detects pure-photo records', () => {
+    const photo = (id: string, owner_id: string, sort_order = 0) =>
+      ({
+        id,
+        owner_type: 'custom_record',
+        owner_id,
+        sort_order,
+        media_kind: 'image',
+      }) as MediaAttachmentDto;
+    const all: MediaAttachmentDto[] = [
+      photo('p2', 'r17', 2),
+      photo('p0', 'r17', 0),
+      photo('other', 'r14', 0),
+      { ...photo('vid', 'r17', 1), media_kind: 'video' },
+      { ...photo('del', 'r17', 0), deleted_at: '2026-12-17' },
+    ];
+    const r17Photos = entryPhotos('r17', all);
+    expect(r17Photos.map((p) => p.id)).toEqual(['p0', 'p2']);
+    expect(isPurePhotoRecord(entry(17, {}), r17Photos, 'recent')).toBe(true);
+    expect(isPurePhotoRecord(entry(17, {}), r17Photos, 'trend')).toBe(false);
+    expect(isPurePhotoRecord({ ...entry(17, {}), content_md: '有正文' }, r17Photos, 'recent')).toBe(false);
+    expect(isPurePhotoRecord(entry(17, {}), [], 'recent')).toBe(false);
   });
 });

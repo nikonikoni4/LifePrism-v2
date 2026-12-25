@@ -7,11 +7,12 @@ import SyncContext
 
 // MARK: - Shared Card Frame
 
-private struct HomeCardFrame<Content: View>: View {
+struct HomeCardFrame<Content: View>: View {
     let title: String
     let systemImage: String
     let accentColor: Color
     let tintColor: Color
+    let badgeText: String?
     let trailingSubtitle: String?
     let palette: LifePrismPalette
     let onTap: () -> Void
@@ -22,6 +23,7 @@ private struct HomeCardFrame<Content: View>: View {
         systemImage: String,
         accentColor: Color,
         tintColor: Color,
+        badgeText: String? = nil,
         trailingSubtitle: String? = nil,
         palette: LifePrismPalette,
         onTap: @escaping () -> Void,
@@ -31,6 +33,7 @@ private struct HomeCardFrame<Content: View>: View {
         self.systemImage = systemImage
         self.accentColor = accentColor
         self.tintColor = tintColor
+        self.badgeText = badgeText
         self.trailingSubtitle = trailingSubtitle
         self.palette = palette
         self.onTap = onTap
@@ -47,6 +50,18 @@ private struct HomeCardFrame<Content: View>: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(palette.ink)
                     .lineLimit(1)
+                if let badge = badgeText, !badge.isEmpty {
+                    Text(badge)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(palette.mute)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(palette.mute.opacity(0.14))
+                        )
+                        .fixedSize()
+                }
                 if let sub = trailingSubtitle, !sub.isEmpty {
                     Rectangle()
                         .fill(palette.line)

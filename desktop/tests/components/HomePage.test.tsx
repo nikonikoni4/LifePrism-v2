@@ -4,7 +4,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Widget, HomeCommand } from '@bridge/home';
-import type { DesktopBridgeApi, RecordTypeDto, RecordEntryDto } from '@bridge/types';
+import type { DesktopBridgeApi, MediaAttachmentDto, RecordTypeDto, RecordEntryDto } from '@bridge/types';
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import HomePage from '@renderer/spaces/home/HomePage';
@@ -44,18 +44,36 @@ const entry = (day: number): RecordEntryDto => ({
   value_snapshot: '',
 });
 
-function show(widgets: Widget[]) {
+function show(
+  widgets: Widget[],
+  opts?: {
+    types?: RecordTypeDto[];
+    entries?: RecordEntryDto[];
+    media?: MediaAttachmentDto[];
+    recordsError?: boolean;
+  },
+) {
   const home = vi.fn(async (cmd: HomeCommand) =>
     cmd.action === 'load' ? { version: 1, widgets } : cmd.layout,
   );
   const pushTarget = vi.fn();
   window.lifeprism = {
     home,
-    records: { load: async () => ({ types: [type], entries: [] }) },
+    records: {
+      load: async () => {
+        if (opts?.recordsError) throw new Error('offline');
+        return { types: opts?.types ?? [type], entries: opts?.entries ?? [] };
+      },
+    },
+    media: { list: async () => opts?.media ?? [] },
   } as unknown as DesktopBridgeApi;
   useBackendStatusStore.setState({ status: { ...initial, state: 'ready', instanceId: 'test' } });
+  const queryClient = createAppQueryClient();
+  if (opts?.recordsError) {
+    queryClient.setDefaultOptions({ queries: { retry: false } });
+  }
   render(
-    <QueryClientProvider client={createAppQueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <WidgetRegistry.Provider value={appCatalog.widgets}>
         <HomePage
           params={{}}
@@ -158,9 +176,102 @@ describe('home layout editor', () => {
       },
     });
   });
+  it('hides and prunes widgets whose custom record type was deleted while keeping healthy ones', async () => {
+    const deletedWidget: Widget = {
+      id: 'gone',
+      kind: 'record',
+      size: 's',
+      config: { typeId: 'deleted-type', mode: 'recent', days: 30, highlights: [] },
+    };
+    const { home } = show([deletedWidget, widget]);
+    await screen.findByRole('button', { name: '打开散步' });
+    await vi.waitFor(() => {
+      expect(home).toHaveBeenCalledWith({
+        action: 'save',
+        instanceId: 'test',
+        layout: { version: 1, widgets: [widget] },
+      });
+    });
+    expect(screen.queryByText('记录类型已不可用')).toBeNull();
+  });
+
+  it('does not prune widgets when loading records fails transiently', async () => {
+    const { home } = show([widget], { recordsError: true });
+    await screen.findByRole('button', { name: '重新加载' });
+    expect(home).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders Scheme A pure-photo cover, mixed-photo thumbnail, and archived badge on home canvas', async () => {
+    const snapType: RecordTypeDto = {
+      ...type,
+      id: 'snap',
+      name: '随手拍',
+      icon: 'Camera',
+      color: '#39776a',
+      fields: [],
+    };
+    const archivedType: RecordTypeDto = {
+      ...type,
+      id: 'coffee',
+      name: '咖啡手记',
+      icon: 'Coffee',
+      color: '#a16b44',
+      archived: true,
+    };
+    const snapEntry: RecordEntryDto = {
+      id: 's1',
+      type_id: 'snap',
+      source_kind: 'manual',
+      content_md: '',
+      fields: {},
+      occurred_at: new Date().toISOString(),
+      sync_seq: 1,
+      value_snapshot: '',
+    };
+    const coffeeEntry: RecordEntryDto = {
+      id: 'c1',
+      type_id: 'coffee',
+      source_kind: 'manual',
+      content_md: '耶加雪菲手冲\n花香很明显',
+      fields: { km: 4.8 },
+      occurred_at: new Date().toISOString(),
+      sync_seq: 1,
+      value_snapshot: '',
+    };
+    const photo = (id: string, owner_id: string, sort_order: number) =>
+      ({
+        id,
+        owner_type: 'custom_record',
+        owner_id,
+        media_kind: 'image',
+        sort_order,
+      }) as MediaAttachmentDto;
+    show(
+      [
+        { id: 'w-snap', kind: 'record', size: 's', config: { typeId: 'snap', mode: 'photos', days: 30, highlights: [] } },
+        { id: 'w-coffee', kind: 'record', size: 's', config: { typeId: 'coffee', mode: 'recent', days: 30, highlights: ['km'] } },
+      ],
+      {
+        types: [snapType, archivedType],
+        entries: [snapEntry, coffeeEntry],
+        media: [photo('p1', 's1', 0), photo('p2', 's1', 1), photo('p3', 'c1', 0), photo('p4', 'c1', 1)],
+      },
+    );
+    const snapCard = (await screen.findByRole('button', { name: '打开随手拍' })).closest('section')!;
+    await vi.waitFor(() => {
+      expect(snapCard).toHaveAttribute('data-cover', 'true');
+    });
+    expect(within(snapCard).queryByText('无正文记录')).toBeNull();
+    expect(within(snapCard).getByLabelText('2 张照片')).toBeVisible();
+
+    const coffeeCard = screen.getByRole('button', { name: '打开咖啡手记' }).closest('section')!;
+    expect(within(coffeeCard).getByText('已归档')).toBeVisible();
+    expect(within(coffeeCard).getByAltText('咖啡手记配图')).toBeVisible();
+    expect(within(coffeeCard).getByText('+1')).toBeVisible();
+  });
 });
 
-it('shows three recent summaries, trend values and unavailable bindings without silent replacement', () => {
+it('shows three recent summaries, trend values, archived read-only entries, and inactive trend prompts', () => {
   const props = {
     entries: [entry(1), entry(4), entry(2), entry(3)],
     today: '2026-12-04',
@@ -176,7 +287,15 @@ it('shows three recent summaries, trend values and unavailable bindings without 
   expect(screen.getByText('3 公里')).toBeVisible();
   expect(screen.getByLabelText('近期趋势')).toBeInTheDocument();
   rerender(<RecordCard {...props} type={{ ...type, archived: true }} />);
-  expect(screen.getByText('记录类型已不可用')).toBeVisible();
+  expect(screen.getAllByText('第4次散步')[0]).toBeVisible();
   rerender(<RecordCard {...props} type={{ ...type, fields: [] }} />);
-  expect(screen.getByText('记录字段已停用')).toBeVisible();
+  expect(screen.getAllByText('第4次散步')[0]).toBeVisible();
+  rerender(
+    <RecordCard
+      {...props}
+      type={{ ...type, fields: [] }}
+      config={{ ...props.config, mode: 'trend', field: 'km' }}
+    />,
+  );
+  expect(screen.getByText('趋势字段已停用')).toBeVisible();
 });

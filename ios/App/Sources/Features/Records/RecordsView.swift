@@ -57,9 +57,13 @@ struct RecordsView: View {
     @FocusState private var focus: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(store: AppStore, external: Bool, day: String?) {
+    init(store: AppStore, external: Bool, day: String?, initialTypeId: String? = nil) {
         self.store = store
-        _scope = State(initialValue: external ? .external : .manual)
+        if let typeId = initialTypeId, !external {
+            _scope = State(initialValue: .type(typeId))
+        } else {
+            _scope = State(initialValue: external ? .external : .manual)
+        }
         _interval = State(initialValue: RecordInterval(day: day))
     }
 

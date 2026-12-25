@@ -1,34 +1,56 @@
 import LifePrismBootstrap
 import LifePrismShared
+import RecordsContext
 import SwiftUI
+
+// MARK: - Config Sheet Session Identity
+
+private struct RecordWidgetConfigSession: Identifiable {
+    let id = UUID()
+    let editingWidgetId: String?
+    let initialConfig: HomeRecordWidgetConfig?
+}
 
 // MARK: - Home Edit Layout Sheet (`编辑首页`)
 
 struct HomeEditLayoutSheet: View {
     let initialConfig: HomeLayoutConfig
+    let manualTypes: [CustomRecordType]
     let palette: LifePrismPalette
     let onSave: (HomeLayoutConfig) -> Void
     let onCancel: () -> Void
 
-    @State private var enabled: [HomeModuleKind]
-    @State private var wideSet: Set<HomeModuleKind>
+    @State private var items: [HomeWidgetItem]
+    @State private var wideModules: Set<HomeModuleKind>
+    @State private var configSession: RecordWidgetConfigSession?
 
     init(
         initialConfig: HomeLayoutConfig,
+        manualTypes: [CustomRecordType],
         palette: LifePrismPalette,
         onSave: @escaping (HomeLayoutConfig) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.initialConfig = initialConfig
+        self.manualTypes = manualTypes
         self.palette = palette
         self.onSave = onSave
         self.onCancel = onCancel
-        self._enabled = State(initialValue: initialConfig.enabledModules)
-        self._wideSet = State(initialValue: Set(initialConfig.wideModules))
+        self._items = State(initialValue: initialConfig.items)
+        self._wideModules = State(initialValue: Set(initialConfig.wideModules))
     }
 
-    private var availableToAdd: [HomeModuleKind] {
-        HomeModuleKind.allCases.filter { !enabled.contains($0) }
+    private var typesById: [String: CustomRecordType] {
+        Dictionary(uniqueKeysWithValues: manualTypes.map { ($0.id, $0) })
+    }
+
+    private var availableFixedModules: [HomeModuleKind] {
+        let present = Set(items.compactMap { item -> HomeModuleKind? in
+            if case .module(let m) = item { return m }
+            return nil
+        })
+        // Legacy `.customRecords` aggregate card is replaced by repeatable typed cards in the library.
+        return HomeModuleKind.allCases.filter { $0 != .customRecords && !present.contains($0) }
     }
 
     var body: some View {
@@ -40,100 +62,58 @@ struct HomeEditLayoutSheet: View {
                         .foregroundColor(palette.mute)
                 }
 
-                Section("已在首页 (\(enabled.count))") {
-                    if enabled.isEmpty {
+                Section("已在首页 (\(items.count))") {
+                    if items.isEmpty {
                         Text("已移除全部组件，可从下方重新添加。")
                             .font(.subheadline)
                             .foregroundColor(palette.mute)
                     } else {
-                        ForEach(Array(enabled.enumerated()), id: \.element.id) { index, module in
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            editRow(item: item, index: index)
+                        }
+                    }
+                }
+
+                Section("添加组件") {
+                    Button {
+                        configSession = RecordWidgetConfigSession(
+                            editingWidgetId: nil,
+                            initialConfig: nil
+                        )
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "bookmark")
+                                .foregroundColor(palette.brand)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("自定义记录")
+                                    .foregroundColor(palette.text)
+                                Text("绑定记录类型，可重复添加")
+                                    .font(.caption)
+                                    .foregroundColor(palette.mute)
+                            }
+                            Spacer()
+                            Image(systemName: "plus.circle.fill")
+                                .foregroundColor(palette.brand)
+                        }
+                    }
+
+                    ForEach(availableFixedModules) { module in
+                        Button {
+                            items.append(.module(module))
+                            if module == .syncConnection {
+                                wideModules.insert(module)
+                            }
+                        } label: {
                             HStack(spacing: 10) {
                                 Image(systemName: module.systemImage)
                                     .foregroundColor(palette.brand)
                                     .frame(width: 22)
                                 Text(module.displayTitle)
-                                    .font(.system(size: 15, weight: .medium))
-                                    .foregroundColor(palette.ink)
-
+                                    .foregroundColor(palette.text)
                                 Spacer()
-
-                                if module.supportsHalfWidth {
-                                    let isWide = wideSet.contains(module)
-                                    Button {
-                                        if isWide {
-                                            wideSet.remove(module)
-                                        } else {
-                                            wideSet.insert(module)
-                                        }
-                                    } label: {
-                                        Text(isWide ? "整行" : "半宽")
-                                            .font(.caption.weight(.medium))
-                                            .foregroundColor(palette.brand)
-                                            .padding(.horizontal, 9)
-                                            .padding(.vertical, 4)
-                                            .background(
-                                                Capsule(style: .continuous)
-                                                    .fill(palette.soft)
-                                            )
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-
-                                Button {
-                                    move(index, delta: -1)
-                                } label: {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .frame(width: 28, height: 28)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundColor(index == 0 ? palette.line : palette.brand)
-                                .disabled(index == 0)
-
-                                Button {
-                                    move(index, delta: 1)
-                                } label: {
-                                    Image(systemName: "arrow.down")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .frame(width: 28, height: 28)
-                                }
-                                .buttonStyle(.plain)
-                                .foregroundColor(index == enabled.count - 1 ? palette.line : palette.brand)
-                                .disabled(index == enabled.count - 1)
-
-                                Button {
-                                    enabled.remove(at: index)
-                                } label: {
-                                    Image(systemName: "minus.circle.fill")
-                                        .font(.system(size: 18))
-                                        .foregroundColor(palette.danger)
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    }
-                }
-
-                if !availableToAdd.isEmpty {
-                    Section("添加组件") {
-                        ForEach(availableToAdd) { module in
-                            Button {
-                                enabled.append(module)
-                                if module == .syncConnection {
-                                    wideSet.insert(module)
-                                }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: module.systemImage)
-                                        .foregroundColor(palette.brand)
-                                        .frame(width: 22)
-                                    Text(module.displayTitle)
-                                        .foregroundColor(palette.text)
-                                    Spacer()
-                                    Image(systemName: "plus.circle.fill")
-                                        .foregroundColor(palette.brand)
-                                }
+                                Image(systemName: "plus.circle.fill")
+                                    .foregroundColor(palette.brand)
                             }
                         }
                     }
@@ -148,23 +128,433 @@ struct HomeEditLayoutSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
                         let updated = HomeLayoutConfig(
-                            enabledModules: enabled,
+                            items: items,
                             lastBrowseModuleId: initialConfig.lastBrowseModuleId,
-                            wideModules: Array(wideSet)
+                            wideModules: Array(wideModules)
                         )
                         onSave(updated)
                     }
                     .fontWeight(.semibold)
                 }
             }
+            .sheet(item: $configSession) { session in
+                HomeRecordWidgetConfigSheet(
+                    manualTypes: manualTypes,
+                    initialConfig: session.initialConfig,
+                    palette: palette,
+                    onApply: { newConfig in
+                        if let editingId = session.editingWidgetId {
+                            items = items.map { item in
+                                if case .record(let id, _, let isWide) = item, id == editingId {
+                                    return .record(id: id, config: newConfig, isWide: isWide)
+                                }
+                                return item
+                            }
+                        } else {
+                            let newId = UUIDv7Generator.shared.next()
+                            items.append(.record(id: newId, config: newConfig, isWide: false))
+                        }
+                        configSession = nil
+                    },
+                    onCancel: {
+                        configSession = nil
+                    }
+                )
+                .presentationDetents([.medium, .large])
+            }
         }
+    }
+
+    @ViewBuilder
+    private func editRow(item: HomeWidgetItem, index: Int) -> some View {
+        switch item {
+        case .module(let module):
+            HStack(spacing: 10) {
+                Image(systemName: module.systemImage)
+                    .foregroundColor(palette.brand)
+                    .frame(width: 22)
+                Text(module.displayTitle)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(palette.ink)
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if module.supportsHalfWidth {
+                    let isWide = wideModules.contains(module)
+                    Button {
+                        if isWide { wideModules.remove(module) } else { wideModules.insert(module) }
+                    } label: {
+                        pillLabel(isWide ? "整行" : "半宽")
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                reorderAndDeleteControls(index: index)
+            }
+            .padding(.vertical, 2)
+
+        case .record(let widgetId, let config, let isWide):
+            let type = typesById[config.typeId]
+            let title = type?.name ?? "自定义记录"
+            let iconName = type?.recordSymbol ?? "bookmark"
+            let iconColor = type.map { Color(lpHex: $0.color) } ?? palette.brand
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    Image(systemName: iconName)
+                        .foregroundColor(iconColor)
+                        .frame(width: 22)
+                    Text(title)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundColor(palette.ink)
+                        .lineLimit(1)
+                    if type?.archived == true {
+                        Text("已归档")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(palette.mute)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(palette.mute.opacity(0.14))
+                            )
+                    }
+                    Spacer(minLength: 4)
+                    reorderAndDeleteControls(index: index)
+                }
+
+                HStack(spacing: 8) {
+                    Text("\(config.mode.displayTitle) · 近 \(config.days) 天")
+                        .font(.caption)
+                        .foregroundColor(palette.mute)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button {
+                        configSession = RecordWidgetConfigSession(
+                            editingWidgetId: widgetId,
+                            initialConfig: config
+                        )
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("配置")
+                        }
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(palette.brand)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(Capsule(style: .continuous).fill(palette.soft))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        items[index] = .record(id: widgetId, config: config, isWide: !isWide)
+                    } label: {
+                        pillLabel(isWide ? "整行" : "半宽")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.leading, 32)
+            }
+            .padding(.vertical, 3)
+        }
+    }
+
+    private func pillLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.caption.weight(.medium))
+            .foregroundColor(palette.brand)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(Capsule(style: .continuous).fill(palette.soft))
+    }
+
+    @ViewBuilder
+    private func reorderAndDeleteControls(index: Int) -> some View {
+        Button {
+            move(index, delta: -1)
+        } label: {
+            Image(systemName: "arrow.up")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(index == 0 ? palette.line : palette.brand)
+        .disabled(index == 0)
+
+        Button {
+            move(index, delta: 1)
+        } label: {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 28, height: 28)
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(index == items.count - 1 ? palette.line : palette.brand)
+        .disabled(index == items.count - 1)
+
+        Button {
+            items.remove(at: index)
+        } label: {
+            Image(systemName: "minus.circle.fill")
+                .font(.system(size: 18))
+                .foregroundColor(palette.danger)
+        }
+        .buttonStyle(.plain)
     }
 
     private func move(_ index: Int, delta: Int) {
         let target = index + delta
-        guard target >= 0, target < enabled.count else { return }
-        let item = enabled.remove(at: index)
-        enabled.insert(item, at: target)
+        guard target >= 0, target < items.count else { return }
+        let item = items.remove(at: index)
+        items.insert(item, at: target)
+    }
+}
+
+// MARK: - Custom Record Widget Config Sheet (Windows RecordSettings Parity)
+
+struct HomeRecordWidgetConfigSheet: View {
+    let manualTypes: [CustomRecordType]
+    let initialConfig: HomeRecordWidgetConfig?
+    let palette: LifePrismPalette
+    let onApply: (HomeRecordWidgetConfig) -> Void
+    let onCancel: () -> Void
+
+    @State private var selectedTypeId: String
+    @State private var mode: HomeRecordWidgetMode
+    @State private var trendFieldKey: String
+    @State private var highlightKeys: [String]
+    @State private var days: Int
+
+    init(
+        manualTypes: [CustomRecordType],
+        initialConfig: HomeRecordWidgetConfig?,
+        palette: LifePrismPalette,
+        onApply: @escaping (HomeRecordWidgetConfig) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.manualTypes = manualTypes
+        self.initialConfig = initialConfig
+        self.palette = palette
+        self.onApply = onApply
+        self.onCancel = onCancel
+        self._selectedTypeId = State(initialValue: initialConfig?.typeId ?? "")
+        self._mode = State(initialValue: initialConfig?.mode ?? .recent)
+        self._trendFieldKey = State(initialValue: initialConfig?.trendFieldKey ?? "")
+        self._highlightKeys = State(initialValue: initialConfig?.highlightFieldKeys ?? [])
+        self._days = State(initialValue: initialConfig?.days ?? 30)
+    }
+
+    private var availableTypes: [CustomRecordType] {
+        manualTypes.filter { !$0.archived && !$0.isDeleted }
+    }
+
+    private var selectedType: CustomRecordType? {
+        availableTypes.first(where: { $0.id == selectedTypeId })
+    }
+
+    private var activeFields: [RecordField] {
+        selectedType?.fields.filter(\.active) ?? []
+    }
+
+    private var numericFields: [RecordField] {
+        activeFields.filter { $0.kind != .text }
+    }
+
+    private var activeHighlights: [String] {
+        let activeKeySet = Set(activeFields.map(\.fieldKey))
+        return highlightKeys.filter { activeKeySet.contains($0) }
+    }
+
+    private var isValid: Bool {
+        guard selectedType != nil else { return false }
+        if mode == .trend {
+            return numericFields.contains(where: { $0.fieldKey == trendFieldKey })
+        }
+        return true
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("记录类型") {
+                    if availableTypes.isEmpty {
+                        Text("暂无可用记录类型，请先在自定义记录中创建或同步。")
+                            .font(.subheadline)
+                            .foregroundColor(palette.mute)
+                    } else {
+                        Picker("记录类型", selection: Binding(
+                            get: { selectedType?.id ?? "" },
+                            set: { chooseType($0) }
+                        )) {
+                            Text(selectedTypeId.isEmpty ? "选择记录类型" : "原类型已不可用，请重新选择")
+                                .tag("")
+                            ForEach(availableTypes) { type in
+                                Label(type.name, systemImage: type.recordSymbol)
+                                    .tag(type.id)
+                            }
+                        }
+                    }
+                }
+
+                if selectedType != nil {
+                    Section {
+                        HStack(spacing: 8) {
+                            ForEach(HomeRecordWidgetMode.allCases, id: \.self) { m in
+                                let disabled = (m == .trend && numericFields.isEmpty)
+                                Button {
+                                    mode = m
+                                    if m == .trend && !numericFields.contains(where: { $0.fieldKey == trendFieldKey }) {
+                                        trendFieldKey = numericFields.first?.fieldKey ?? ""
+                                    }
+                                } label: {
+                                    Text(m.displayTitle)
+                                        .font(.subheadline.weight(mode == m ? .semibold : .regular))
+                                        .foregroundColor(mode == m ? palette.onBrand : palette.text)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(mode == m ? palette.brand : palette.soft)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(disabled)
+                                .opacity(disabled ? 0.38 : 1)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    } header: {
+                        Text("展示模式")
+                    } footer: {
+                        let suffix = numericFields.isEmpty ? " 此类型暂无可用的数值字段。" : ""
+                        Text(mode.configDescription + suffix)
+                    }
+
+                    if mode == .trend {
+                        Section("趋势数值字段") {
+                            Picker("数值字段", selection: $trendFieldKey) {
+                                Text("选择数值字段").tag("")
+                                ForEach(numericFields) { field in
+                                    let suffix = field.unit.isEmpty ? "" : "（\(field.unit)）"
+                                    Text("\(field.displayName)\(suffix)").tag(field.fieldKey)
+                                }
+                            }
+                        }
+                    }
+
+                    if !activeFields.isEmpty {
+                        Section {
+                            ForEach(activeFields) { field in
+                                let checked = activeHighlights.contains(field.fieldKey)
+                                let disabled = !checked && activeHighlights.count >= 2
+                                Button {
+                                    if checked {
+                                        highlightKeys = activeHighlights.filter { $0 != field.fieldKey }
+                                    } else if activeHighlights.count < 2 {
+                                        highlightKeys = activeHighlights + [field.fieldKey]
+                                    }
+                                } label: {
+                                    HStack {
+                                        Text(field.displayName)
+                                            .foregroundColor(disabled ? palette.mute : palette.text)
+                                        if !field.unit.isEmpty {
+                                            Text(field.unit)
+                                                .font(.caption)
+                                                .foregroundColor(palette.mute)
+                                        }
+                                        Spacer()
+                                        if checked {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 14, weight: .semibold))
+                                                .foregroundColor(palette.brand)
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(disabled)
+                            }
+                        } header: {
+                            Text("重点字段 · 最多选两项")
+                        } footer: {
+                            if activeHighlights.count != highlightKeys.count {
+                                Text("部分原重点字段已停用，应用后将自动移除。")
+                            }
+                        }
+                    }
+
+                    Section("时间范围") {
+                        HStack(spacing: 8) {
+                            ForEach(HomeRecordWidgetConfig.allowedDays, id: \.self) { range in
+                                Button {
+                                    days = range
+                                } label: {
+                                    Text("近 \(range) 天")
+                                        .font(.subheadline.weight(days == range ? .semibold : .regular))
+                                        .foregroundColor(days == range ? palette.onBrand : palette.text)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 8)
+                                        .background(
+                                            Capsule(style: .continuous)
+                                                .fill(days == range ? palette.brand : palette.soft)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .navigationTitle(initialConfig == nil ? "添加自定义记录组件" : "配置自定义记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消", action: onCancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("应用") {
+                        guard isValid else { return }
+                        let result = HomeRecordWidgetConfig(
+                            typeId: selectedTypeId,
+                            mode: mode,
+                            trendFieldKey: mode == .trend ? trendFieldKey : nil,
+                            highlightFieldKeys: activeHighlights,
+                            days: days
+                        )
+                        onApply(result)
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(!isValid)
+                }
+            }
+        }
+    }
+
+    private func chooseType(_ id: String) {
+        selectedTypeId = id
+        guard let next = availableTypes.first(where: { $0.id == id }) else {
+            highlightKeys = []
+            trendFieldKey = ""
+            return
+        }
+        let fields = next.fields.filter(\.active)
+        let defaults = fields.filter(\.highlight)
+        highlightKeys = (defaults.isEmpty ? Array(fields.prefix(1)) : Array(defaults.prefix(2)))
+            .map(\.fieldKey)
+        let nextNumeric = fields.filter { $0.kind != .text }
+        if mode == .trend {
+            if nextNumeric.isEmpty {
+                mode = .recent
+                trendFieldKey = ""
+            } else {
+                trendFieldKey = nextNumeric.first?.fieldKey ?? ""
+            }
+        } else {
+            trendFieldKey = ""
+        }
     }
 }
 

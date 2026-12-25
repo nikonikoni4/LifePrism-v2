@@ -2,12 +2,229 @@
   --lp-mark: light-dark(#547fa1, #90bac6);
   background: linear-gradient(120deg, var(--lp-tile) 2%, light-dark(#eef6f8, #24343b));
 }
+.lp-home .lp-box[data-key='record'][data-accent='custom'] {
+  background: linear-gradient(
+    125deg,
+    var(--lp-tile) 4%,
+    color-mix(in srgb, var(--lp-mark) 10%, var(--lp-tile))
+  );
+}
+.lp-home[data-phase='night'] .lp-box[data-key='record'][data-accent='custom'] {
+  background: linear-gradient(
+    125deg,
+    var(--lp-tile) 4%,
+    color-mix(in srgb, var(--lp-mark) 18%, var(--lp-tile))
+  );
+}
+.lp-home .cr-archived-badge {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--lp-dim) 14%, transparent);
+  color: var(--lp-dim);
+  flex: none;
+}
+
+/* Full-bleed pure-photo cover card on Windows small tile */
+.lp-home .lp-box[data-key='record'][data-cover='true'] {
+  background: #1a222d;
+  color: #fff;
+}
+.lp-home .lp-box[data-key='record'][data-cover='true'] header {
+  position: relative;
+  z-index: 2;
+}
+.lp-home .lp-box[data-key='record'][data-cover='true'] header h2,
+.lp-home .lp-box[data-key='record'][data-cover='true'] header h2 svg {
+  color: #fff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+.lp-home .lp-box[data-key='record'][data-cover='true'] .cr-archived-badge {
+  background: rgba(12, 19, 28, 0.5);
+  color: rgba(255, 255, 255, 0.9);
+}
+.lp-home .lp-box[data-key='record'][data-cover='true'] .lp-go,
+.lp-home .lp-box[data-key='record'][data-cover='true'] .lp-grip {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  backdrop-filter: blur(6px);
+}
+.lp-home .lp-box[data-key='record'][data-cover='true'] .lp-editbar {
+  position: relative;
+  z-index: 2;
+  background: color-mix(in srgb, var(--lp-tile) 94%, transparent);
+  color: var(--lp-text);
+  margin: 10px calc(var(--lp-pad) * -1) -18px;
+  padding: 9px var(--lp-pad) 12px;
+}
+.lp-home .record-cover-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 112px;
+}
+.lp-home .record-cover-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 0;
+  pointer-events: none;
+}
+.lp-home .record-cover-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(12, 19, 28, 0.45) 0%,
+    rgba(12, 19, 28, 0.1) 42%,
+    rgba(12, 19, 28, 0.8) 100%
+  );
+  z-index: 1;
+  pointer-events: none;
+}
+.lp-home .record-cover-meta {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: rgba(255, 255, 255, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.42);
+  min-width: 0;
+}
+.lp-home .record-cover-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.lp-home .record-cover-meta .highlight {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lp-home .record-cover-meta .lp-i {
+  width: 14px;
+  height: 14px;
+}
+.lp-home .record-cover-meta i {
+  display: inline-block;
+  width: 1px;
+  height: 11px;
+  background: rgba(255, 255, 255, 0.4);
+}
+.lp-home .record-photo-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 99px;
+  background: rgba(14, 20, 28, 0.52);
+  color: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(6px);
+  flex: none;
+}
+.lp-home .record-photo-pill .lp-i {
+  width: 12px;
+  height: 12px;
+}
+
+/* Pure photo left cover inside Windows wide tile */
+.lp-home .record-left-cover {
+  position: relative;
+  height: 124px;
+  border-radius: 13px;
+  overflow: hidden;
+  width: 100%;
+  background: #1a222d;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px 12px;
+}
+.lp-home .record-left-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 0;
+}
+.lp-home .record-left-cover-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Mixed photo + text body row (left text + right square thumbnail) */
+.lp-home .record-body-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+  align-self: stretch;
+}
+.lp-home .record-body-row .snippet {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: 100%;
+}
+.lp-home .record-body-row .lp-journal strong,
+.lp-home .record-body-row .lp-journal span {
+  max-width: 100%;
+}
+.lp-home .record-body-row .lp-meta {
+  max-width: 100%;
+}
+.lp-home .record-body-thumb {
+  position: relative;
+  width: 82px;
+  height: 82px;
+  border-radius: 13px;
+  overflow: hidden;
+  flex: none;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
+}
+.lp-home .record-body-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.lp-home .record-thumb-more {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: rgba(15, 22, 32, 0.72);
+  color: #fff;
+}
+
 .lp-home .lp-box[data-key='record'] .lp-journal span {
   max-width: min(72%, calc(100% - 70px));
 }
+.lp-home .lp-box[data-key='record'] .record-body-row .lp-journal span,
+.lp-home .lp-box[data-size='m'][data-key='record'] .lp-journal span {
+  max-width: 100%;
+}
 @container tile (min-width:776px) {
   .lp-home [data-size='m'][data-key='record'] .lp-extra {
-    margin-right: 10cqi;
+    margin-right: 2cqi;
   }
 }
 .lp-home .recents span,
@@ -25,6 +242,9 @@
   max-width: 74%;
   gap: 6px;
 }
+.lp-home .lp-box[data-size='s'][data-key='record'] .record-body-row .lp-meta {
+  max-width: 100%;
+}
 .lp-home button.configure {
   color: var(--lp-accent);
   font-weight: 500;
@@ -40,9 +260,19 @@
 .lp-home .recents > div {
   display: grid;
   grid-template-columns: 78px minmax(0, 1fr);
-  gap: 12px;
+  gap: 10px;
   font-size: 13px;
-  align-items: baseline;
+  align-items: center;
+}
+.lp-home .recents > div.with-thumb {
+  grid-template-columns: 78px minmax(0, 1fr) 24px;
+}
+.lp-home .recents-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  object-fit: cover;
+  display: block;
 }
 .lp-home .recents time {
   font-size: 12px;

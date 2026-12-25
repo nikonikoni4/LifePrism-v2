@@ -15,6 +15,10 @@ export interface CanvasTime {
 }
 export interface CardContent {
   name?: string;
+  icon?: LucideIcon;
+  badge?: ReactNode;
+  accentColor?: string;
+  cover?: boolean;
   target?: NavTarget;
   extra?: ReactNode;
   tools?: ReactNode;
@@ -28,6 +32,7 @@ export interface CardProps extends CanvasTime {
   widget: Widget;
   frame: (content: CardContent) => ReactNode;
   update: (next: Widget) => void;
+  prune: () => void;
   configure: () => void;
   editing: boolean;
 }

@@ -33,16 +33,18 @@ struct HomeSnapshot: Sendable {
     let totalRecordCount: Int
     let latestRecordTitle: String?
     let latestRecordSubtitle: String?
+    let manualRecordTypes: [CustomRecordType]
+    let recordWidgetsById: [String: HomeRecordWidgetSnapshot]
 }
 
 enum HomeGridRow: Identifiable, Equatable {
-    case full(HomeModuleKind)
-    case pair(HomeModuleKind, HomeModuleKind)
+    case full(HomeWidgetItem)
+    case pair(HomeWidgetItem, HomeWidgetItem)
 
     var id: String {
         switch self {
-        case .full(let m): return "full-\(m.rawValue)"
-        case .pair(let a, let b): return "pair-\(a.rawValue)-\(b.rawValue)"
+        case .full(let item): return "full-\(item.id)"
+        case .pair(let a, let b): return "pair-\(a.id)-\(b.id)"
         }
     }
 }
@@ -61,20 +63,34 @@ final class HomeViewModel: ObservableObject {
         snapshot?.layout ?? .default
     }
 
+    var manualRecordTypes: [CustomRecordType] {
+        snapshot?.manualRecordTypes ?? []
+    }
+
     /// V3 auto-pairing rule: two adjacent half-width cards sit side-by-side;
     /// an unpaired half-width card automatically expands to fill the full row.
+    /// Deleted custom record widgets without a resolved snapshot are skipped.
     var rows: [HomeGridRow] {
         let cfg = layout
-        let list = cfg.enabledModules
+        let recordSnaps = snapshot?.recordWidgetsById ?? [:]
+        let visibleItems = cfg.items.filter { item in
+            switch item {
+            case .module:
+                return true
+            case .record(let id, _, _):
+                return recordSnaps[id] != nil
+            }
+        }
+
         var out: [HomeGridRow] = []
         var i = 0
-        while i < list.count {
-            let current = list[i]
+        while i < visibleItems.count {
+            let current = visibleItems[i]
             if cfg.isWide(current) {
                 out.append(.full(current))
                 i += 1
-            } else if i + 1 < list.count, !cfg.isWide(list[i + 1]) {
-                out.append(.pair(current, list[i + 1]))
+            } else if i + 1 < visibleItems.count, !cfg.isWide(visibleItems[i + 1]) {
+                out.append(.pair(current, visibleItems[i + 1]))
                 i += 2
             } else {
                 out.append(.full(current))
@@ -91,7 +107,10 @@ final class HomeViewModel: ObservableObject {
 
         do {
             let snap: HomeSnapshot = try await store.runOnStorage { c in
-                let layout = try c.homeLayout.loadLayout()
+                let loadedLayout = try c.homeLayout.loadLayout()
+                let recordResult = try c.loadHomeRecordWidgets(layout: loadedLayout, todayKey: today)
+                let layout = recordResult.layout
+
                 let diaries = try c.diary.listActiveDiaries()
                 let byDate = Dictionary(uniqueKeysWithValues: diaries.map { ($0.date, $0) })
                 let todayDiary = byDate[today]
@@ -148,9 +167,10 @@ final class HomeViewModel: ObservableObject {
                 let universe = try c.values.getUniverse(seedDefaults: true)
                 let firstVal = universe.values.first?.value
 
-                // Custom records
-                let records = try c.records.listRecords()
-                let latestRec = records.first
+                // Legacy aggregate custom records summary (only needed when legacy module stays enabled)
+                let hasLegacyRecordsModule = layout.items.contains(.module(.customRecords))
+                let legacyRecords = hasLegacyRecordsModule ? (try c.records.listRecords()) : []
+                let latestRec = legacyRecords.first
 
                 return HomeSnapshot(
                     todayKey: today,
@@ -166,12 +186,14 @@ final class HomeViewModel: ObservableObject {
                     coreValueCount: universe.values.count,
                     topValueTitle: firstVal?.keyword,
                     topValueEssence: firstVal?.essence,
-                    totalRecordCount: records.count,
+                    totalRecordCount: legacyRecords.count,
                     latestRecordTitle: latestRec.map { $0.type?.name ?? "已删除类型" },
                     latestRecordSubtitle: latestRec.map { item in
                         let body = item.record.contentMd.trimmingCharacters(in: .whitespacesAndNewlines)
                         return body.isEmpty ? item.record.valueSnapshot : body
-                    }
+                    },
+                    manualRecordTypes: recordResult.manualTypes,
+                    recordWidgetsById: recordResult.snapshotsById
                 )
             }
             self.snapshot = snap
@@ -192,6 +214,22 @@ final class HomeViewModel: ObservableObject {
         } catch {
             store.showToast("保存布局失败：\(error.localizedDescription)")
         }
+    }
+
+    func updateRecordWidget(id: String, config: HomeRecordWidgetConfig, store: AppStore) async {
+        let current = layout
+        let nextItems = current.items.map { item -> HomeWidgetItem in
+            if case .record(let itemId, _, let isWide) = item, itemId == id {
+                return .record(id: itemId, config: config, isWide: isWide)
+            }
+            return item
+        }
+        let updated = HomeLayoutConfig(
+            items: nextItems,
+            lastBrowseModuleId: current.lastBrowseModuleId,
+            wideModules: current.wideModules
+        )
+        await saveLayout(updated, store: store)
     }
 }
 
@@ -222,5 +260,23 @@ extension HomeModuleKind {
 
     var supportsHalfWidth: Bool {
         self != .recentDiary && self != .activitySunburst
+    }
+}
+
+extension HomeRecordWidgetMode {
+    var displayTitle: String {
+        switch self {
+        case .recent: return "最近记录"
+        case .trend: return "数值趋势"
+        case .photos: return "照片回顾"
+        }
+    }
+
+    var configDescription: String {
+        switch self {
+        case .recent: return "半宽显示最新记录，整行另列最近三条。"
+        case .trend: return "半宽显示最新数值，整行另附近期折线图。"
+        case .photos: return "半宽显示最新记录，整行另附最近三张照片。"
+        }
     }
 }

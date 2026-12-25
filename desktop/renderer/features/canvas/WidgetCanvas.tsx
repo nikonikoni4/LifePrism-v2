@@ -1,4 +1,16 @@
-import { Component, Suspense, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Component,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowUpRight, Check, GripVertical, Plus, RotateCcw, SlidersHorizontal, Undo2 } from 'lucide-react';
 import { widgetSchema } from '@bridge/home';
@@ -68,7 +80,7 @@ export function WidgetCanvas({
   const grid = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const client = useQueryClient();
-  const queryKey = ['canvas', instance, view];
+  const queryKey = useMemo(() => ['canvas', instance, view] as const, [instance, view]);
   const layout = useQuery({
     queryKey,
     queryFn: async () => (await homeAdapter.load(instance, view))?.widgets ?? defaults(),
@@ -83,11 +95,38 @@ export function WidgetCanvas({
   const [error, setError] = useState('');
   const [drag, setDrag] = useState<number>();
   const [over, setOver] = useState<number>();
+  const pendingPruneFlush = useRef(false);
+  const draftRef = useRef<Widget[] | null>(null);
+  draftRef.current = draft;
   const items = draft ?? layout.data ?? [];
   const { cells, columns } = view === 'home' ? arrange(items, width) : arrangeReport(items, width);
   const configuring = adding ?? items.find((w) => w.id === configId);
   const Settings = configuring && registry.get(configuring.kind)?.settings;
   useLeaveGuard(!!draft && JSON.stringify(draft) !== JSON.stringify(layout.data), busy, label);
+
+  const pruneWidget = useCallback(
+    (id: string) => {
+      if (draftRef.current) {
+        setDraft((prev) => (prev ? prev.filter((item) => item.id !== id) : prev));
+        return;
+      }
+      const current = client.getQueryData<Widget[]>(queryKey);
+      if (!current || !current.some((item) => item.id === id)) return;
+      const next = current.filter((item) => item.id !== id);
+      client.setQueryData(queryKey, next);
+      if (!pendingPruneFlush.current) {
+        pendingPruneFlush.current = true;
+        queueMicrotask(() => {
+          pendingPruneFlush.current = false;
+          if (draftRef.current) return;
+          const latest = client.getQueryData<Widget[]>(queryKey);
+          if (!latest) return;
+          void homeAdapter.save(instance, { version: 1, widgets: latest }, view).catch(() => {});
+        });
+      }
+    },
+    [client, instance, queryKey, view],
+  );
 
   // The report toolbar stays in view while the library is inserted at the top.
   useLayoutEffect(() => {
@@ -234,12 +273,23 @@ export function WidgetCanvas({
               const openConfig = () => configure(w.id);
               function frame({
                 name = def?.title ?? w.kind,
+                icon: CustomIcon,
+                badge,
+                accentColor,
+                cover,
                 target,
                 children,
                 tools,
                 extra,
                 header: customHeader,
               }: CardContent) {
+                const HeaderIcon = CustomIcon ?? def?.icon;
+                const safeAccent =
+                  accentColor && /^#[0-9a-fA-F]{6}$/.test(accentColor) ? accentColor : undefined;
+                const boxStyle = {
+                  gridArea: cell.area,
+                  ...(safeAccent ? { '--lp-mark': safeAccent } : {}),
+                } as CSSProperties;
                 const action = draft ? (
                   <span
                     className="lp-grip"
@@ -275,7 +325,9 @@ export function WidgetCanvas({
                     data-size={w.size}
                     data-key={w.kind}
                     data-tall={cell.tall}
-                    style={{ gridArea: cell.area }}
+                    data-cover={cover ? 'true' : undefined}
+                    data-accent={safeAccent ? 'custom' : undefined}
+                    style={boxStyle}
                     aria-label={name}
                     className={'lp-box' + (drag !== undefined && over === i && drag !== i ? ' target' : '')}
                     onDragOver={(e) => {
@@ -296,8 +348,9 @@ export function WidgetCanvas({
                     ) : (
                       <header>
                         <h2>
-                          {def && <def.icon className="lp-i" />}
+                          {HeaderIcon && <HeaderIcon className="lp-i" />}
                           <span className="lp-title">{name}</span>
+                          {badge}
                         </h2>
                         {!draft && extra}
                         {action}
@@ -339,6 +392,7 @@ export function WidgetCanvas({
                       frame={frame}
                       editing={!!draft}
                       update={update}
+                      prune={() => pruneWidget(w.id)}
                       configure={openConfig}
                     />
                   </Suspense>

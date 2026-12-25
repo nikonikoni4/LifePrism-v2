@@ -1,11 +1,17 @@
 import LifePrismBootstrap
 import SwiftUI
 
+private struct ReconfigureRecordWidget: Identifiable {
+    let id: String
+    let config: HomeRecordWidgetConfig
+}
+
 struct HomeView: View {
     @ObservedObject var store: AppStore
     @StateObject private var vm = HomeViewModel()
     @State private var showingEditSheet = false
     @State private var showingAddSheet = false
+    @State private var reconfiguringWidget: ReconfigureRecordWidget?
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -51,6 +57,7 @@ struct HomeView: View {
         .sheet(isPresented: $showingEditSheet) {
             HomeEditLayoutSheet(
                 initialConfig: vm.layout,
+                manualTypes: vm.manualRecordTypes,
                 palette: palette,
                 onSave: { updated in
                     showingEditSheet = false
@@ -58,6 +65,22 @@ struct HomeView: View {
                 },
                 onCancel: {
                     showingEditSheet = false
+                }
+            )
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(item: $reconfiguringWidget) { target in
+            HomeRecordWidgetConfigSheet(
+                manualTypes: vm.manualRecordTypes,
+                initialConfig: target.config,
+                palette: palette,
+                onApply: { updatedConfig in
+                    let id = target.id
+                    reconfiguringWidget = nil
+                    Task { await vm.updateRecordWidget(id: id, config: updatedConfig, store: store) }
+                },
+                onCancel: {
+                    reconfiguringWidget = nil
                 }
             )
             .presentationDetents([.medium, .large])
@@ -218,12 +241,12 @@ struct HomeView: View {
             VStack(spacing: 12) {
                 ForEach(vm.rows) { row in
                     switch row {
-                    case .full(let kind):
-                        renderCard(kind: kind, isWide: true, snapshot: snapshot)
+                    case .full(let item):
+                        renderItem(item: item, isWide: true, snapshot: snapshot)
                     case .pair(let left, let right):
                         HStack(alignment: .top, spacing: 12) {
-                            renderCard(kind: left, isWide: false, snapshot: snapshot)
-                            renderCard(kind: right, isWide: false, snapshot: snapshot)
+                            renderItem(item: left, isWide: false, snapshot: snapshot)
+                            renderItem(item: right, isWide: false, snapshot: snapshot)
                         }
                     }
                 }
@@ -232,7 +255,31 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private func renderCard(kind: HomeModuleKind, isWide: Bool, snapshot: HomeSnapshot) -> some View {
+    private func renderItem(item: HomeWidgetItem, isWide: Bool, snapshot: HomeSnapshot) -> some View {
+        switch item {
+        case .module(let kind):
+            renderModuleCard(kind: kind, isWide: isWide, snapshot: snapshot)
+        case .record(let id, _, _):
+            if let recordSnap = snapshot.recordWidgetsById[id] {
+                HomeRecordWidgetCard(
+                    store: store,
+                    snapshot: recordSnap,
+                    todayKey: snapshot.todayKey,
+                    isWide: isWide,
+                    palette: palette,
+                    onTap: {
+                        store.push(.records(typeId: recordSnap.type.id), in: .home)
+                    },
+                    onReconfigure: {
+                        reconfiguringWidget = ReconfigureRecordWidget(id: id, config: recordSnap.config)
+                    }
+                )
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func renderModuleCard(kind: HomeModuleKind, isWide: Bool, snapshot: HomeSnapshot) -> some View {
         switch kind {
         case .recentDiary:
             HomeDiaryWidgetCard(
