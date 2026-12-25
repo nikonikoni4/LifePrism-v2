@@ -360,13 +360,13 @@ final class DiaryConflictResolutionTests: XCTestCase {
         XCTAssertEqual(multi.conflictSide.collapsedSuffixLines, 0)
 
         // 2. Single long paragraph (>100 chars): character-level anchor around mismatch.
-        let prefix = String(repeating: "甲", count: 90)
+        let prefix = String(repeating: "甲", count: 95)
         let single = buildDiaryConflictDiffPreview(
             currentState: .active,
             currentContentMd: prefix + "电脑结尾内容说明",
             conflictContentMd: prefix + "手机结尾不同文本"
         )
-        XCTAssertEqual(single.kind, .singleLineDiff(firstMismatchCharOffset: 90))
+        XCTAssertEqual(single.kind, .singleLineDiff(firstMismatchCharOffset: 95))
         XCTAssertEqual(single.caption, "正文内容有差异")
         XCTAssertEqual(single.currentSide?.isTruncated, true)
         XCTAssertTrue(single.currentSide?.previewLines.first?.text.hasPrefix("…") == true)
