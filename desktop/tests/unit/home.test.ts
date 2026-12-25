@@ -9,15 +9,18 @@ import { recordsInRange, recentPhotos } from '@renderer/features/records/home/re
 const defaultWidgets = () => defaults([...appCatalog.widgets.values()], 'home');
 
 describe('home placement', () => {
-  it('keeps a wide diary and half-width summaries even at 500px', () => {
+  it('keeps a wide diary and half-width summaries including sync widget even at 500px', () => {
     const items = defaultWidgets();
+    expect(items.map((w) => w.kind)).toEqual(['diary', 'mood', 'activity', 'record', 'settings.sync']);
     const large = arrange(items, 920);
-    expect(large.cells.get('activity')).toEqual({ area: '2 / 2 / span 2 / span 1', tall: 2 });
+    expect(large.cells.get('activity')).toEqual({ area: '2 / 2 / span 3 / span 1', tall: 3 });
+    expect(large.cells.get('settings.sync')).toEqual({ area: '4 / 1 / span 1 / span 1', tall: 1 });
     const small = arrange(items, 464);
     expect(small.cells.get('diary')?.area).toBe('1 / 1 / span 1 / span 2');
     expect(small.cells.get('mood')?.area).toBe('2 / 1 / span 1 / span 1');
     expect(small.cells.get('record')?.area).toBe('2 / 2 / span 1 / span 1');
     expect(small.cells.get('activity')?.area).toBe('3 / 1 / span 1 / span 2');
+    expect(small.cells.get('settings.sync')?.area).toBe('4 / 1 / span 1 / span 1');
     expect(items).toEqual(defaultWidgets());
   });
   it('moves cards immutably and keeps repeated record types distinct', () => {
@@ -27,9 +30,16 @@ describe('home placement', () => {
       2,
       1,
     );
-    expect(copy.map((w) => w.id)).toEqual(['diary', 'activity', 'mood', 'record', 'another']);
+    expect(copy.map((w) => w.id)).toEqual([
+      'diary',
+      'activity',
+      'mood',
+      'record',
+      'settings.sync',
+      'another',
+    ]);
     expect(arrange(copy, 900).cells.get('activity')?.tall).toBe(3);
-    expect(arrange(copy, 900).cells.size).toBe(5);
+    expect(arrange(copy, 900).cells.size).toBe(6);
     expect(original).toEqual(defaultWidgets());
   });
 });

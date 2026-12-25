@@ -81,6 +81,7 @@ from lifeprism.infra.db import Database
 from lifeprism.infra.llm import Gateway, ModelService, WindowsVault, provider_api_base
 from lifeprism.infra.preferences import Preferences
 from lifeprism.infra.provider_transfer import ProviderTransfers
+from lifeprism.infra.sync_requests import SyncRequests
 from lifeprism.shared import ClockPort, InstanceId, LocalDate, Sha256Hex, ValidationError
 
 
@@ -153,6 +154,7 @@ class AppContainer:
     preferences: Preferences
     models: ModelService
     provider_transfers: ProviderTransfers
+    sync_requests: SyncRequests
     chat: ChatHistory
     chat_monitor: ChatMonitor
     record_actions: RecordActions
@@ -378,6 +380,11 @@ class AppContainer:
                     snapshot=models.snapshot,
                     read_keys=models.transfer_keys,
                     api_base=provider_api_base,
+                ),
+                sync_requests=SyncRequests(
+                    clock=db.clock,
+                    has_active_peers=lambda: bool(pairing_service.list_peers()),
+                    current_sync_seq=sync_store.current_sync_seq,
                 ),
                 chat=chat,
                 chat_monitor=SqliteChatMonitor(db),

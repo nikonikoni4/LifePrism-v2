@@ -1068,6 +1068,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Sync Request */
+        post: operations["create_sync_request_api_v1_sync_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/requests/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Sync Request */
+        post: operations["cancel_sync_request_api_v1_sync_requests_cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/requests/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Current Sync Request */
+        get: operations["get_current_sync_request_api_v1_sync_requests_current_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/time-blocks": {
         parameters: {
             query?: never;
@@ -2684,6 +2735,11 @@ export interface components {
             created_at: string;
             /** Display Name */
             display_name: string;
+            /**
+             * Is Online
+             * @default false
+             */
+            is_online: boolean;
             /** Is Revoked */
             is_revoked: boolean;
             /** Last Activity At */
@@ -2967,6 +3023,78 @@ export interface components {
             end?: number | null;
             /** Start */
             start?: number | null;
+        };
+        /** SyncRequestStatus */
+        SyncRequestStatus: {
+            /**
+             * Completed At
+             * Format: date-time
+             * @description Nullable canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            completed_at?: string | null;
+            /** Error Detail */
+            error_detail?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            expires_at: string;
+            /**
+             * Host Sync Seq
+             * @default 0
+             */
+            host_sync_seq: number;
+            /** Peer Id */
+            peer_id?: string | null;
+            /** Peer Ip */
+            peer_ip?: string | null;
+            /** Peer Name */
+            peer_name?: string | null;
+            /** Remaining Seconds */
+            remaining_seconds: number;
+            /** Request Id */
+            request_id: string;
+            /**
+             * Requested At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            requested_at: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "syncing" | "completed" | "failed" | "expired" | "cancelled";
+            summary?: components["schemas"]["SyncRequestSummary"] | null;
+        };
+        /** SyncRequestSummary */
+        SyncRequestSummary: {
+            /**
+             * Blobs Downloaded
+             * @default 0
+             */
+            blobs_downloaded: number;
+            /**
+             * Blobs Uploaded
+             * @default 0
+             */
+            blobs_uploaded: number;
+            /**
+             * Converged
+             * @default true
+             */
+            converged: boolean;
+            /**
+             * Pulled Rows
+             * @default 0
+             */
+            pulled_rows: number;
+            /**
+             * Pushed Rows
+             * @default 0
+             */
+            pushed_rows: number;
         };
         /** TimeBlockDTO */
         TimeBlockDTO: {
@@ -5755,6 +5883,66 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SyncHostInfoResponse"];
+                };
+            };
+        };
+    };
+    create_sync_request_api_v1_sync_requests_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncRequestStatus"];
+                };
+            };
+        };
+    };
+    cancel_sync_request_api_v1_sync_requests_cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncRequestStatus"] | null;
+                };
+            };
+        };
+    };
+    get_current_sync_request_api_v1_sync_requests_current_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SyncRequestStatus"] | null;
                 };
             };
         };

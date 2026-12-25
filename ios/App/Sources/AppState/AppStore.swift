@@ -193,9 +193,12 @@ final class AppStore: ObservableObject {
     private var lastSilentProbeAt: Date?
     private var activeSilentProbeTask: Task<Void, Never>?
     private var credentialGeneration: Int = 0
-    private var activeSyncTask: Task<Void, Never>?
+    private var activeSyncTask: Task<SyncRunOutcome, Never>?
     private var activeSyncClient: HttpSyncClient?
     private var activeBonjourVerifyTask: Task<Void, Never>?
+    private var syncRequestWatcherTask: Task<Void, Never>?
+    private var syncRequestWatcherClient: HttpSyncClient?
+    private var isAppActive: Bool = true
     private var toastClearTask: Task<Void, Never>?
     private var phaseTimerTask: Task<Void, Never>?
 
@@ -342,12 +345,15 @@ final class AppStore: ObservableObject {
     }
 
     func handleAppDidLeaveActive() {
+        isAppActive = false
         lastBackgroundedAt = Date()
+        stopSyncRequestWatcher()
     }
 
     /// Rebuild LAN discovery when returning from real suspension or a network transition,
     /// and send a throttled lightweight hello so both iOS and Windows see fresh reachability.
     func handleAppBecameActive() {
+        isAppActive = true
         refreshPhaseNow()
         Task { await refreshNodeCounters() }
 
@@ -362,6 +368,7 @@ final class AppStore: ObservableObject {
         if backgroundSeconds >= 2.0 || networkChanged || !connectionState.isConnected {
             triggerSilentProbeIfNeeded(minInterval: networkChanged ? 1.5 : 3.0)
         }
+        restartSyncRequestWatcher()
     }
 
     // MARK: - Bootstrap & Node Counters
@@ -415,6 +422,7 @@ final class AppStore: ObservableObject {
             startBonjourDiscovery()
             if pairedCredential != nil {
                 triggerSilentProbeIfNeeded(minInterval: 0)
+                restartSyncRequestWatcher()
             }
         } catch {
             startupError = error.localizedDescription
@@ -502,6 +510,7 @@ final class AppStore: ObservableObject {
                 self.restartBonjourDiscovery(clearResolved: true)
                 if isSatisfied && self.pairedCredential != nil {
                     self.triggerSilentProbeIfNeeded(minInterval: 1.5)
+                    self.restartSyncRequestWatcher()
                 }
             }
         }
@@ -580,6 +589,9 @@ final class AppStore: ObservableObject {
                         resolvedUrl: candidateURL
                     )
                 }
+                if addressChanged {
+                    self.restartSyncRequestWatcher()
+                }
                 _ = hello
             } catch {
                 if !Task.isCancelled {
@@ -639,6 +651,161 @@ final class AppStore: ObservableObject {
         activeSyncClient = nil
     }
 
+    func stopSyncRequestWatcher() {
+        syncRequestWatcherTask?.cancel()
+        syncRequestWatcherTask = nil
+        syncRequestWatcherClient?.cancelAndClose()
+        syncRequestWatcherClient = nil
+    }
+
+    func restartSyncRequestWatcher() {
+        stopSyncRequestWatcher()
+        guard isAppActive, let initialCred = pairedCredential else { return }
+        if let boundClient = initialCred.clientInstanceId, !utf8Equal(boundClient, instanceId) {
+            return
+        }
+        let gen = credentialGeneration
+        syncRequestWatcherTask = Task { @MainActor [weak self] in
+            var backoffSeconds: Double = 2.0
+            while !Task.isCancelled {
+                guard let self = self,
+                      self.isAppActive,
+                      self.credentialGeneration == gen,
+                      let cred = self.pairedCredential
+                else { break }
+
+                if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, self.instanceId) {
+                    break
+                }
+                if self.isSyncing || self.isPairing || self.connectionState.isChecking {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
+
+                let client: HttpSyncClient
+                do {
+                    client = try HttpSyncClient(
+                        baseURLString: cred.baseUrl,
+                        pinnedCertFingerprint: cred.pinnedCertFingerprint,
+                        bearerToken: cred.bearerToken,
+                        timeoutSeconds: 30.0
+                    )
+                } catch {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    continue
+                }
+                self.syncRequestWatcherClient = client
+
+                let offer: SyncRequestOfferWire?
+                do {
+                    offer = try await client.waitForSyncRequest(timeoutSeconds: 20.0)
+                    client.close()
+                    if self.syncRequestWatcherClient === client {
+                        self.syncRequestWatcherClient = nil
+                    }
+                } catch is CancellationError {
+                    client.cancelAndClose()
+                    if self.syncRequestWatcherClient === client {
+                        self.syncRequestWatcherClient = nil
+                    }
+                    break
+                } catch {
+                    client.cancelAndClose()
+                    if self.syncRequestWatcherClient === client {
+                        self.syncRequestWatcherClient = nil
+                    }
+                    guard !Task.isCancelled, self.isAppActive, self.credentialGeneration == gen else { break }
+
+                    if case .credentialInvalid(let msg, true) = classifySyncError(error) {
+                        self.connectionState = .credentialInvalid(detail: msg, checkedAt: Date())
+                        self.logs.append("Sync request watcher stopped due to invalid credentials: \(error.localizedDescription)")
+                        break
+                    }
+                    // Older Windows host without /sync/v1/sync-requests/wait returns 404 -> sleep quietly.
+                    if case SyncCoreError.notFound = error {
+                        try? await Task.sleep(nanoseconds: 60_000_000_000)
+                        continue
+                    }
+                    let waitNs = UInt64(backoffSeconds * 1_000_000_000)
+                    backoffSeconds = min(backoffSeconds * 2.0, 20.0)
+                    try? await Task.sleep(nanoseconds: waitNs)
+                    continue
+                }
+
+                guard !Task.isCancelled, self.isAppActive, self.credentialGeneration == gen else { break }
+                backoffSeconds = 2.0
+                if !self.isSyncing && !self.connectionState.isChecking {
+                    if self.connectionState == .idle || self.connectionState.isUnreachable {
+                        self.connectionState = .connected(
+                            latencyMs: 1,
+                            checkedAt: Date(),
+                            resolvedUrl: cred.baseUrl
+                        )
+                    }
+                }
+
+                if let offer = offer {
+                    self.logs.append("Received Windows sync request \(offer.requestId); starting automatic sync")
+                    self.showToast("收到电脑同步请求，正在同步…")
+                    let outcome = await self.performSyncWithOutcome(overrideBaseURL: nil)
+                    guard self.credentialGeneration == gen else { break }
+                    await self.reportSyncRequestCompletion(
+                        requestId: offer.requestId,
+                        outcome: outcome,
+                        fallbackCred: cred
+                    )
+                }
+            }
+        }
+    }
+
+    private func reportSyncRequestCompletion(
+        requestId: String,
+        outcome: SyncRunOutcome,
+        fallbackCred: PairedHostCredential
+    ) async {
+        let cred = pairedCredential ?? fallbackCred
+        let report: SyncRequestCompleteRequestWire
+        switch outcome {
+        case .succeeded(let summary):
+            report = SyncRequestCompleteRequestWire(
+                requestId: requestId,
+                status: "completed",
+                pulledRows: summary.pulledRows,
+                pushedRows: summary.pushedRows,
+                blobsDownloaded: summary.blobsDownloaded,
+                blobsUploaded: summary.blobsUploaded,
+                converged: summary.converged,
+                errorDetail: nil
+            )
+        case .failed(let detail):
+            report = SyncRequestCompleteRequestWire(
+                requestId: requestId,
+                status: "failed",
+                errorDetail: String(detail.prefix(480))
+            )
+        case .cancelled:
+            report = SyncRequestCompleteRequestWire(
+                requestId: requestId,
+                status: "failed",
+                errorDetail: "手机端已取消同步"
+            )
+        }
+
+        do {
+            let client = try HttpSyncClient(
+                baseURLString: cred.baseUrl,
+                pinnedCertFingerprint: cred.pinnedCertFingerprint,
+                bearerToken: cred.bearerToken,
+                timeoutSeconds: 8.0
+            )
+            defer { client.close() }
+            try await client.completeSyncRequest(report)
+        } catch {
+            logs.append("Failed to post sync request completion receipt: \(error.localizedDescription)")
+        }
+    }
+
     @discardableResult
     func pairWithHost(
         baseURLString: String,
@@ -649,6 +816,7 @@ final class AppStore: ObservableObject {
     ) async -> Bool {
         guard let appContainer = container else { return false }
         cancelActiveSync()
+        stopSyncRequestWatcher()
         activeBonjourVerifyTask?.cancel()
         activeSilentProbeTask?.cancel()
         credentialGeneration += 1
@@ -699,6 +867,7 @@ final class AppStore: ObservableObject {
             self.keychainWarning = nil
             self.connectionState = .connected(latencyMs: 1, checkedAt: Date(), resolvedUrl: normalizedURL)
             logs.append("Pairing succeeded! host=\(resp.hostInstanceId), peer_id=\(resp.peerId)")
+            restartSyncRequestWatcher()
             showToast("配对成功")
             return true
         } catch {
@@ -942,6 +1111,7 @@ final class AppStore: ObservableObject {
                     resolvedUrl: resolvedURL
                 )
                 self.logs.append("Connection test OK: \(resolvedURL) (\(elapsedMs)ms, host_seq=\(hello.currentSyncSeq))")
+                self.restartSyncRequestWatcher()
                 self.showToast(isReconnecting ? "连接已恢复" : "连接正常")
             case .failed(let error):
                 self.applyConnectionFailure(error, for: cred, invalidateBonjour: false)
@@ -959,6 +1129,7 @@ final class AppStore: ObservableObject {
 
     func unpairAsync() async {
         cancelActiveSync()
+        stopSyncRequestWatcher()
         activeBonjourVerifyTask?.cancel()
         activeSilentProbeTask?.cancel()
         credentialGeneration += 1
@@ -980,19 +1151,29 @@ final class AppStore: ObservableObject {
         }
     }
 
+    private enum SyncRunOutcome: Sendable {
+        case succeeded(SyncSummary)
+        case failed(String)
+        case cancelled
+    }
+
     func runSync(overrideBaseURL: String? = nil) async {
+        _ = await performSyncWithOutcome(overrideBaseURL: overrideBaseURL)
+    }
+
+    private func performSyncWithOutcome(overrideBaseURL: String? = nil) async -> SyncRunOutcome {
         guard let appContainer = container, let cred = pairedCredential else {
             lastErrorBanner = "请先配对 Windows 电脑"
-            return
+            return .failed("请先配对 Windows 电脑")
         }
-        guard !isSyncing else { return }
+        guard !isSyncing else { return .failed("同步正在进行中") }
         if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, instanceId) {
             connectionState = .credentialInvalid(
                 detail: "本机实例 ID 已变更，请解除配对后重新扫码。",
                 checkedAt: Date()
             )
             lastErrorBanner = "本机实例 ID 与配对凭据不一致，请解除配对后重新扫码。"
-            return
+            return .failed("本机实例 ID 与配对凭据不一致，请解除配对后重新扫码。")
         }
 
         let gen = credentialGeneration
@@ -1001,8 +1182,8 @@ final class AppStore: ObservableObject {
         lastErrorBanner = nil
 
         let engine = appContainer.syncEngine
-        let task = Task { @MainActor [weak self] in
-            guard let self = self else { return }
+        let task = Task<SyncRunOutcome, Never> { @MainActor [weak self] in
+            guard let self = self else { return .cancelled }
             defer {
                 self.isSyncing = false
                 self.activeSyncClient = nil
@@ -1033,9 +1214,10 @@ final class AppStore: ObservableObject {
                     )
                 case .failed(let error):
                     self.applyConnectionFailure(error, for: cred, invalidateBonjour: false)
-                    self.lastErrorBanner = classifySyncError(error).userMessage
+                    let msg = classifySyncError(error).userMessage
+                    self.lastErrorBanner = msg
                     self.logs.append("Sync preflight FAILED: \(error.localizedDescription)")
-                    return
+                    return .failed(msg)
                 }
 
                 self.logs.append("Starting sync with \(cred.hostInstanceId) @ \(targetURL)")
@@ -1060,7 +1242,7 @@ final class AppStore: ObservableObject {
 
                 guard self.credentialGeneration == gen else {
                     self.logs.append("Ignored post-sync credential write-back because pairing state changed")
-                    return
+                    return .cancelled
                 }
                 let finishedAt = Date()
                 self.lastSyncSummary = summary
@@ -1079,25 +1261,29 @@ final class AppStore: ObservableObject {
                     + "blobs_missing=\(summary.blobsSkippedMissing), stop=\(summary.stopReason.rawValue), converged=\(summary.converged)"
                 )
                 self.showToast(summary.converged ? "同步完成" : "已保存部分进度，请再次同步")
+                return .succeeded(summary)
             } catch is CancellationError {
                 await self.notifyLocalMutation(blobsChanged: true)
                 self.logs.append("Sync cancelled")
                 self.showToast("已取消同步")
+                return .cancelled
             } catch {
                 await self.notifyLocalMutation(blobsChanged: true)
                 if Task.isCancelled {
                     self.logs.append("Sync cancelled")
-                    return
+                    return .cancelled
                 }
+                let msg = classifySyncError(error).userMessage
                 if self.credentialGeneration == gen {
                     self.applyConnectionFailure(error, for: cred, invalidateBonjour: true)
-                    self.lastErrorBanner = classifySyncError(error).userMessage
+                    self.lastErrorBanner = msg
                 }
                 self.logs.append("Sync FAILED: \(error.localizedDescription)")
+                return .failed(msg)
             }
         }
         self.activeSyncTask = task
-        await task.value
+        return await task.value
     }
 
     // MARK: - Device-local chat model settings

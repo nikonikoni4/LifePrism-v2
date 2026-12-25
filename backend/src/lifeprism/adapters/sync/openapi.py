@@ -53,6 +53,31 @@ _UTC_FIELD_METADATA: dict[tuple[str, str], dict[str, str]] = {
         "x-timezone": "UTC",
         "description": "Nullable canonical 27-char HLC UTC tombstone timestamp.",
     },
+    ("SyncRequestOffer", "requested_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp when Windows requested sync.",
+    },
+    ("SyncRequestOffer", "expires_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC deadline for picking up the sync request.",
+    },
+    ("SyncRequestStatus", "requested_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp when Windows requested sync.",
+    },
+    ("SyncRequestStatus", "expires_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC deadline for picking up the sync request.",
+    },
+    ("SyncRequestStatus", "completed_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Nullable canonical 27-char UTC timestamp when the sync request finished.",
+    },
 }
 
 
@@ -117,6 +142,7 @@ def _build_transport_extension() -> dict[str, object]:
                 "POST /sync/v1/provider-transfers/claim": 4 * 1024,
                 "POST /sync/v1/provider-transfers/decline": 4 * 1024,
                 "POST /sync/v1/provider-transfers/confirm": 4 * 1024,
+                "POST /sync/v1/sync-requests/complete": 4 * 1024,
                 "POST /sync/v1/blobs/missing": 1 * 1024 * 1024,
                 "POST /sync/v1/changes": MAX_CHANGES_PAYLOAD_BYTES,
                 "PUT /sync/v1/blobs/{sha256}/chunks": MAX_BLOB_CHUNK_BYTES,

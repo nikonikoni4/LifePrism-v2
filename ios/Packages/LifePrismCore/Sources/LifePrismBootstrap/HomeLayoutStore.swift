@@ -6,6 +6,7 @@ public enum HomeModuleKind: String, Sendable, Codable, CaseIterable, Identifiabl
     case recentDiary = "diary"
     case moodOverview = "mood"
     case commitments = "commitments"
+    case syncConnection = "sync"
     case activitySunburst = "activity"
     case customRecords = "records"
     case valuesField = "values"
@@ -20,11 +21,12 @@ public struct HomeLayoutConfig: Sendable, Codable, Equatable {
 
     public static let defaultWideModules: [HomeModuleKind] = [
         .recentDiary,
+        .syncConnection,
         .activitySunburst,
     ]
 
     public static let `default` = HomeLayoutConfig(
-        enabledModules: [.recentDiary, .moodOverview, .commitments, .activitySunburst],
+        enabledModules: [.recentDiary, .moodOverview, .commitments, .syncConnection, .activitySunburst],
         lastBrowseModuleId: nil,
         wideModules: defaultWideModules
     )

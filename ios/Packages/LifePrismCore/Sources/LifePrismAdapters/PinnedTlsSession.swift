@@ -376,6 +376,74 @@ private func performPinnedRequest(
     )
 }
 
+public struct SyncRequestOfferWire: Codable, Sendable, Equatable {
+    public let requestId: String
+    public let requestedAt: String
+    public let expiresAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case requestId = "request_id"
+        case requestedAt = "requested_at"
+        case expiresAt = "expires_at"
+    }
+
+    public init(requestId: String, requestedAt: String, expiresAt: String) {
+        self.requestId = requestId
+        self.requestedAt = requestedAt
+        self.expiresAt = expiresAt
+    }
+}
+
+public struct SyncRequestWaitResponseWire: Codable, Sendable, Equatable {
+    public let request: SyncRequestOfferWire?
+
+    public init(request: SyncRequestOfferWire?) {
+        self.request = request
+    }
+}
+
+public struct SyncRequestCompleteRequestWire: Codable, Sendable, Equatable {
+    public let requestId: String
+    public let status: String
+    public let pulledRows: Int
+    public let pushedRows: Int
+    public let blobsDownloaded: Int
+    public let blobsUploaded: Int
+    public let converged: Bool
+    public let errorDetail: String?
+
+    enum CodingKeys: String, CodingKey {
+        case requestId = "request_id"
+        case status
+        case pulledRows = "pulled_rows"
+        case pushedRows = "pushed_rows"
+        case blobsDownloaded = "blobs_downloaded"
+        case blobsUploaded = "blobs_uploaded"
+        case converged
+        case errorDetail = "error_detail"
+    }
+
+    public init(
+        requestId: String,
+        status: String,
+        pulledRows: Int = 0,
+        pushedRows: Int = 0,
+        blobsDownloaded: Int = 0,
+        blobsUploaded: Int = 0,
+        converged: Bool = true,
+        errorDetail: String? = nil
+    ) {
+        self.requestId = requestId
+        self.status = status
+        self.pulledRows = pulledRows
+        self.pushedRows = pushedRows
+        self.blobsDownloaded = blobsDownloaded
+        self.blobsUploaded = blobsUploaded
+        self.converged = converged
+        self.errorDetail = errorDetail
+    }
+}
+
 /// Exchange a one-time pairing code for a per-device Bearer token over pinned HTTPS.
 public func claimPairingCode(
     baseURLString: String,
@@ -554,6 +622,50 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             throw err
         } catch {
             throw SyncCoreError.validation(code: "INVALID_WIRE", detail: "Invalid SyncHello wire: \(error)")
+        }
+    }
+
+    public func waitForSyncRequest(timeoutSeconds: Double = 20.0) async throws -> SyncRequestOfferWire? {
+        let clamped = max(0.0, min(timeoutSeconds, 25.0))
+        let req = try buildRequest(
+            path: "sync/v1/sync-requests/wait",
+            method: "GET",
+            queryItems: [URLQueryItem(name: "timeout", value: String(format: "%.1f", clamped))],
+            additionalHeaders: ["Cache-Control": "no-store"]
+        )
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 64 * 1024
+        )
+        guard (200..<300).contains(httpResp.statusCode) else {
+            throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
+        }
+        do {
+            return try JSONDecoder().decode(SyncRequestWaitResponseWire.self, from: data).request
+        } catch {
+            throw SyncCoreError.validation(code: "INVALID_WIRE", detail: "Invalid sync request wait wire: \(error)")
+        }
+    }
+
+    public func completeSyncRequest(_ report: SyncRequestCompleteRequestWire) async throws {
+        let body = try makeWireEncoder().encode(report)
+        let req = try buildRequest(
+            path: "sync/v1/sync-requests/complete",
+            method: "POST",
+            additionalHeaders: ["Cache-Control": "no-store"],
+            contentType: "application/json",
+            body: body
+        )
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 64 * 1024
+        )
+        guard (200..<300).contains(httpResp.statusCode) else {
+            throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
         }
     }
 

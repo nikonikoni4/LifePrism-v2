@@ -56,7 +56,13 @@ const tabs = {
 type Tab = keyof typeof tabs;
 export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, nav }) => {
   const [tab, setTab] = useState<Tab>(
-    params.classificationRun ? 'developer' : params.activitySettings ? 'activity' : 'providers',
+    params.classificationRun
+      ? 'developer'
+      : params.activitySettings
+        ? 'activity'
+        : params.tab === 'sync'
+          ? 'sync'
+          : 'providers',
   );
   const [compact, collapse] = useState(false),
     [search, filter] = useState('');
@@ -67,6 +73,11 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
   const status = useBackendStatusStore((s) => s.status);
   const shell = useSettings('shell');
   const [title, Icon, description] = tabs[tab];
+  useEffect(() => {
+    if (params.classificationRun) setTab('developer');
+    else if (params.activitySettings) setTab('activity');
+    else if (params.tab === 'sync') setTab('sync');
+  }, [params.activitySettings, params.classificationRun, params.tab]);
   useEffect(() => {
     function focus(e: KeyboardEvent) {
       if (e.ctrlKey && e.key.toLowerCase() === 'k') {
@@ -168,10 +179,14 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
           <kbd>Ctrl K</kbd>
         </label>
         <nav>
-          {nav.canGoBack && (params.classificationRun || params.activitySettings) && (
-            <button className="nav" onClick={nav.goBack} title="返回电脑监控">
+          {nav.canGoBack && (params.classificationRun || params.activitySettings || params.tab === 'sync') && (
+            <button
+              className="nav"
+              onClick={nav.goBack}
+              title={params.tab === 'sync' ? '返回上一页' : '返回电脑监控'}
+            >
               <ArrowLeft />
-              <span>返回电脑监控</span>
+              <span>{params.tab === 'sync' ? nav.backLabel ?? '返回' : '返回电脑监控'}</span>
             </button>
           )}
           {['系统', 'AI 服务', '电脑活动'].map((g) => {

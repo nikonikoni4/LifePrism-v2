@@ -120,6 +120,9 @@ struct HomeEditLayoutSheet: View {
                         ForEach(availableToAdd) { module in
                             Button {
                                 enabled.append(module)
+                                if module == .syncConnection {
+                                    wideSet.insert(module)
+                                }
                             } label: {
                                 HStack(spacing: 10) {
                                     Image(systemName: module.systemImage)

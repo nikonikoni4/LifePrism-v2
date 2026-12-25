@@ -503,6 +503,7 @@ class PairedPeerResponse(BaseModel):
     last_sync_at: CanonicalUtcField | None = None
     last_activity_at: CanonicalUtcField | None = None
     last_remote_ip: str | None = None
+    is_online: bool = False
     revoked_at: CanonicalUtcField | None
     is_revoked: bool
 
@@ -512,6 +513,7 @@ class PairedPeerResponse(BaseModel):
         peer: PairedPeer,
         *,
         activity: PeerLiveActivity | None = None,
+        is_online: bool = False,
     ) -> PairedPeerResponse:
         return cls(
             peer_id=peer.peer_id,
@@ -535,6 +537,7 @@ class PairedPeerResponse(BaseModel):
                 else None
             ),
             last_remote_ip=activity.last_remote_ip if activity is not None else None,
+            is_online=is_online and not peer.is_revoked,
             revoked_at=str(peer.revoked_at) if peer.revoked_at is not None else None,
             is_revoked=peer.is_revoked,
         )

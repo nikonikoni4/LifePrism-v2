@@ -703,6 +703,7 @@ class BackendRuntime:
             if net_task is not None:
                 await asyncio.gather(net_task, return_exceptions=True)
             if self._container is not None:
+                self._container.sync_requests.close()
                 await asyncio.to_thread(self._container.classification.stop)
             async with self._capture_lock:
                 await self._stop_activity()

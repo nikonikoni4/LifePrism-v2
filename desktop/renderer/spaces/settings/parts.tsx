@@ -72,7 +72,7 @@ export function Row({
   children,
   icon,
 }: {
-  label: string;
+  label: ReactNode;
   description?: ReactNode;
   children?: ReactNode;
   icon?: ReactNode;

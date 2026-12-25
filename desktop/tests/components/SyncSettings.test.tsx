@@ -20,6 +20,7 @@ function mountSync(
   options?: {
     probeOverride?: () => unknown;
     peersOverride?: () => unknown;
+    syncRequestOverride?: (kind: 'requestSync' | 'syncRequestStatus' | 'cancelSyncRequest') => unknown;
   },
 ) {
   const store = useBackendStatusStore.getState();
@@ -54,6 +55,7 @@ function mountSync(
               last_sync_at: null,
               last_activity_at: null,
               last_remote_ip: null,
+              is_online: false,
               revoked_at: null,
             },
           ]
@@ -79,6 +81,14 @@ function mountSync(
     if (cmd.kind === 'authorizeProviders') return { grant_id: 'test', state: 'pending', remaining_seconds: 120 };
     if (cmd.kind === 'revokeTransfer') return { grant_id: 'test', state: 'revoked', remaining_seconds: 0 };
     if (cmd.kind === 'history') return { events: [] };
+    if (
+      cmd.kind === 'requestSync' ||
+      cmd.kind === 'syncRequestStatus' ||
+      cmd.kind === 'cancelSyncRequest'
+    ) {
+      if (options?.syncRequestOverride) return options.syncRequestOverride(cmd.kind);
+      return null;
+    }
     if (cmd.kind === 'pair') {
       return {
         png: 'iVBORw0KGgo=',
@@ -183,6 +193,7 @@ it('waits for real phone handshake and upgrades to verified only after phone hit
         last_sync_at: null,
         last_activity_at: phoneArrived ? new Date().toISOString() : null,
         last_remote_ip: phoneArrived ? '172.20.10.9' : null,
+        is_online: false,
         revoked_at: null,
       },
     ],
@@ -268,3 +279,69 @@ it.each([false, true])(
     });
   },
 );
+
+it('triggers Windows immediate sync, displays live completion summary, and supports cancel', async () => {
+  let reqState: 'none' | 'pending' | 'completed' | 'cancelled' = 'none';
+  mountSync(true, {
+    peersOverride: () => [
+      {
+        peer_id: 'paired',
+        peer_instance_id: 'ios#test',
+        display_name: 'My iPhone',
+        is_revoked: false,
+        is_online: true,
+        created_at: '2026-12-21T00:00:00.000000Z',
+        last_seen_at: null,
+        last_hello_at: null,
+        last_sync_at: null,
+        last_activity_at: null,
+        last_remote_ip: '172.20.10.9',
+        revoked_at: null,
+      },
+    ],
+    syncRequestOverride: (kind) => {
+      if (kind === 'requestSync') {
+        reqState = 'pending';
+      } else if (kind === 'cancelSyncRequest') {
+        reqState = 'cancelled';
+      }
+      if (reqState === 'none') return null;
+      return {
+        request_id: 'req-1',
+        state: reqState,
+        requested_at: '2026-12-25T12:00:00.000000Z',
+        expires_at: '2026-12-25T12:00:30.000000Z',
+        remaining_seconds: reqState === 'pending' ? 28 : 0,
+        peer_id: reqState === 'completed' ? 'paired' : null,
+        peer_name: reqState === 'completed' ? 'My iPhone' : null,
+        peer_ip: reqState === 'completed' ? '172.20.10.9' : null,
+        completed_at: reqState === 'completed' ? '2026-12-25T12:00:04.000000Z' : null,
+        summary:
+          reqState === 'completed'
+            ? {
+                pulled_rows: 3,
+                pushed_rows: 1,
+                blobs_downloaded: 0,
+                blobs_uploaded: 0,
+                converged: true,
+              }
+            : null,
+        error_detail: null,
+        host_sync_seq: 12,
+      };
+    },
+  });
+
+  expect(await screen.findByText('在线')).toBeInTheDocument();
+  const syncBtn = await screen.findByRole('button', { name: /立即同步/ });
+  await waitFor(() => expect(syncBtn).toBeEnabled());
+
+  fireEvent.click(syncBtn);
+  expect(await screen.findByText(/正在等待手机响应同步/)).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith({ kind: 'requestSync' });
+
+  // Simulate iOS finishing sync on next poll tick.
+  reqState = 'completed';
+  expect(await screen.findByText('同步完成', {}, { timeout: 3000 })).toBeInTheDocument();
+  expect(screen.getByText(/拉取 3 · 推送 1/)).toBeInTheDocument();
+});

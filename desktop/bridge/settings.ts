@@ -10,6 +10,7 @@ export type ModelSnapshot = Api['ModelSnapshot'];
 export type Capture = Api['CaptureSettings'];
 export type Classification = Api['ClassificationSettings'];
 export type MonitorPage = Api['MonitorPage'];
+export type SyncRequestStatus = Api['SyncRequestStatus'];
 export type ShellOptions = {
   developer: boolean;
   tray: boolean;
@@ -175,6 +176,9 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('revoke'), peer: z.string().regex(/^[a-zA-Z0-9_#-]{1,128}$/) }),
   z.strictObject({ kind: z.literal('pair'), address: z.string().min(1).max(128) }),
   z.strictObject({ kind: z.literal('probeSync'), address: z.string().min(1).max(128).optional() }),
+  z.strictObject({ kind: z.literal('requestSync') }),
+  z.strictObject({ kind: z.literal('syncRequestStatus') }),
+  z.strictObject({ kind: z.literal('cancelSyncRequest') }),
 ]);
 export type SettingsCommand = z.infer<typeof settingsCommand>;
 export type Results = {
@@ -199,6 +203,9 @@ export type Results = {
   revoke: Api['PairedPeerResponse'];
   pair: Api['PairingImage'];
   probeSync: SyncProbeResult;
+  requestSync: SyncRequestStatus;
+  syncRequestStatus: SyncRequestStatus | null;
+  cancelSyncRequest: SyncRequestStatus | null;
   history: Api['SyncHistory'];
   capture: Api['CaptureState'];
   setCapture: Api['CaptureState'];

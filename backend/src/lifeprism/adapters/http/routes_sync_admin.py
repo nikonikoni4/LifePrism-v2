@@ -14,6 +14,7 @@ from lifeprism.adapters.http.schemas import (
 )
 from lifeprism.bootstrap import AppContainer
 from lifeprism.infra.provider_transfer import AuthorizeProviders, CancelGrant, TransferStatus
+from lifeprism.infra.sync_requests import SyncRequestStatus
 from lifeprism.shared import ConflictError
 
 
@@ -94,6 +95,7 @@ def list_paired_peers(
         PairedPeerResponse.from_domain(
             p,
             activity=container.pairing_service.get_peer_activity(p.peer_id),
+            is_online=container.sync_requests.is_peer_online(p.peer_id),
         )
         for p in peers
     ]
@@ -103,7 +105,31 @@ def list_paired_peers(
 def revoke_paired_peer(peer_id: str, container: ContainerDep) -> PairedPeerResponse:
     revoked = container.pairing_service.revoke_peer(peer_id)
     container.provider_transfers.forget(peer_id)
+    container.sync_requests.forget_peer(peer_id)
     return PairedPeerResponse.from_domain(revoked)
+
+
+@router.post("/requests", response_model=SyncRequestStatus, status_code=201)
+def create_sync_request(
+    container: ContainerDep,
+    sync_host_info: SyncHostInfoDep,
+) -> SyncRequestStatus:
+    if sync_host_info is not None and not sync_host_info.enabled:
+        raise ConflictError(
+            sync_host_info.error_detail or "同步服务未开启。请先开启局域网同步开关",
+            code=sync_host_info.error_code or "SYNC_HOST_DISABLED",
+        )
+    return container.sync_requests.create_request()
+
+
+@router.get("/requests/current", response_model=SyncRequestStatus | None)
+def get_current_sync_request(container: ContainerDep) -> SyncRequestStatus | None:
+    return container.sync_requests.current_status()
+
+
+@router.post("/requests/cancel", response_model=SyncRequestStatus | None)
+def cancel_sync_request(container: ContainerDep) -> SyncRequestStatus | None:
+    return container.sync_requests.cancel_request()
 
 
 @router.post("/provider-transfers", status_code=201)

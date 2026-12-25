@@ -16,6 +16,16 @@ export function findRecentlyVerifiedPeer(
   peers: Results['peers'],
   nowMs: number,
 ): { name: string; ip: string | null; at: string } | null {
+  for (const peer of peers) {
+    if (peer.is_revoked) continue;
+    if (peer.is_online) {
+      return {
+        name: peer.display_name,
+        ip: peer.last_remote_ip ?? null,
+        at: peer.last_activity_at ?? peer.last_hello_at ?? new Date(nowMs).toISOString(),
+      };
+    }
+  }
   let freshest: { name: string; ip: string | null; at: string; tsMs: number } | null = null;
   for (const peer of peers) {
     if (peer.is_revoked) continue;

@@ -34,7 +34,7 @@ export interface TargetParamsMap {
     day?: string;
     review?: { id: string; day: string };
   };
-  'settings.home': { classificationRun?: string; activitySettings?: boolean };
+  'settings.home': { classificationRun?: string; activitySettings?: boolean; tab?: 'sync' };
 }
 
 export type NavTarget<T extends TargetId = TargetId> = {

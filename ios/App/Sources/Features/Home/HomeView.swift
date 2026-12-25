@@ -278,6 +278,12 @@ struct HomeView: View {
                     store.push(.commitmentsPlaceholder, in: .home)
                 }
             )
+        case .syncConnection:
+            HomeSyncWidgetCard(
+                store: store,
+                isWide: isWide,
+                palette: palette
+            )
         case .valuesField:
             HomeCompactSummaryCard(
                 title: "个人价值场",

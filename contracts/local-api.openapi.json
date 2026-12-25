@@ -3991,6 +3991,11 @@
             "title": "Display Name",
             "type": "string"
           },
+          "is_online": {
+            "default": false,
+            "title": "Is Online",
+            "type": "boolean"
+          },
           "is_revoked": {
             "title": "Is Revoked",
             "type": "boolean"
@@ -4912,6 +4917,165 @@
           }
         },
         "title": "SyncRange",
+        "type": "object"
+      },
+      "SyncRequestStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Nullable canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Completed At",
+            "x-timezone": "UTC"
+          },
+          "error_detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Detail"
+          },
+          "expires_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string",
+            "x-timezone": "UTC"
+          },
+          "host_sync_seq": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Host Sync Seq",
+            "type": "integer"
+          },
+          "peer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Id"
+          },
+          "peer_ip": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Ip"
+          },
+          "peer_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peer Name"
+          },
+          "remaining_seconds": {
+            "minimum": 0.0,
+            "title": "Remaining Seconds",
+            "type": "integer"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "requested_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Requested At",
+            "type": "string",
+            "x-timezone": "UTC"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "syncing",
+              "completed",
+              "failed",
+              "expired",
+              "cancelled"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "summary": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SyncRequestSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "request_id",
+          "state",
+          "requested_at",
+          "expires_at",
+          "remaining_seconds"
+        ],
+        "title": "SyncRequestStatus",
+        "type": "object"
+      },
+      "SyncRequestSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "blobs_downloaded": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Blobs Downloaded",
+            "type": "integer"
+          },
+          "blobs_uploaded": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Blobs Uploaded",
+            "type": "integer"
+          },
+          "converged": {
+            "default": true,
+            "title": "Converged",
+            "type": "boolean"
+          },
+          "pulled_rows": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Pulled Rows",
+            "type": "integer"
+          },
+          "pushed_rows": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Pushed Rows",
+            "type": "integer"
+          }
+        },
+        "title": "SyncRequestSummary",
         "type": "object"
       },
       "TimeBlockDTO": {
@@ -9517,6 +9681,85 @@
           }
         },
         "summary": "Refresh Sync Network",
+        "tags": [
+          "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/sync/requests": {
+      "post": {
+        "operationId": "create_sync_request_api_v1_sync_requests_post",
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SyncRequestStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create Sync Request",
+        "tags": [
+          "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/sync/requests/cancel": {
+      "post": {
+        "operationId": "cancel_sync_request_api_v1_sync_requests_cancel_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SyncRequestStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Cancel Sync Request Api V1 Sync Requests Cancel Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Cancel Sync Request",
+        "tags": [
+          "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/sync/requests/current": {
+      "get": {
+        "operationId": "get_current_sync_request_api_v1_sync_requests_current_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SyncRequestStatus"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Current Sync Request Api V1 Sync Requests Current Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Current Sync Request",
         "tags": [
           "sync-pairing-admin"
         ]

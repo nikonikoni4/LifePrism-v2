@@ -45,6 +45,12 @@ from lifeprism.infra.provider_transfer import (
     ProviderOffer,
     TransferStatus,
 )
+from lifeprism.infra.sync_requests import (
+    MAX_WAIT_SECONDS,
+    SyncRequestCompleteRequest,
+    SyncRequestStatus,
+    SyncRequestWaitResponse,
+)
 from lifeprism.shared import (
     ClockPort,
     ConflictError,
@@ -142,7 +148,11 @@ class _SyncBodyLimitMiddleware:
     def _limit_for(self, method: str, path: str) -> int | None:
         if method not in {"POST", "PUT", "PATCH"}:
             return None
-        if path == "/sync/v1/pair/claim" or path.startswith("/sync/v1/provider-transfers/"):
+        if (
+            path == "/sync/v1/pair/claim"
+            or path.startswith("/sync/v1/provider-transfers/")
+            or path.startswith("/sync/v1/sync-requests/")
+        ):
             return _PAIR_CLAIM_MAX_BYTES
         if path == "/sync/v1/blobs/missing":
             return _MISSING_BLOBS_MAX_BYTES
@@ -260,7 +270,11 @@ def _require_paired_peer(
         )
     request.state.sync_device = peer.display_name
     remote_ip = request.client.host if request.client is not None else None
-    activity_kind = "hello" if request.url.path == "/sync/v1/hello" else "other"
+    activity_kind = (
+        "hello"
+        if request.url.path in {"/sync/v1/hello", "/sync/v1/sync-requests/wait"}
+        else "other"
+    )
     container.pairing_service.record_peer_activity(
         peer.peer_id,
         kind=activity_kind,
@@ -480,6 +494,52 @@ def create_sync_app(
     ) -> SyncHelloWire:
         return hello_to_wire(app_container.sync_engine.hello())
 
+    @app.get("/sync/v1/sync-requests/wait", response_model=SyncRequestWaitResponse)
+    async def wait_sync_request(
+        request: Request,
+        response: Response,
+        peer: AuthPeerDep,
+        app_container: ContainerDep,
+        timeout: Annotated[float, Query(ge=0.0, le=MAX_WAIT_SECONDS)] = 20.0,
+    ) -> SyncRequestWaitResponse:
+        response.headers["Cache-Control"] = "no-store"
+        remote_ip = request.client.host if request.client is not None else None
+        offer = await app_container.sync_requests.wait_for_request(
+            peer_id=peer.peer_id,
+            peer_name=peer.display_name,
+            remote_ip=remote_ip,
+            timeout_seconds=timeout,
+        )
+        app_container.pairing_service.record_peer_activity(
+            peer.peer_id,
+            kind="hello",
+            remote_ip=remote_ip,
+        )
+        return SyncRequestWaitResponse(request=offer)
+
+    @app.post("/sync/v1/sync-requests/complete", response_model=SyncRequestStatus)
+    def complete_sync_request(
+        request: Request,
+        response: Response,
+        peer: AuthPeerDep,
+        body: SyncRequestCompleteRequest,
+        app_container: ContainerDep,
+    ) -> SyncRequestStatus:
+        response.headers["Cache-Control"] = "no-store"
+        remote_ip = request.client.host if request.client is not None else None
+        status = app_container.sync_requests.complete_request(
+            peer_id=peer.peer_id,
+            peer_name=peer.display_name,
+            remote_ip=remote_ip,
+            payload=body,
+        )
+        app_container.pairing_service.record_peer_activity(
+            peer.peer_id,
+            kind="sync" if body.status == "completed" else "other",
+            remote_ip=remote_ip,
+        )
+        return status
+
     @app.get("/sync/v1/changes")
     def pull_changes(
         request: Request,
@@ -514,10 +574,17 @@ def create_sync_app(
             upper_seq=upper_seq,
             max_bytes=clamped_max_bytes,
         )
+        remote_ip = request.client.host if request.client is not None else None
         app_container.pairing_service.record_peer_activity(
             peer.peer_id,
             kind="sync",
-            remote_ip=request.client.host if request.client is not None else None,
+            remote_ip=remote_ip,
+        )
+        app_container.sync_requests.observe_sync_traffic(
+            peer_id=peer.peer_id,
+            peer_name=peer.display_name,
+            remote_ip=remote_ip,
+            operation="pull",
         )
         raw_bytes = encode_page_wire_bytes(page)
         return Response(
@@ -542,10 +609,17 @@ def create_sync_app(
             )
         batch = wire_to_batch(body)
         ack = app_container.sync_engine.handle_push(batch)
+        remote_ip = request.client.host if request.client is not None else None
         app_container.pairing_service.record_peer_activity(
             peer.peer_id,
             kind="sync",
-            remote_ip=request.client.host if request.client is not None else None,
+            remote_ip=remote_ip,
+        )
+        app_container.sync_requests.observe_sync_traffic(
+            peer_id=peer.peer_id,
+            peer_name=peer.display_name,
+            remote_ip=remote_ip,
+            operation="push",
         )
         return ack_to_wire(ack)
 

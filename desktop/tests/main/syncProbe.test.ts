@@ -26,6 +26,7 @@ function makePeer(overrides: Partial<Results['peers'][number]> = {}): Results['p
     last_sync_at: null,
     last_activity_at: null,
     last_remote_ip: null,
+    is_online: false,
     revoked_at: null,
     is_revoked: false,
     ...overrides,
@@ -79,5 +80,19 @@ describe('syncProbe two-tier peer reachability', () => {
       ip: '192.168.1.88',
       at: '2026-12-25T10:00:25.000000Z',
     });
+
+    // Online long-poll peer counts as live verified even before timestamp updates.
+    const online = findRecentlyVerifiedPeer(
+      [
+        makePeer({
+          display_name: 'iPhone Online',
+          is_online: true,
+          last_remote_ip: '192.168.1.99',
+        }),
+      ],
+      now,
+    );
+    expect(online?.name).toBe('iPhone Online');
+    expect(online?.ip).toBe('192.168.1.99');
   });
 });

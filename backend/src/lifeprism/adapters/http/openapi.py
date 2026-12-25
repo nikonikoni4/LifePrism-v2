@@ -46,6 +46,21 @@ _UTC_FIELD_OVERRIDES: dict[tuple[str, str], dict[str, str]] = {
         "x-timezone": "UTC",
         "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
     },
+    ("SyncRequestStatus", "requested_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
+    ("SyncRequestStatus", "expires_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
+    ("SyncRequestStatus", "completed_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Nullable canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+    },
 }
 
 

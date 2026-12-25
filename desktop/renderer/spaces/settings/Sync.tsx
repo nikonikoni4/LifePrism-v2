@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -11,35 +11,14 @@ import {
   Wifi,
   XCircle,
 } from 'lucide-react';
-import type { Results, SyncProbeResult } from '@bridge/settings';
+import type { Results } from '@bridge/settings';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
-import { Panel, Row, Switch, Load, Modal, useSettings, message } from './parts';
+import { Panel, Row, Switch, Load, Modal, message } from './parts';
 import type { ShellProps } from './System';
 import { ProviderTransfer } from './ProviderTransfer';
+import { formatSyncSummary, useSyncControl } from './useSyncControl';
 
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false });
-const PEER_VERIFY_WAIT_SECONDS = 15;
-const PEER_VERIFY_POLL_MS = 1200;
-
-function findFreshHandshakePeer(
-  list: Results['peers'],
-  sinceMs: number,
-): { name: string; ip: string | null; at: string } | null {
-  for (const peer of list) {
-    if (peer.is_revoked) continue;
-    const rawTs = peer.last_activity_at ?? peer.last_hello_at ?? peer.last_sync_at ?? null;
-    if (!rawTs) continue;
-    const tsMs = Date.parse(rawTs);
-    if (Number.isFinite(tsMs) && tsMs >= sinceMs - 2000) {
-      return {
-        name: peer.display_name,
-        ip: peer.last_remote_ip ?? null,
-        at: rawTs,
-      };
-    }
-  }
-  return null;
-}
 
 function Pair({
   value,
@@ -105,83 +84,37 @@ function Pair({
 }
 
 export function Sync({ shell, update, busy }: ShellProps) {
-  const host = useSettings('host'),
-    peers = useSettings('peers', 5000),
-    history = useSettings('history', 12000);
-  const [address, setAddress] = useState(''),
-    [problem, setProblem] = useState(''),
-    [loading, setLoading] = useState(false),
-    [testing, setTesting] = useState(false),
-    [probe, setProbe] = useState<SyncProbeResult | null>(null),
-    [waitState, setWaitState] = useState<{ startedAtMs: number; secondsLeft: number } | null>(null),
-    [peerTimedOut, setPeerTimedOut] = useState(false);
-  const waitRunIdRef = useRef(0);
+  const [address, setAddress] = useState('');
+  const [loading, setLoading] = useState(false);
   const [qr, setQR] = useState<{ image: Results['pair']; previous: string[] }>();
   const [target, setTarget] = useState<string>();
-  const recipient = peers.data?.find(p => p.peer_id === target && !p.is_revoked);
 
+  const ctrl = useSyncControl(address);
+  const {
+    host,
+    peers,
+    history,
+    hostData: data,
+    addresses,
+    chosenAddress: chosen,
+    hasPairedPeers,
+    syncRequest,
+    isSyncInFlight,
+    problem,
+    setProblem,
+    testing,
+    probe,
+    waitState,
+    peerTimedOut,
+    stopPeerWait,
+    resetProbeState,
+    handleTestSync,
+    handleRequestSync,
+    handleCancelSync,
+  } = ctrl;
+
+  const recipient = peers.data?.find((p) => p.peer_id === target && !p.is_revoked);
   const paired = qr && peers.data?.find((peer) => !qr.previous.includes(peer.peer_id));
-  const data = host.data;
-  const addresses = data?.lan_addresses ?? [];
-  const chosen = (addresses.includes(address) ? address : addresses[0]) || '';
-
-  useEffect(() => {
-    if (!waitState) return;
-    const runId = waitRunIdRef.current;
-    let active = true;
-
-    const countdown = setInterval(() => {
-      if (!active || waitRunIdRef.current !== runId) return;
-      const elapsedSec = Math.floor((Date.now() - waitState.startedAtMs) / 1000);
-      const remaining = Math.max(0, PEER_VERIFY_WAIT_SECONDS - elapsedSec);
-      if (remaining <= 0) {
-        setWaitState(null);
-        setPeerTimedOut(true);
-      } else {
-        setWaitState((prev) => (prev ? { ...prev, secondsLeft: remaining } : null));
-      }
-    }, 500);
-
-    const poll = setInterval(() => {
-      if (!active || waitRunIdRef.current !== runId) return;
-      void requestSettings({ kind: 'peers' })
-        .then((latestPeers) => {
-          if (!active || waitRunIdRef.current !== runId) return;
-          const hit = findFreshHandshakePeer(latestPeers, waitState.startedAtMs);
-          if (hit) {
-            const ipNote = hit.ip ? `（${hit.ip}）` : '';
-            setWaitState(null);
-            setPeerTimedOut(false);
-            setProbe((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    ok: true,
-                    stage: 'peer_verified',
-                    verifiedPeerName: hit.name,
-                    verifiedPeerIp: hit.ip,
-                    verifiedAt: hit.at,
-                    message: `已收到 ${hit.name}${ipNote} 的实测握手，端到端连通正常。`,
-                  }
-                : prev,
-            );
-            void peers.refetch();
-          }
-        })
-        .catch(() => {});
-    }, PEER_VERIFY_POLL_MS);
-
-    return () => {
-      active = false;
-      clearInterval(countdown);
-      clearInterval(poll);
-    };
-  }, [waitState?.startedAtMs]);
-
-  function stopPeerWait() {
-    waitRunIdRef.current += 1;
-    setWaitState(null);
-  }
 
   async function run(action: () => Promise<unknown>) {
     setProblem('');
@@ -204,29 +137,8 @@ export function Sync({ shell, update, busy }: ShellProps) {
     });
   }
 
-  async function handleTestSync() {
-    stopPeerWait();
-    setPeerTimedOut(false);
-    setProblem('');
-    setTesting(true);
-    try {
-      const startedAtMs = Date.now();
-      const res = await requestSettings({
-        kind: 'probeSync',
-        address: chosen || undefined,
-      });
-      setProbe(res);
-      if (res.stage === 'host_ready_awaiting_peer') {
-        waitRunIdRef.current += 1;
-        setWaitState({ startedAtMs, secondsLeft: PEER_VERIFY_WAIT_SECONDS });
-      }
-      await Promise.all([host.refetch(), peers.refetch()]);
-    } catch (e) {
-      setProblem(message(e));
-    } finally {
-      setTesting(false);
-    }
-  }
+  const syncSummaryText = syncRequest ? formatSyncSummary(syncRequest) : null;
+  const canSync = Boolean(data?.enabled && hasPairedPeers && !loading && !busy && !testing);
 
   return (
     <>
@@ -236,16 +148,38 @@ export function Sync({ shell, update, busy }: ShellProps) {
           <p>用 iPhone 扫描二维码即可完成局域网配对与加密同步。</p>
         </div>
         <div className="flex">
+          {isSyncInFlight ? (
+            <button disabled={loading || busy} onClick={() => void handleCancelSync()}>
+              <XCircle />
+              取消同步
+            </button>
+          ) : (
+            <button
+              className={hasPairedPeers ? 'primary' : undefined}
+              disabled={!canSync}
+              title={
+                !data?.enabled
+                  ? '请先开启局域网同步服务'
+                  : !hasPairedPeers
+                    ? '请先扫码配对 iPhone'
+                    : '通知已配对的 iPhone 执行双向同步'
+              }
+              onClick={() => void handleRequestSync()}
+            >
+              <RefreshCw />
+              立即同步
+            </button>
+          )}
           <button
-            disabled={testing || loading || busy}
-            onClick={() => void handleTestSync()}
+            disabled={testing || loading || busy || isSyncInFlight}
+            onClick={() => void handleTestSync(chosen)}
           >
             <Activity />
             {testing ? '正在测试…' : '测试连接'}
           </button>
           <button
             disabled={!chosen || !data?.enabled || !peers.data || loading || busy}
-            className="primary"
+            className={hasPairedPeers ? undefined : 'primary'}
             onClick={() => void openPairingQR(chosen)}
           >
             <QrCode />
@@ -277,9 +211,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
             disabled={busy}
             value={shell.sync}
             onChange={(v) => {
-              stopPeerWait();
-              setPeerTimedOut(false);
-              setProbe(null);
+              resetProbeState();
               update('sync', v);
             }}
           />
@@ -287,6 +219,68 @@ export function Sync({ shell, update, busy }: ShellProps) {
 
         {host.error && <Load error={host.error} />}
         {data?.error_detail && <p className="danger">{data.error_detail}</p>}
+
+        {syncRequest && syncRequest.state !== 'cancelled' && (
+          <div className="row" role="status">
+            <div className="flex" style={{ alignItems: 'flex-start' }}>
+              {syncRequest.state === 'completed' ? (
+                <CheckCircle2 className="green" />
+              ) : syncRequest.state === 'failed' ? (
+                <XCircle className="danger" />
+              ) : syncRequest.state === 'expired' ? (
+                <AlertTriangle style={{ color: '#b4690e' }} />
+              ) : (
+                <Clock style={{ color: 'var(--blue)' }} />
+              )}
+              <div>
+                {syncRequest.state === 'pending' ? (
+                  <>
+                    <h3>
+                      正在等待手机响应同步（剩余 {syncRequest.remaining_seconds} 秒）
+                    </h3>
+                    <p>
+                      请在 iPhone 打开 LifePrism，连接后将自动开始双向同步。
+                    </p>
+                  </>
+                ) : syncRequest.state === 'syncing' ? (
+                  <>
+                    <h3>
+                      正在与 {syncRequest.peer_name ?? '手机'} 同步…
+                    </h3>
+                    <p>手机已接单并正在双向同步数据与媒体附件，请保持应用在前台。</p>
+                  </>
+                ) : syncRequest.state === 'completed' ? (
+                  <>
+                    <h3 className="green">同步完成</h3>
+                    <p>
+                      {syncRequest.peer_name ? `${syncRequest.peer_name} · ` : ''}
+                      {syncSummaryText ?? '两端数据已同步'}
+                      {syncRequest.completed_at ? `（${time(syncRequest.completed_at)}）` : ''}
+                    </p>
+                  </>
+                ) : syncRequest.state === 'failed' ? (
+                  <>
+                    <h3 className="danger">同步未完成</h3>
+                    <p>{syncRequest.error_detail || '手机端同步失败，请稍后重试。'}</p>
+                  </>
+                ) : (
+                  <>
+                    <h3 style={{ color: '#9a5b0c' }}>未收到手机同步响应</h3>
+                    <p>
+                      {syncRequest.error_detail ||
+                        '等待超时，尚未收到手机连接。请确认 iPhone 已打开 LifePrism 且与电脑在同一 Wi-Fi 后重试。'}
+                    </p>
+                  </>
+                )}
+              </div>
+            </div>
+            {(syncRequest.state === 'pending' || syncRequest.state === 'syncing') && (
+              <button className="plain sub" onClick={() => void handleCancelSync()}>
+                取消同步
+              </button>
+            )}
+          </div>
+        )}
 
         {probe && (
           <div className="row" role="status">
@@ -358,10 +352,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
               <span>{chosen ? `${chosen}:${data.port}` : '未检测到地址'}</span>
               <ChevronDown />
             </summary>
-            <Row
-              label="本机局域网地址"
-              description={`HTTPS 端口 ${data.port}`}
-            >
+            <Row label="本机局域网地址" description={`HTTPS 端口 ${data.port}`}>
               <div className="flex">
                 {chosen ? (
                   <select
@@ -369,7 +360,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
                     value={chosen}
                     onChange={(e) => {
                       setAddress(e.target.value);
-                      setProbe(null);
+                      resetProbeState();
                     }}
                   >
                     {addresses.map((a) => (
@@ -404,7 +395,17 @@ export function Sync({ shell, update, busy }: ShellProps) {
           peers.data.map((peer) => (
             <Row
               key={peer.peer_id}
-              label={peer.display_name}
+              label={
+                <span className="flex" style={{ gap: 8 }}>
+                  <span>{peer.display_name}</span>
+                  {peer.is_online && (
+                    <span className="small green" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <i className="dot" />
+                      在线
+                    </span>
+                  )}
+                </span>
+              }
               description={
                 peer.last_sync_at
                   ? '上次同步 ' + time(peer.last_sync_at)
@@ -467,11 +468,22 @@ export function Sync({ shell, update, busy }: ShellProps) {
         </Panel>
       ) : null}
 
-      {recipient && <ProviderTransfer key={recipient.peer_id} peer={recipient} close={() => setTarget(undefined)} />}
+      {recipient && (
+        <ProviderTransfer
+          key={recipient.peer_id}
+          peer={recipient}
+          close={() => setTarget(undefined)}
+        />
+      )}
       {paired ? (
         <Modal title="配对成功" onClose={() => setQR(undefined)}>
-          <p>已连接 {paired.display_name}，现在可以在手机端点击「立即同步」。</p>
-          <button onClick={() => { setQR(undefined); setTarget(paired.peer_id); }}>
+          <p>已连接 {paired.display_name}，现在可以在电脑或手机端点击「立即同步」。</p>
+          <button
+            onClick={() => {
+              setQR(undefined);
+              setTarget(paired.peer_id);
+            }}
+          >
             发送模型配置
           </button>
           <button className="primary" onClick={() => setQR(undefined)}>
@@ -487,7 +499,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
             switching={loading}
             onSwitchAddress={(next) => {
               setAddress(next);
-              setProbe(null);
+              resetProbeState();
               void openPairingQR(next);
             }}
             close={() => setQR(undefined)}
