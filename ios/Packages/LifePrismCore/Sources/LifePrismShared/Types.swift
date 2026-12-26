@@ -23,6 +23,9 @@ public enum SyncProtocolConstants {
     public static let maxChangesPageBytes: Int = 8 * 1024 * 1024
     public static let defaultPushBatchMaxBytes: Int = defaultChangesPageBytes
     public static let maxChangesPayloadBytes: Int = 16 * 1024 * 1024
+    /// Record rows reserve room for the enclosing page, table map and tombstone metadata.
+    public static let maxCustomRecordWireBytes: Int = maxChangesPayloadBytes - 64 * 1024
+    public static let syncWireMetadataReserveBytes: Int = 512
     public static let maxJsonResponseBytes: Int = maxChangesPayloadBytes
     public static let maxPullPagesPerRound: Int = 256
     public static let maxPushPagesPerRound: Int = 256
@@ -137,6 +140,19 @@ public func validateCanonicalLowercaseUUID(_ raw: String, code: String = "INVALI
         }
     }
     return raw
+}
+
+/// Validates an RFC 9562 UUIDv7 supplied for a newly created mobile entity.
+/// Historical rows may contain other identifiers and are validated by their existing row model.
+public func validateCanonicalUUIDv7(_ raw: String, code: String = "INVALID_UUID_V7") throws -> String {
+    let checked = try validateCanonicalLowercaseUUID(raw, code: code)
+    let bytes = Array(checked.utf8)
+    guard bytes[14] == 55,
+          bytes[19] == 56 || bytes[19] == 57 || bytes[19] == 97 || bytes[19] == 98
+    else {
+        throw SyncCoreError.validation(code: code, detail: "Expected a canonical lowercase UUIDv7")
+    }
+    return checked
 }
 
 public func requireIdentifier(_ value: String, label: String) throws -> String {

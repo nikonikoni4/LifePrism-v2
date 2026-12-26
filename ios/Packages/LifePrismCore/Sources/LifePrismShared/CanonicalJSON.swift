@@ -586,6 +586,13 @@ public struct SyncRow: Sendable, Equatable {
         sha256Hex(canonicalJSON())
     }
 
+    /// Conservative UTF-8 size estimate for one SyncRowWire object.
+    /// The canonical row contains the payload and variable metadata. The fixed
+    /// reserve covers created_at, received_from_peer, sync_seq and wire keys.
+    public func estimatedWireBytes() -> Int {
+        canonicalJSON().utf8.count + SyncProtocolConstants.syncWireMetadataReserveBytes
+    }
+
     public static func == (lhs: SyncRow, rhs: SyncRow) -> Bool {
         guard utf8Equal(lhs.table, rhs.table),
               utf8Equal(lhs.pk, rhs.pk),

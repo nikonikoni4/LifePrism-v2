@@ -31,6 +31,9 @@ from lifeprism.shared.occ import (
     verify_expected_version,
 )
 from lifeprism.shared.sync_contract import (
+    MAX_CUSTOM_RECORD_WIRE_BYTES,
+    MAX_SYNC_WIRE_BYTES,
+    SYNC_WIRE_METADATA_RESERVE_BYTES,
     LwwExtraRankFn,
     LwwExtraRankKey,
     PostSyncHookPort,
@@ -78,9 +81,12 @@ from lifeprism.shared.versioning import (
 )
 
 __all__ = [
+    "MAX_CUSTOM_RECORD_WIRE_BYTES",
+    "MAX_SYNC_WIRE_BYTES",
     "SEED_ACTOR",
     "SEED_TIMESTAMP",
     "SQLITE_INT64_MAX",
+    "SYNC_WIRE_METADATA_RESERVE_BYTES",
     "VALID_RESOURCE_STATES",
     "ClockPort",
     "ConflictError",

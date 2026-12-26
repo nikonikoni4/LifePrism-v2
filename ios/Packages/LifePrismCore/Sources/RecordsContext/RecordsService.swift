@@ -8,6 +8,17 @@ public final class RecordsService: @unchecked Sendable {
 
     public var instanceId: String { db.instanceId }
 
+    private func validateSyncWireBudget(
+        _ candidate: CustomRecord
+    ) throws {
+        let bytes = try candidate.toSyncRow().estimatedWireBytes()
+        guard bytes > SyncProtocolConstants.maxCustomRecordWireBytes else { return }
+        throw SyncCoreError.validation(
+            code: "RECORD_SYNC_PAYLOAD_TOO_LARGE",
+            detail: "记录内容编码后约 \(bytes) 字节，请缩小字段后重试（上限 \(SyncProtocolConstants.maxCustomRecordWireBytes) 字节）"
+        )
+    }
+
     public init(db: SqliteDatabase, repo: SqliteRecordsRepository? = nil) {
         self.db = db
         self.repo = repo ?? SqliteRecordsRepository(db: db)
@@ -60,16 +71,7 @@ public final class RecordsService: @unchecked Sendable {
 
         let resolvedId: String
         if let customId = typeId {
-            let checked = try requireIdentifier(customId, label: "custom_record_type_id")
-            let asciiOk = checked.utf8.allSatisfy { b in
-                (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 95 || b == 45
-            }
-            guard asciiOk, checked != "quick-note" else {
-                throw SyncCoreError.validation(
-                    code: "INVALID_RECORD_TYPE",
-                    detail: "记录类型标识无效或为保留标识。"
-                )
-            }
+            let checked = try validateCanonicalUUIDv7(customId, code: "INVALID_RECORD_TYPE")
             resolvedId = checked
         } else {
             resolvedId = UUIDv7Generator.shared.next()
@@ -258,6 +260,7 @@ public final class RecordsService: @unchecked Sendable {
                 syncSeq: 0
             )
             try candidate.validateFields(against: schema, previous: nil)
+            try validateSyncWireBudget(candidate)
             let seq = try db.nextSyncSeq()
             let saved = try candidate.with(syncSeq: seq)
             try repo.upsertRecord(saved)
@@ -320,6 +323,7 @@ public final class RecordsService: @unchecked Sendable {
                 receivedFromPeer: .some(nil)
             )
             try candidate.validateFields(against: schema, previous: existing)
+            try validateSyncWireBudget(candidate)
             let seq = try db.nextSyncSeq()
             let saved = try candidate.with(syncSeq: seq)
             try repo.upsertRecord(saved)
@@ -377,6 +381,7 @@ public final class RecordsService: @unchecked Sendable {
                 receivedFromPeer: .some(nil),
                 syncSeq: seq
             )
+            try validateSyncWireBudget(deleted)
             try repo.upsertRecord(deleted)
             return DeleteResult(
                 deleted: true,

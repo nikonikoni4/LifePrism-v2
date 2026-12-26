@@ -16,6 +16,12 @@ from lifeprism.shared.validation import (
 )
 
 SyncScalar = str | int | float | bool | None
+# A single changes page has a 16 MiB hard HTTP body ceiling. Record rows keep a
+# small fixed margin for the surrounding page, table and deletion metadata so
+# a locally accepted row remains transferable after it receives a sync seq.
+MAX_SYNC_WIRE_BYTES = 16 * 1024 * 1024
+MAX_CUSTOM_RECORD_WIRE_BYTES = MAX_SYNC_WIRE_BYTES - 64 * 1024
+SYNC_WIRE_METADATA_RESERVE_BYTES = 512
 LwwExtraRankKey = tuple[bool | int | str, ...]
 LwwExtraRankFn = Callable[["SyncRow"], LwwExtraRankKey]
 
@@ -246,6 +252,15 @@ class SyncRow:
     def canonical_hash(self) -> Sha256Hex:
         """SHA-256 digest of canonical_json() for portable fixed-size tie-breaking."""
         return sha256_text(self.canonical_json())
+
+    def estimated_wire_bytes(self) -> int:
+        """Conservative UTF-8 size estimate for one SyncRowWire JSON object.
+
+        ``canonical_json`` contains the payload and the variable row metadata.
+        The wire object adds created_at, received_from_peer, sync_seq and their
+        JSON keys. The fixed reserve covers those fields and the JSON envelope.
+        """
+        return len(self.canonical_json().encode("utf-8")) + SYNC_WIRE_METADATA_RESERVE_BYTES
 
 
 def lww_rank(

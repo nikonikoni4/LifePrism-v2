@@ -3,21 +3,32 @@ import { Image as ImageIcon, NotebookPen, Settings2 } from 'lucide-react';
 import type { CardProps, SettingsProps } from '@renderer/shared/widgets';
 import { Loading } from '@renderer/shared/ui/Summary';
 import { useOwnerTypeMedia } from '@renderer/features/media';
+import { getTodayLocalDateKey } from '@renderer/shared/time';
 import { icons } from '../Views';
 import { useRecords } from '../api';
-import { entryPhotos, isPurePhotoRecord, recordsInRange } from './records';
+import {
+  entryPhotos,
+  isPurePhotoRecord,
+  recordWindowOptions,
+  recordsInRange,
+} from './records';
 import { RecordCard } from './RecordCard';
 import { RecordSettings } from './RecordSettings';
 
 export function RecordHome({ widget, frame, configure, prune, today, instance }: CardProps) {
-  const records = useRecords(instance);
   const cfg = widget.kind === 'record' ? widget.config : null;
+  const records = useRecords(instance, recordWindowOptions(today, cfg?.days ?? 7));
   const type = records.data?.types.find(
     (t) => t.source_kind === 'manual' && t.id === cfg?.typeId,
   );
   const missingDeletedType = Boolean(records.isSuccess && cfg && !type);
+  const ownerIds = useMemo(() => {
+    if (!type || !cfg || cfg.mode === 'trend' || !records.data) return [];
+    return [...new Set(recordsInRange(records.data.entries, type, cfg, today).map((entry) => entry.id))];
+  }, [type, cfg, records.data, today]);
   const media = useOwnerTypeMedia('custom_record', {
-    enabled: Boolean(type && cfg && cfg.mode !== 'trend'),
+    ownerIds,
+    enabled: Boolean(type && cfg && cfg.mode !== 'trend' && records.data),
   });
 
   useEffect(() => {
@@ -81,7 +92,7 @@ export function RecordHome({ widget, frame, configure, prune, today, instance }:
 }
 
 export function HomeSettings({ widget, instance, apply, close }: SettingsProps) {
-  const records = useRecords(instance);
+  const records = useRecords(instance, recordWindowOptions(getTodayLocalDateKey(), 7));
   if (widget.kind !== 'record') return null;
   return (
     <RecordSettings

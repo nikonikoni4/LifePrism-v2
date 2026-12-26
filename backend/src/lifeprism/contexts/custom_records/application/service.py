@@ -13,12 +13,14 @@ from lifeprism.contexts.custom_records.domain.model import (
     decode,
 )
 from lifeprism.shared import (
+    MAX_CUSTOM_RECORD_WIRE_BYTES,
     ClockPort,
     ExpectedVersion,
     InstanceId,
     NotFoundError,
     SyncRow,
     UnitOfWork,
+    ValidationError,
     VersionSnapshot,
     hlc_next,
     verify_expected_version,
@@ -131,17 +133,22 @@ class RecordsService:
         delete: bool = False,
     ) -> SyncRow:
         now = hlc_next(self._clock.now_utc(), old.updated_at if old else None)
-        return self._repo.save(
-            SyncRow(
-                table=table,
-                pk=key,
-                payload=item.payload(),
-                created_at=old.created_at if old else now,
-                updated_at=now,
-                updated_by=self._instance,
-                deleted_at=now if delete else None,
-            )
+        row = SyncRow(
+            table=table,
+            pk=key,
+            payload=item.payload(),
+            created_at=old.created_at if old else now,
+            updated_at=now,
+            updated_by=self._instance,
+            deleted_at=now if delete else None,
         )
+        if table == ENTRIES and row.estimated_wire_bytes() > MAX_CUSTOM_RECORD_WIRE_BYTES:
+            raise ValidationError(
+                f"记录内容过大, 编码后约 {row.estimated_wire_bytes()} 字节, "
+                f"请缩小字段后重试 (上限 {MAX_CUSTOM_RECORD_WIRE_BYTES} 字节)",
+                code="RECORD_SYNC_PAYLOAD_TOO_LARGE",
+            )
+        return self._repo.save(row)
 
     def save_type(self, key: str, item: RecordType, expected: ExpectedVersion) -> SyncRow:
         with self._uow.transaction():

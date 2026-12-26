@@ -51,6 +51,8 @@ function show(
     entries?: RecordEntryDto[];
     media?: MediaAttachmentDto[];
     recordsError?: boolean;
+    recordsLoad?: ReturnType<typeof vi.fn>;
+    mediaList?: ReturnType<typeof vi.fn>;
   },
 ) {
   const home = vi.fn(async (cmd: HomeCommand) =>
@@ -60,12 +62,12 @@ function show(
   window.lifeprism = {
     home,
     records: {
-      load: async () => {
+      load: opts?.recordsLoad ?? vi.fn(async () => {
         if (opts?.recordsError) throw new Error('offline');
         return { types: opts?.types ?? [type], entries: opts?.entries ?? [] };
-      },
+      }),
     },
-    media: { list: async () => opts?.media ?? [] },
+    media: { list: opts?.mediaList ?? vi.fn(async () => opts?.media ?? []) },
   } as unknown as DesktopBridgeApi;
   useBackendStatusStore.setState({ status: { ...initial, state: 'ready', instanceId: 'test' } });
   const queryClient = createAppQueryClient();
@@ -102,6 +104,37 @@ const widget: Widget = {
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
 describe('home layout editor', () => {
+  it('loads only the configured record window and its media owners', async () => {
+    const recordsLoad = vi.fn(async () => ({ types: [type], entries: [entry(1), entry(2)] }));
+    const mediaList = vi.fn(async () => []);
+    show(
+      [{ id: 'photos', kind: 'record', size: 's', config: { ...config, mode: 'photos', days: 30, highlights: ['km'] } }],
+      { recordsLoad, mediaList, entries: [entry(1), entry(2)] },
+    );
+    await screen.findByRole('button', { name: '打开散步' });
+    await vi.waitFor(() => expect(mediaList).toHaveBeenCalled());
+    expect(recordsLoad).toHaveBeenCalledWith({
+      startTime: expect.any(String),
+      endTime: expect.stringMatching(/\.999999Z$/),
+    });
+    expect(mediaList).toHaveBeenCalledWith({
+      ownerType: 'custom_record',
+      ownerIds: ['r2', 'r1'],
+    });
+  });
+
+  it('does not request media for a trend card', async () => {
+    const recordsLoad = vi.fn(async () => ({ types: [type], entries: [entry(1)] }));
+    const mediaList = vi.fn(async () => []);
+    show(
+      [{ id: 'trend', kind: 'record', size: 's', config: { ...config, mode: 'trend', field: 'km', highlights: ['km'] } }],
+      { recordsLoad, mediaList },
+    );
+    await screen.findByRole('button', { name: '打开散步' });
+    await vi.waitFor(() => expect(recordsLoad).toHaveBeenCalled());
+    expect(mediaList).not.toHaveBeenCalled();
+  });
+
   it('routes by bound type, supports undo, drops cancelled edits, and keeps unsaved changes after failed writes', async () => {
     const { home, pushTarget } = show([widget]);
     fireEvent.click(await screen.findByRole('button', { name: '打开散步' }));

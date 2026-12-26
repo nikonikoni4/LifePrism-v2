@@ -440,6 +440,90 @@ def test_custom_records_fields_json_uses_rfc8785_canonical_floats() -> None:
     assert item.payload()["fields_json"] == '{"neg":0,"path":"a/b","rating":1,"tiny":1e-7}'
 
 
+def test_custom_record_wire_budget_rejects_new_oversize_and_allows_repair(tmp_path: Path) -> None:
+    from lifeprism.contexts.custom_records.domain.model import Entry, RecordField, RecordType
+    from lifeprism.contexts.custom_records.infra.sqlite import RecordsRepository
+    from lifeprism.shared import (
+        MAX_CUSTOM_RECORD_WIRE_BYTES,
+        ExpectedVersion,
+        SyncRow,
+    )
+
+    with AppContainer.build(Settings.for_testing(tmp_path), enable_diary_mirror=False) as app:
+        ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
+        type_id = "legacy-type"
+        type_row = SyncRow(
+            table="custom_record_types",
+            pk=type_id,
+            payload=RecordType(
+                "历史类型",
+                "",
+                "NotebookPen",
+                "#437765",
+                "manual",
+                False,
+                0,
+                (RecordField("blob", "内容", "text", "", True, False),),
+            ).payload(),
+            created_at=ts,
+            updated_at=ts,
+            updated_by=app.instance_id,
+        )
+        RecordsRepository(app.db).save(type_row)
+        huge_fields = (("blob", "\\" * (MAX_CUSTOM_RECORD_WIRE_BYTES // 4)),)
+        with pytest.raises(ValidationError, match="记录内容过大"):
+            app.records_service.save_entry(
+                "new-oversized",
+                Entry(type_id, "manual", str(ts), "", "", huge_fields),
+                ExpectedVersion(instance_id=app.instance_id, state="absent", sync_seq=0),
+                [],
+                {},
+                None,
+            )
+        legacy = SyncRow(
+            table="custom_records",
+            pk="legacy-oversized",
+            payload=Entry(
+                type_id,
+                "manual",
+                str(ts),
+                "",
+                "",
+                huge_fields,
+            ).payload(),
+            created_at=ts,
+            updated_at=ts,
+            updated_by=app.instance_id,
+        )
+        stored = RecordsRepository(app.db).save(legacy)
+        assert app.records_service.lookup("custom_records", stored.pk) is not None
+
+        with pytest.raises(ValidationError, match="记录内容过大"):
+            app.records_service.delete(
+                "custom_records",
+                stored.pk,
+                ExpectedVersion(
+                    instance_id=app.instance_id,
+                    state="active",
+                    sync_seq=stored.sync_seq,
+                ),
+            )
+
+        repaired = app.records_service.save_entry(
+            stored.pk,
+            Entry(type_id, "manual", str(ts), "修正后的正文", "", ()),
+            ExpectedVersion(
+                instance_id=app.instance_id,
+                state="active",
+                sync_seq=stored.sync_seq,
+            ),
+            [],
+            {},
+            None,
+        )
+        assert repaired.payload["content_md"] == "修正后的正文"
+
+
 def test_custom_records_occ_conflict_returns_latest_snapshot(tmp_path: Path) -> None:
     with (
         AppContainer.build(Settings.for_testing(tmp_path)) as app,

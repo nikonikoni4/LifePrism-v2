@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { Settings2, X, ArrowUpRight } from 'lucide-react';
 import type { CardProps, SettingsProps, Widget } from '@renderer/shared/widgets';
-import { isoToLocalDateKey } from '@renderer/shared/time';
+import { getTodayLocalDateKey, isoToLocalDateKey } from '@renderer/shared/time';
 import { Loading, preview, clock } from '@renderer/shared/ui/Summary';
 import { Books } from '@renderer/shared/ui/Illustrations';
+import { recordDateRange, recordWindowOptions } from './home/records';
 import { useRecords } from './api';
 
 const binding = (widget: Widget) => ('options' in widget ? widget.options?.typeId : undefined);
 
 export function ReportSettings({ instance, widget, apply, close }: SettingsProps) {
-  const query = useRecords(instance);
+  const query = useRecords(instance, recordWindowOptions(getTodayLocalDateKey(), 7));
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const el = ref.current!;
@@ -63,7 +64,7 @@ export function ReportSettings({ instance, widget, apply, close }: SettingsProps
   );
 }
 export function RecordReport({ widget, instance, days, today, view, nav, frame, configure }: CardProps) {
-  const query = useRecords(instance);
+  const query = useRecords(instance, recordDateRange(days[0] ?? today, days.at(-1) ?? today));
   const typeId = binding(widget);
   const type = query.data?.types.find((t) => t.source_kind === 'manual' && t.id === typeId);
   const name = type?.name ?? '自定义记录';
