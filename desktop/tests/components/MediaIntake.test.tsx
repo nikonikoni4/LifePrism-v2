@@ -287,7 +287,7 @@ describe('Media clipboard paste, button, and drag-drop intake', () => {
     );
   });
 
-  it('tracks pasted attachments in custom record EntryEditor and cleans them up on cancel', async () => {
+  it('discards only staged attachments when cancelling a pasted custom record image', async () => {
     uploadFromClipboard.mockResolvedValue({
       ok: true,
       empty: false,
@@ -314,8 +314,9 @@ describe('Media clipboard paste, button, and drag-drop intake', () => {
     expect(screen.getByText(/附件 1 · png/)).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
-    await waitFor(() => expect(deleteMedia).toHaveBeenCalledWith('att_pasted', 2, 'win#a1b2c3d4e5f6'));
-    expect(close).toHaveBeenCalledOnce();
+    await waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(deleteMedia).toHaveBeenCalledOnce();
+    expect(deleteMedia).toHaveBeenCalledWith('att_pasted', 2, 'win#a1b2c3d4e5f6', true);
     expect(change).not.toHaveBeenCalled();
   });
 });
