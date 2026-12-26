@@ -168,7 +168,7 @@ const api: DesktopBridgeApi = {
       }),
   },
   records: {
-    load: () => ipcRenderer.invoke(IPC_CHANNELS.RECORDS_LOAD),
+    load: (options) => ipcRenderer.invoke(IPC_CHANNELS.RECORDS_LOAD, options),
     change: (input) => ipcRenderer.invoke(IPC_CHANNELS.RECORDS_CHANGE, input),
   },
   commitments: {

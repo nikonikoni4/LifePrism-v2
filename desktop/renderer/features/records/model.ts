@@ -3,11 +3,61 @@ import type {
   RecordEntryDto,
   RecordTypeDto,
   RecordCommand,
+  RecordsData,
 } from '@bridge/types';
 import { toDateTimeLocalInputValue } from '@renderer/shared/time';
 
 export type Change = (id: string, seq: number, command: RecordCommand) => Promise<void>;
-export type Item = { entry: RecordEntryDto; type: RecordTypeDto; media: MediaAttachmentDto[] };
+export type Item = {
+  entry: RecordEntryDto;
+  type: RecordTypeDto;
+  typeState?: 'deleted' | 'missing';
+  media: MediaAttachmentDto[];
+};
+
+// Out-of-order sync pages can temporarily leave a record without any type row.
+// Keep those values readable without exposing a synthetic type to the type manager.
+function unavailableType(entry: RecordEntryDto): RecordTypeDto {
+  return {
+    id: entry.type_id,
+    name: '类型暂不可用',
+    source_kind: entry.source_kind,
+    description: '',
+    archived: true,
+    icon: 'NotebookPen',
+    color: '#68716b',
+    sort_order: 0,
+    sync_seq: 0,
+    fields: Object.keys(entry.fields).map((key) => ({
+      field_key: key, display_name: key, kind: 'text', active: true, highlight: false, unit: '',
+    })),
+  };
+}
+
+export function displayItems(data?: RecordsData, attachments: MediaAttachmentDto[] = []): Item[] {
+  if (!data) return [];
+  const active = new Map(data.types.map((t) => [t.id, t]));
+  const deleted = new Map(data.deletedTypes?.map((t) => [t.id, t]));
+  const grouped = new Map<string, MediaAttachmentDto[]>();
+  for (const attachment of attachments) {
+    const group = grouped.get(attachment.owner_id) ?? [];
+    group.push(attachment);
+    grouped.set(attachment.owner_id, group);
+  }
+  return data.entries.map((entry) => {
+    const media = grouped.get(entry.id) ?? [];
+    const type = active.get(entry.type_id);
+    if (type?.source_kind === entry.source_kind) return { entry, type, media };
+    const retired = deleted.get(entry.type_id);
+    if (retired?.source_kind === entry.source_kind) {
+      return {
+        entry, media, typeState: 'deleted',
+        type: { ...retired, name: retired.name + '（已删除）' },
+      };
+    }
+    return { entry, media, typeState: 'missing', type: unavailableType(entry) };
+  });
+}
 
 export function localTime(date: Date) {
   return toDateTimeLocalInputValue(date);

@@ -26,7 +26,7 @@ from lifeprism.shared import (
 
 
 class Repository(Protocol):
-    def types(self) -> list[SyncRow]: ...
+    def types(self, *, deleted_only: bool = False) -> list[SyncRow]: ...
     def entries(
         self,
         limit: int,
@@ -76,6 +76,10 @@ class RecordsService:
     def lookup(self, table: Table, key: str) -> SyncRow | None:
         row = self._repo.get(table, key)
         return row if row and not row.is_deleted else None
+
+    def deleted_types(self) -> list[SyncRow]:
+        """Historical display schemas only. Never initialize the default type on this path."""
+        return self._repo.types(deleted_only=True)
 
     def types(self, *, seed_defaults: bool = True) -> list[SyncRow]:
         if not seed_defaults:
@@ -147,15 +151,15 @@ class RecordsService:
                 previous = decode(old)
                 if isinstance(previous, RecordType):
                     item.validate_change(previous)
-            check(
-                not any(
-                    row.pk != key
-                    and row.payload["name"] == item.name
-                    and row.payload["source_kind"] == "manual"
-                    for row in self._repo.types()
-                ),
-                "已有同名类型",
-            )
+            # Independent offline creations can already share a name. Only check a new name.
+            if old is None or old.payload["name"] != item.name:
+                check(
+                    not any(
+                        row.payload["name"] == item.name and row.payload["source_kind"] == "manual"
+                        for row in self._repo.types()
+                    ),
+                    "已有同名类型",
+                )
             return self._write(TYPES, key, item, old)
 
     def save_entry(

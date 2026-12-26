@@ -94,6 +94,29 @@ it.each(['保存记录', '关闭'])('暂存媒体仅由当前编辑器处理 · 
   }
 });
 
+it.each(['deleted', 'missing'] as const)('protects %s record types while displaying historical fields', async (typeState) => {
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const { change } = setup({
+    type, typeState, media: [],
+    entry: {
+      id: 'old', content_md: '笔记', occurred_at: '2026-12-16T08:00:00.000000Z',
+      fields: { notes: '原始摘录' }, type_id: type.id, sync_seq: 3, value_snapshot: '',
+      source_kind: 'manual',
+    },
+  });
+  expect(screen.getByText('原始摘录')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '编辑记录' })).toBeNull();
+  if (typeState === 'deleted') {
+    click('删除记录');
+    await waitFor(() => expect(change).toHaveBeenCalledWith('old', 3, {
+      action: 'delete', collection: 'entries',
+    }));
+  } else {
+    expect(screen.queryByRole('button', { name: '删除记录' })).toBeNull();
+    expect(change).not.toHaveBeenCalled();
+  }
+});
+
 describe('自定义记录长文本', () => {
   it('收起正文和返回表单保留多行内容，保存记录时才提交', async () => {
     const { change, close } = setup();

@@ -20,7 +20,7 @@ export const mediaKeys = {
 export function useOwnerMedia(
   ownerType: MediaOwnerType,
   ownerId: string,
-  options?: { enabled?: boolean },
+  options?: { enabled?: boolean; staleTime?: number },
 ) {
   const status = useBackendStatusStore((s) => s.status);
   const enabled =
@@ -33,7 +33,7 @@ export function useOwnerMedia(
     queryKey: mediaKeys.owner(status.instanceId, ownerType, ownerId),
     queryFn: () => mediaAdapter.list({ ownerType, ownerId }),
     enabled,
-    staleTime: 15_000,
+    staleTime: options?.staleTime ?? 15_000,
   });
 }
 

@@ -273,7 +273,7 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
         syncSeq: 0,
         data: {
           type_id: records.types[0]!.id,
-          occurred_at: '2026-12-15T11:00:00.000000Z',
+          occurred_at: '2026-12-15T23:59:59.999999Z',
           content_md: '随手写下 **一句话**',
           fields: {},
           value_snapshot: '专注',
@@ -291,6 +291,12 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
       await expect(api.changeRecord(note)).rejects.toThrow('记录已变更');
       const savedRecord = (await api.loadRecords()).entries[0]!;
       expect(savedRecord.value_snapshot).toBe('专注');
+      expect((await api.loadRecords({ entryId: savedRecord.id })).entries).toEqual([savedRecord]);
+      const nextDay = await api.loadRecords({ startTime: '2026-12-16T00:00:00.000Z' });
+      expect(nextDay.entries).toEqual([]);
+      expect(nextDay.hasEarlier).toBe(true);
+      const inclusive = await api.loadRecords({ endTime: '2026-12-15T23:59:59.999999Z' });
+      expect(inclusive.entries).toEqual([savedRecord]);
       await api.changeRecord({
         ...guard,
         id: savedRecord.id,
@@ -299,6 +305,7 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
         syncSeq: savedRecord.sync_seq,
       });
       expect((await api.loadRecords()).entries).toEqual([]);
+      expect((await api.loadRecords({ entryId: savedRecord.id })).entries).toEqual([]);
     } finally {
       await manager.stop();
       expect(manager.getStatus().state).toBe('stopped');

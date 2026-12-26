@@ -5,8 +5,13 @@ type ApiSchemas = components['schemas'];
 export type RecordTypeDto = ApiSchemas['CustomTypeDTO'];
 export type RecordEntryDto = ApiSchemas['CustomRecordDTO'];
 export type RecordFieldDto = ApiSchemas['CustomFieldDTO'];
-export type RecordsData = { types: RecordTypeDto[]; entries: RecordEntryDto[]; hasEarlier?: boolean };
-export type RecordLoadOptions = { startTime?: string; endTime?: string };
+export type RecordsData = {
+  types: RecordTypeDto[];
+  deletedTypes?: RecordTypeDto[];
+  entries: RecordEntryDto[];
+  hasEarlier?: boolean;
+};
+export type RecordLoadOptions = { startTime?: string; endTime?: string; entryId?: string };
 export type RecordCommand =
   | { action: 'type'; data: ApiSchemas['CustomTypeData'] }
   | { action: 'entry'; data: ApiSchemas['CustomRecordData']; remove: string[]; media_order: string[]; transcripts: Record<string,string> }

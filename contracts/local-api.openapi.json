@@ -6812,6 +6812,47 @@
       }
     },
     "/api/v1/custom-records/entries/{key}": {
+      "get": {
+        "operationId": "get_entry_api_v1_custom_records_entries__key__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$",
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CustomRecordDTO"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Entry",
+        "tags": [
+          "custom-records"
+        ]
+      },
       "put": {
         "operationId": "save_entry_api_v1_custom_records_entries__key__put",
         "parameters": [
@@ -6867,6 +6908,20 @@
     "/api/v1/custom-records/types": {
       "get": {
         "operationId": "list_types_api_v1_custom_records_types_get",
+        "parameters": [
+          {
+            "description": "Return only deleted schemas for historical display.",
+            "in": "query",
+            "name": "deleted_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Return only deleted schemas for historical display.",
+              "title": "Deleted Only",
+              "type": "boolean"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -6881,6 +6936,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "summary": "List Types",

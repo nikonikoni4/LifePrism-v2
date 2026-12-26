@@ -177,6 +177,7 @@ export const mediaOwnerSchema = z.object({
 export const recordLoadSchema = z.object({
   startTime: z.string().min(1).max(64).optional(),
   endTime: z.string().min(1).max(64).optional(),
+  entryId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).optional(),
 });
 
 export const MEDIA_UPLOAD_BYTES_MAX_FILES = 20;

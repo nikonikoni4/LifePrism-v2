@@ -17,6 +17,16 @@ describe('LocalApiClient runtime schema validation & connection isolation (CT-03
     globalThis.fetch = originalFetch;
   });
 
+  it('never sends an unfiltered HTTP request for an empty media selection', async () => {
+    const api = new LocalApiClient(makeMockBackend({
+      connectionGen: 1, instanceId: 'win#test', localUrl: 'http://127.0.0.1:19001',
+      localPort: 19001, localApiToken: 'fixture', mirrorEnabled: false, syncEnabled: true,
+    }));
+    globalThis.fetch = vi.fn(async () => Response.json([]));
+    expect(await api.listMedia({ ownerType: 'custom_record', ownerIds: [] })).toEqual([]);
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
   it('only exposes grant status to the desktop and never accepts a key or a recipient URL', async () => {
     const api = new LocalApiClient(makeMockBackend({
       connectionGen: 1, instanceId: 'win#test', localUrl: 'http://127.0.0.1:19001',

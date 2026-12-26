@@ -21,13 +21,13 @@ import {
   Settings2,
   Table2,
 } from 'lucide-react';
-import type { MediaAttachmentDto, RecordTypeDto } from '@bridge/types';
+import type { RecordTypeDto } from '@bridge/types';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { recordsAdapter } from '@renderer/platform/recordsAdapter';
-import { mediaKeys, useOwnerTypeMedia } from '@renderer/features/media';
+import { mediaKeys, useOwnerMedia, useOwnerTypeMedia } from '@renderer/features/media';
 import { TypeManager, EntryEditor } from './Editors';
 import { Badge, Feed, RecordsTable, Trends } from './Views';
-import { filterItems, type Item, type Change } from './model';
+import { displayItems, filterItems, type Item, type Change } from './model';
 import './records.css';
 
 const tabs = [
@@ -81,9 +81,11 @@ function shiftDay(key: string, delta: number) {
 function utcDayRange(startKey: string, endKey: string) {
   const start = dateAtNoon(startKey);
   start.setHours(0, 0, 0, 0);
-  const end = dateAtNoon(endKey);
-  end.setHours(23, 59, 59, 999);
-  return { startTime: start.toISOString(), endTime: end.toISOString() };
+  const next = dateAtNoon(endKey);
+  next.setDate(next.getDate() + 1);
+  next.setHours(0, 0, 0, 0);
+  const endTime = new Date(next.getTime() - 1).toISOString().replace(/Z$/, '999Z');
+  return { startTime: start.toISOString(), endTime };
 }
 
 function dateLabel(key: string) {
@@ -176,7 +178,7 @@ function DateRangeCalendar({ from, to, onApply, onClear }: DateRangeCalendarProp
         }}>本月</button>
       </div>
       <div className="cr-calendar-actions">
-        <button onClick={onClear}>全部时间</button>
+        <button onClick={onClear}>恢复最近 7 天</button>
         <button className="cr-tool" disabled={!draftTo} onClick={() => onApply(draftFrom, draftTo)}>
           {draftTo ? `完成 · ${selectedDays}天` : '完成'}
         </button>
@@ -202,40 +204,34 @@ function Workspace({
   const today = dateKey(new Date());
   const windowStart = from || shiftDay(today, -(loadedWeeks * 7 - 1));
   const loadRange = from && to ? utcDayRange(from, to) : utcDayRange(windowStart, today);
-  const { data, isError, isFetching, refetch } = useRecords(instance, params.entryId ? undefined : loadRange);
+  const { data, isError, refetch } = useRecords(instance, loadRange);
   const ownerIds = useMemo(() => (data?.entries ?? []).map((entry) => entry.id), [data?.entries]);
-  const attachments = useOwnerTypeMedia('custom_record', { ownerIds });
+  const attachments = useOwnerTypeMedia('custom_record', { ownerIds, enabled: !!data });
 
   const { types, items, counts } = useMemo(() => {
-    const known = new Map(data?.types.map((t) => [t.id, t]));
-    const media = new Map<string, MediaAttachmentDto[]>();
-    for (const m of attachments.data ?? []) {
-      if (!media.has(m.owner_id)) media.set(m.owner_id, []);
-      media.get(m.owner_id)?.push(m);
-    }
     const counts = new Map<string, number>();
-    const items: Item[] = [];
-    for (const entry of data?.entries ?? []) {
-      const type = known.get(entry.type_id);
-      if (type && type.source_kind === entry.source_kind) {
-        counts.set(type.id, (counts.get(type.id) ?? 0) + 1);
-        items.push({ type, entry, media: media.get(entry.id) ?? [] });
-      }
+    const items = displayItems(data, attachments.data);
+    for (const { type } of items) {
+      counts.set(type.id, (counts.get(type.id) ?? 0) + 1);
     }
     return { types: data?.types.filter((t) => t.source_kind === 'manual') ?? [], items, counts };
   }, [data, attachments.data]);
 
   const [requestedId, setRequestedId] = useState(params.entryId);
+  const detail = useRecords(instance, { entryId: requestedId }, !!requestedId);
+  const detailMedia = useOwnerMedia('custom_record', requestedId ?? '', { staleTime: 0 });
+  const missing = detail.isSuccess && !detail.data.entries.some((row) => row.id === requestedId);
+  const loadingDetail = detail.isFetching || detailMedia.isFetching;
+  const detailError = detail.isError || (!missing && detailMedia.isError);
   useEffect(() => {
-    // Cached home data can predate the chat write. Wait for both refreshes.
-    if (!requestedId || !data || isFetching || attachments.isPending || attachments.isFetching) return;
-    const item = items.find((row) => row.entry.id === requestedId);
-    if (item && !editor) {
-      if (item.type.source_kind === 'external') setScope('@external');
-      edit({ mode: 'entry', initial: item.type, item });
-    }
+    // The editor needs a complete baseline. A failed media query does not mean zero attachments.
+    if (!requestedId || editor || loadingDetail || detailError || !detail.data || !detailMedia.data) return;
+    const item = displayItems(detail.data, detailMedia.data).find((row) => row.entry.id === requestedId);
+    if (!item) return;
+    if (item.type.source_kind === 'external') setScope('@external');
+    edit({ mode: 'entry', initial: item.type, item });
     setRequestedId(undefined);
-  }, [requestedId, data, isFetching, items, attachments.isPending, attachments.isFetching, editor]);
+  }, [requestedId, detail.data, detailMedia.data, loadingDetail, detailError, editor]);
 
   const selected = types.find((t) => t.id === scope);
   const external = scope === '@external';
@@ -267,8 +263,11 @@ function Workspace({
     const initial = selected ?? types.find((t) => !t.archived);
     edit(initial ? { mode: 'entry', initial } : { mode: 'type' });
   };
-  const open = (item: Item) => edit({ mode: 'entry', initial: item.type, item });
-  const close = () => edit(undefined);
+  const open = (item: Item) => setRequestedId(item.entry.id);
+  const close = () => {
+    setRequestedId(undefined);
+    edit(undefined);
+  };
   const clear = () => {
     start('');
     end('');
@@ -277,13 +276,17 @@ function Workspace({
     setDates(false);
   };
   const active = !!(from || to || query);
+  const emptyTitle = active ? '没有匹配的记录' : external ? '暂无外部导入记录' : '还没有记录';
+  const searchNotice = query.trim() && !attachments.isSuccess
+    ? attachments.isError ? '附件未加载，搜索结果可能不完整' : '正在搜索记录…'
+    : undefined;
   const total = items.filter((i) => i.type.source_kind === 'manual').length;
   const viewTypes = external
     ? (data?.types.filter((t) => t.source_kind === 'external') ?? [])
     : selected
       ? [selected]
       : types;
-  const canLoadEarlier = !from && !to && loadedWeeks < 52 && (data?.hasEarlier ?? false);
+  const canLoadEarlier = !from && !to && (data?.hasEarlier ?? false);
   const loadEarlier = canLoadEarlier ? (
     <button className="cr-tool cr-more" onClick={() => setLoadedWeeks((weeks) => weeks + 1)}>
       加载更早 7 天
@@ -369,7 +372,7 @@ function Workspace({
                 onClick={() => setDates(!dateOpen)}
               >
                 <CalendarDays size={17} />
-                {from || to ? '日期范围' : '全部时间'}
+                {from || to ? '日期范围' : `最近 ${loadedWeeks * 7} 天`}
                 <ChevronDown size={15} />
               </button>
               {dateOpen && (
@@ -427,6 +430,21 @@ function Workspace({
               {from || '最早'} 至 {to || '现在'} ×
             </button>
           )}
+          {requestedId && !editor && (
+            loadingDetail || (!missing && !detailError) ? <p role="status">正在打开记录…</p> : (
+              <div role="alert">
+                {detailError ? (
+                  <button className="cr-error" onClick={() => {
+                    void detail.refetch();
+                    void detailMedia.refetch();
+                  }}>
+                    {detail.isError ? '记录详情加载失败，点击重试' : '详情附件加载失败，点击重试'}
+                  </button>
+                ) : '记录已删除或不存在。'}
+                <button className="cr-tool" onClick={() => setRequestedId(undefined)}>关闭</button>
+              </div>
+            )
+          )}
           {attachments.isError && (
             <button className="cr-error" onClick={() => void attachments.refetch()}>
               附件加载失败，点击重试
@@ -449,7 +467,7 @@ function Workspace({
           ) : !filtered.length ? (
             <div className="cr-empty">
               <Feather size={32} />
-              <h2>{active ? '没有匹配的记录' : external ? '暂无外部导入记录' : '还没有记录'}</h2>
+              <h2>{searchNotice ?? emptyTitle}</h2>
               {active ? (
                 <button className="cr-tool" onClick={clear}>
                   清除筛选
@@ -462,7 +480,7 @@ function Workspace({
                   </button>
                 )
               )}
-              {!active && loadEarlier}
+              {loadEarlier}
             </div>
           ) : tab === '表格' ? (
             <>

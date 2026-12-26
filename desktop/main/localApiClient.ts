@@ -777,6 +777,7 @@ export class LocalApiClient {
     ownerIds?: string[];
     includeDeleted?: boolean;
   }): Promise<MediaAttachmentDto[]> {
+    if (params.ownerIds?.length === 0) return [];
     const conn = this.requireConnection();
     const qs = new URLSearchParams({
       owner_type: params.ownerType,
@@ -1497,6 +1498,29 @@ export class LocalApiClient {
     const base = '/api/v1/custom-records';
     const types = await this.requestJson<RecordsData['types']>(conn, 'GET', base + '/types');
     if (types.status !== 200) throw new LocalApiError('RECORDS_LOAD', '加载记录类型失败', types.status);
+    const data: RecordsData = { types: types.data, entries: [] };
+    if (options.entryId) {
+      const detail = await this.requestJson<RecordsData['entries'][number]>(
+        conn, 'GET', base + '/entries/' + encodeURIComponent(options.entryId),
+      );
+      if (detail.status === 200) data.entries.push(detail.data);
+      else if (detail.status !== 404) {
+        throw new LocalApiError('RECORDS_LOAD', '加载记录详情失败', detail.status);
+      }
+    } else {
+      Object.assign(data, await this.loadRecordWindow(conn, base, options));
+    }
+    const activeIds = new Set(data.types.map((type) => type.id));
+    if (data.entries.some((entry) => !activeIds.has(entry.type_id))) {
+      const deleted = await this.requestJson<RecordsData['types']>(conn, 'GET', base + '/types?deleted_only=true');
+      if (deleted.status !== 200) throw new LocalApiError('RECORDS_LOAD', '加载历史类型失败', deleted.status);
+      data.deletedTypes = deleted.data;
+    }
+    this.verifyStillSameConnection(conn);
+    return data;
+  }
+
+  private async loadRecordWindow(conn: ActiveBackendConnection, base: string, options: RecordLoadOptions) {
     const entries: RecordsData['entries'] = [];
     const limit = 100;
     const query = new URLSearchParams({ limit: String(limit) });
@@ -1517,7 +1541,8 @@ export class LocalApiClient {
         const probe = new URLSearchParams({
           limit: '1',
           offset: '0',
-          end_time: new Date(before).toISOString(),
+          // The API uses an inclusive microsecond upper bound.
+          end_time: new Date(before).toISOString().replace(/Z$/, '999Z'),
         });
         const page = await this.requestJson<RecordsData['entries']>(
           conn, 'GET', base + '/entries?' + probe.toString(),
@@ -1526,8 +1551,7 @@ export class LocalApiClient {
         hasEarlier = page.data.length > 0;
       }
     }
-    this.verifyStillSameConnection(conn);
-    return { types: types.data, entries, hasEarlier };
+    return { entries, hasEarlier };
   }
 
   async changeRecord(input: RecordChange): Promise<void> {

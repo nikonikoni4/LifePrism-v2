@@ -37,6 +37,64 @@ def entry(instance: str, seq: int = 0, **values: object) -> dict[str, Any]:
     )
 
 
+def test_deleted_types_query_never_seeds_or_returns_active_types(tmp_path: Path) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
+        seq = app.db.current_sync_seq()
+        deleted = ROOT + "/types?deleted_only=true"
+        assert client.get(deleted).json() == []
+        assert app.db.current_sync_seq() == seq
+        assert client.get(ROOT + "/types").json()[0]["id"] == "quick-note"
+        assert client.get(deleted).json() == []
+
+
+def test_offline_duplicate_names_allow_metadata_changes_but_not_new_collisions(
+    tmp_path: Path,
+) -> None:
+    from lifeprism.contexts.sync.domain import SyncChangesBatch
+
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
+        peer = InstanceId("ios#0123456789ab")
+        local = app.records_service.types()[0]
+        remote = replace(local, pk="01950000-0000-7000-8000-000000000103", updated_by=peer)
+        app.sync_store.apply_batch(
+            SyncChangesBatch(
+                from_instance_id=peer, max_seq=remote.sync_seq, tables={remote.table: (remote,)}
+            )
+        )
+        types = ROOT + "/types"
+        initial = client.get(types).json()
+        assert len(initial) == 2
+        data = {k: v for k, v in initial[0].items() if k not in ("id", "sync_seq", "source_kind")}
+        for row in initial:
+            assert row["name"] == "随手记"
+            body = {
+                **baseline(app.instance_id, row["sync_seq"]),
+                "data": {**data, "description": row["id"]},
+            }
+            changed = client.put(types + "/" + row["id"], json=body)
+            assert changed.status_code == 200
+            assert changed.json()["description"] == row["id"]
+            assert client.put(types + "/" + row["id"], json=body).status_code == 409
+        body = {**baseline(app.instance_id), "data": data}
+        assert client.put(types + "/new", json=body).status_code == 400
+        data["name"] = "阅读"
+        created = client.put(types + "/new", json=body)
+        assert created.status_code == 200
+        data["name"] = "随手记"
+        body.update(baseline(app.instance_id, created.json()["sync_seq"]))
+        assert client.put(types + "/new", json=body).status_code == 400
+
+
 def test_records_schema_history_and_stale_write(tmp_path: Path) -> None:
     with (
         AppContainer.build(Settings.for_testing(tmp_path)) as app,
@@ -91,6 +149,7 @@ def test_records_schema_history_and_stale_write(tmp_path: Path) -> None:
         assert c.delete(url, params=baseline(instance, final.json()["sync_seq"])).status_code == 200
         assert c.delete(key, params=params).status_code == 200
         assert c.get(types).json() == []
+        assert c.get(types + "?deleted_only=true").json()[0]["fields"] == [field]
         assert c.get(ROOT + "/entries").json() == []
 
 
@@ -259,7 +318,12 @@ def test_offline_entry_for_soft_deleted_type_syncs_without_deadlock_and_stays_re
     from lifeprism.shared import ExpectedVersion, NotFoundError, SyncRow
 
     peer = InstanceId("ios#0123456789ab")
-    with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path)) as app,
+        TestClient(
+            create_http_app(app, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as client,
+    ):
         starter = app.records_service.types()[0]
         # Windows soft-deletes the type while having 0 local entries.
         app.records_service.delete(
@@ -317,6 +381,14 @@ def test_offline_entry_for_soft_deleted_type_syncs_without_deadlock_and_stays_re
         assert app.records_service.types(seed_defaults=False) == []
         listed = app.records_service.entries(10, 0)
         assert [r.pk for r in listed] == ["ios-offline-entry"]
+        detail = ROOT + "/entries/ios-offline-entry"
+        assert client.get(ROOT + "/entries/missing").status_code == 404
+        visible = client.get(detail).raise_for_status().json()
+        assert visible == client.get(ROOT + "/entries").json()[0]
+        assert client.get(ROOT + "/types").json() == []
+        tombstone = client.get(ROOT + "/types?deleted_only=true").json()[0]
+        assert tombstone["id"] == visible["type_id"] == starter.pk
+        assert tombstone["name"] == starter.payload["name"]
 
         # Editing under deleted type stays blocked (read-only), while deleting succeeds.
         from lifeprism.contexts.custom_records.domain.model import Entry
@@ -351,6 +423,7 @@ def test_offline_entry_for_soft_deleted_type_syncs_without_deadlock_and_stays_re
             ),
         )
         assert app.records_service.entries(10, 0) == []
+        assert client.get(detail).status_code == 404
 
 
 def test_custom_records_fields_json_uses_rfc8785_canonical_floats() -> None:

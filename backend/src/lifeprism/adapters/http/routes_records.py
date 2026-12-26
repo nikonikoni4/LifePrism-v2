@@ -21,7 +21,7 @@ from lifeprism.contexts.custom_records.domain.model import (
     Value,
     decode,
 )
-from lifeprism.shared import SyncRow, ValidationError, normalize_utc_us
+from lifeprism.shared import NotFoundError, SyncRow, ValidationError, normalize_utc_us
 
 router = APIRouter(prefix="/api/v1/custom-records", tags=["custom-records"])
 Key = Annotated[str, Path(pattern=r"^[a-zA-Z0-9_-]{1,128}$")]
@@ -125,8 +125,23 @@ _entry = serialize_custom_record_row
 
 
 @router.get("/types")
-def list_types(request: Request) -> list[CustomTypeDTO]:
-    return [_type(row) for row in _container(request).records_service.types()]
+def list_types(
+    request: Request,
+    deleted_only: Annotated[
+        bool, Query(description="Return only deleted schemas for historical display.")
+    ] = False,
+) -> list[CustomTypeDTO]:
+    service = _container(request).records_service
+    rows = service.deleted_types() if deleted_only else service.types()
+    return [_type(row) for row in rows]
+
+
+@router.get("/entries/{key}")
+def get_entry(request: Request, key: Key) -> CustomRecordDTO:
+    row = _container(request).records_service.lookup(ENTRIES, key)
+    if row is None:
+        raise NotFoundError("未找到记录")
+    return _entry(row)
 
 
 @router.get("/entries")

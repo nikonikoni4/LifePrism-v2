@@ -378,7 +378,8 @@ export function EntryEditor({
   const [error, fail] = useState('');
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const readOnly = type.source_kind === 'external';
+  const canDelete = type.source_kind === 'manual' && item?.typeState !== 'missing';
+  const readOnly = !canDelete || item?.typeState === 'deleted';
   const [preview, setPreview] = useState(!!old);
   const upload = usePickAndUploadMedia('custom_record', id);
   const cleanup = useDeleteMedia('custom_record', id, true);
@@ -658,28 +659,17 @@ export function EntryEditor({
       ) : (
         snapshot && <p className="cr-value">{snapshot}</p>
       )}
+      {item?.typeState === 'missing' && <p>类型暂不可用，请完成同步后重新打开。</p>}
       <div className="cr-actions">
+        {old && canDelete && (
+          <button className="cr-danger" onClick={() => void save(true)}>删除记录</button>
+        )}
         {readOnly ? (
-          <button className="cr-tool" onClick={close}>
-            返回
-          </button>
+          <button className="cr-tool" onClick={close}>返回</button>
+        ) : preview ? (
+          <button className="cr-tool cr-primary" onClick={() => setPreview(false)}>编辑记录</button>
         ) : (
-          <>
-            {old && (
-              <button className="cr-danger" onClick={() => void save(true)}>
-                删除记录
-              </button>
-            )}
-            {preview ? (
-              <button className="cr-tool cr-primary" onClick={() => setPreview(false)}>
-                编辑记录
-              </button>
-            ) : (
-              <button className="cr-tool cr-primary" onClick={() => void save()}>
-                保存记录
-              </button>
-            )}
-          </>
+          <button className="cr-tool cr-primary" onClick={() => void save()}>保存记录</button>
         )}
       </div>
     </Dialog>

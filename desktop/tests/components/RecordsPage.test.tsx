@@ -1,21 +1,21 @@
 import { QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { DesktopBridgeApi, RecordEntryDto, RecordTypeDto } from '@bridge/types';
+import type { DesktopBridgeApi, RecordEntryDto, RecordLoadOptions, RecordTypeDto } from '@bridge/types';
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import RecordsPage from '@renderer/features/records/RecordsPage';
+import { mediaKeys } from '@renderer/features/media';
 
-vi.mock('@renderer/features/media', () => ({
-  useOwnerTypeMedia: () => ({ data: [], isPending: false }),
-}));
 vi.mock('@renderer/features/records/Editors', () => ({
-  EntryEditor: ({ item }: { item: { entry: RecordEntryDto } }) => <div role="dialog">{item.entry.content_md}</div>,
+  EntryEditor: ({ item, close }: { item: { entry: RecordEntryDto }; close: () => void }) =>
+    <div role="dialog">{item.entry.content_md}<button onClick={close}>返回列表</button></div>,
 }));
 
 const initial = useBackendStatusStore.getState().status;
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   useBackendStatusStore.setState({ status: initial });
   delete window.lifeprism;
 });
@@ -30,9 +30,12 @@ it('waits for refreshed records before resolving a chat receipt against stale ho
     occurred_at: new Date().toISOString(), sync_seq: 2, value_snapshot: '',
   };
   const client = createAppQueryClient();
-  client.setQueryData(['records', 'test'], { types: [type], entries: [] });
+  client.setQueryData(['records', 'test', 'entry', entry.id], { types: [type], entries: [] });
+  const load = vi.fn(async (options?: RecordLoadOptions) => ({
+    types: [type], entries: options?.entryId ? [entry] : [{ ...entry, id: 'today', content_md: '最近的记录' }],
+  }));
   window.lifeprism = {
-    records: { load: async () => ({ types: [type], entries: [entry] }) },
+    records: { load }, media: { list: async () => [] },
   } as unknown as DesktopBridgeApi;
   useBackendStatusStore.setState({ status: { ...initial, state: 'ready', instanceId: 'test' } });
   render(
@@ -44,6 +47,12 @@ it('waits for refreshed records before resolving a chat receipt against stale ho
     </QueryClientProvider>,
   );
   expect(await screen.findByRole('dialog')).toHaveTextContent('阅读感悟');
+  expect(load).toHaveBeenCalledWith({ entryId: entry.id });
+  expect(load).toHaveBeenCalledWith(expect.objectContaining({ startTime: expect.any(String) }));
+  expect(load.mock.calls.every(([options]) => options !== undefined)).toBe(true);
+  fireEvent.click(screen.getByText('返回列表'));
+  expect(await screen.findByText('最近的记录')).toBeInTheDocument();
+  expect(screen.queryByText('阅读感悟')).toBeNull();
 });
 
 it('uses one calendar range picker instead of two native date inputs', async () => {
@@ -57,6 +66,7 @@ it('uses one calendar range picker instead of two native date inputs', async () 
   };
   window.lifeprism = {
     records: { load: async () => ({ types: [type], entries: [entry] }) },
+    media: { list: async () => [] },
   } as unknown as DesktopBridgeApi;
   useBackendStatusStore.setState({ status: { ...initial, state: 'ready', instanceId: 'calendar' } });
   render(
@@ -68,11 +78,137 @@ it('uses one calendar range picker instead of two native date inputs', async () 
     </QueryClientProvider>,
   );
   expect(await screen.findByText('今天的记录')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /全部时间/ }));
+  fireEvent.click(screen.getByRole('button', { name: /最近 7 天/ }));
   expect(document.querySelectorAll('input[type="date"]')).toHaveLength(0);
   expect(screen.getByRole('dialog', { name: '日期范围' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '最近7天' }));
   expect(screen.getByRole('button', { name: '完成 · 7天' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '完成 · 7天' }));
   expect(screen.getByText('日期范围')).toBeInTheDocument();
+});
+
+function mountRecords(
+  load: (options?: RecordLoadOptions) => Promise<unknown>,
+  list: (input: { ownerId?: string }) => Promise<unknown> = async () => [],
+  entryId?: string,
+  staleMedia = false,
+) {
+  const client = createAppQueryClient();
+  client.setDefaultOptions({ queries: { retry: false } });
+  if (entryId && staleMedia) client.setQueryData(mediaKeys.owner('window', 'custom_record', entryId), []);
+  window.lifeprism = { records: { load }, media: { list } } as unknown as DesktopBridgeApi;
+  useBackendStatusStore.setState({ status: { ...initial, state: 'ready', instanceId: 'window' } });
+  render(
+    <QueryClientProvider client={client}>
+      <RecordsPage params={{ entryId }} nav={{
+        visitId: 'range', canGoBack: false, backLabel: null, pushTarget: vi.fn(),
+        replaceTarget: vi.fn(), selectSpace: vi.fn(), goBack: vi.fn(),
+      }} />
+    </QueryClientProvider>,
+  );
+}
+
+const reading = {
+  id: 'reading', name: '阅读', source_kind: 'manual', archived: false, fields: [],
+  description: '', icon: 'Book', color: '#000000', sort_order: 0, sync_seq: 1,
+} satisfies RecordTypeDto;
+const note = {
+  id: 'n', type_id: reading.id, source_kind: 'manual', content_md: '旧书评', fields: {},
+  occurred_at: new Date().toISOString(), sync_seq: 2, value_snapshot: '',
+} satisfies RecordEntryDto;
+
+it('starts with seven local calendar days and can reach week 53 while earlier data exists', async () => {
+  vi.setSystemTime(new Date(2026, 11, 26, 15, 30));
+  const loads: (RecordLoadOptions | undefined)[] = [];
+  mountRecords(async (range) => {
+    loads.push(range);
+    return { types: [], entries: [], hasEarlier: loads.length < 53 };
+  });
+  const endTime = new Date(2026, 11, 26, 23, 59, 59, 999).toISOString().replace('Z', '999Z');
+  for (let week = 1; week <= 52; week++) {
+    const button = await screen.findByText('加载更早 7 天');
+    expect(loads[week - 1]).toEqual({
+      startTime: new Date(2026, 11, 27 - 7 * week).toISOString(), endTime,
+    });
+    fireEvent.click(button);
+  }
+  await screen.findByText('还没有记录');
+  expect(loads).toHaveLength(53);
+  expect(loads[52]).toEqual({ startTime: new Date(2025, 11, 21).toISOString(), endTime });
+  expect(screen.queryByText('加载更早 7 天')).toBeNull();
+});
+
+it('keeps the search term when appending an earlier week after an empty result', async () => {
+  const loads: (RecordLoadOptions | undefined)[] = [];
+  mountRecords(async (range) => {
+    loads.push(range);
+    return { types: [reading], entries: loads.length > 1 ? [note] : [], hasEarlier: true };
+  });
+  await screen.findByText('加载更早 7 天');
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '旧书' } });
+  fireEvent.click(screen.getByText('加载更早 7 天'));
+  expect(await screen.findByText('旧书评')).toBeInTheDocument();
+  expect(screen.getByRole('searchbox')).toHaveValue('旧书');
+  expect(loads[0]?.endTime).toMatch(/\.999999Z$/);
+  const earlier = new Date(loads[0]!.startTime!);
+  earlier.setDate(earlier.getDate() - 7);
+  expect(loads[1]?.startTime).toBe(earlier.toISOString());
+});
+
+it('shows deleted and unresolved types without making them available for creation', async () => {
+  mountRecords(async () => ({
+    types: [], deletedTypes: [reading],
+    entries: [note, { ...note, id: 'pending', type_id: 'pending', content_md: '缺失父项', fields: { a: '值待核对' } }],
+  }));
+  expect(await screen.findByText('旧书评')).toBeInTheDocument();
+  expect(screen.getByText(/阅读.*已删除/)).toBeInTheDocument();
+  expect(screen.getByText('缺失父项')).toBeInTheDocument();
+  expect(screen.getByText('值待核对')).toBeInTheDocument();
+  expect(screen.getByText(/类型暂不可用/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '新建记录' })).toBeNull();
+});
+
+it.each([true, false])('does not open an incomplete editor when attachment fetch fails (linked=%s)', async (linked) => {
+  let failing = true;
+  const list = vi.fn(async ({ ownerId }: { ownerId?: string }) => {
+    if (failing && ownerId) throw new Error('offline');
+    return [];
+  });
+  mountRecords(async () => ({ types: [reading], entries: [note] }), list, linked ? note.id : undefined, linked);
+  if (!linked) fireEvent.click(await screen.findByRole('button', { name: '打开阅读记录' }));
+  await waitFor(() => expect(list).toHaveBeenCalledWith({ ownerType: 'custom_record', ownerId: note.id }));
+  const retry = await screen.findByRole('button', { name: /详情附件加载失败/ });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  failing = false;
+  fireEvent.click(retry);
+  expect(await screen.findByRole('dialog')).toHaveTextContent('旧书评');
+});
+
+it('keeps list media failures retryable and does not claim transcript-only results are empty', async () => {
+  let failing = true;
+  mountRecords(async () => ({ types: [reading], entries: [note] }), async () => {
+    if (failing) throw new Error('offline');
+    return [{ owner_id: note.id, transcript_text: '来自录音', media_kind: 'audio', id: 'clip' }];
+  });
+  const retry = await screen.findByRole('button', { name: '附件加载失败，点击重试' });
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '来自录音' } });
+  expect(screen.queryByText('没有匹配的记录')).toBeNull();
+  failing = false;
+  fireEvent.click(retry);
+  expect(await screen.findByText('旧书评')).toBeInTheDocument();
+});
+
+it('only reports a missing entry after a successful lookup and permits a failed lookup to retry', async () => {
+  let failed = true;
+  mountRecords(async (options) => {
+    if (options?.entryId && failed) throw new Error('offline');
+    return { types: [reading], entries: options?.entryId ? [] : [note] };
+  }, undefined, 'gone');
+  const retry = await screen.findByRole('button', { name: '记录详情加载失败，点击重试' });
+  expect(screen.queryByText(/记录已删除或不存在/)).toBeNull();
+  failed = false;
+  fireEvent.click(retry);
+  expect(await screen.findByText(/记录已删除或不存在/)).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByText('旧书评')).toBeInTheDocument();
 });

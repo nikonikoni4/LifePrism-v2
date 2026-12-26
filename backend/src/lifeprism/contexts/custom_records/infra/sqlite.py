@@ -112,12 +112,14 @@ class RecordsRepository:
         with self.db.read() as conn:
             return _get(conn, table, key)
 
-    def types(self) -> list[SyncRow]:
+    def types(self, *, deleted_only: bool = False) -> list[SyncRow]:
         with self.db.read() as conn:
             return [
                 _read(TYPES, row)
                 for row in conn.execute(
-                    "SELECT * FROM custom_record_types WHERE deleted_at IS NULL ORDER BY sort_order, created_at, id"
+                    """SELECT * FROM custom_record_types
+                       WHERE (deleted_at IS NOT NULL) = ? ORDER BY sort_order, created_at, id""",
+                    (deleted_only,),
                 )
             ]
 

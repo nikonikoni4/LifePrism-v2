@@ -271,7 +271,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** Get Entry */
+        get: operations["get_entry_api_v1_custom_records_entries__key__get"];
         /** Save Entry */
         put: operations["save_entry_api_v1_custom_records_entries__key__put"];
         post?: never;
@@ -3995,6 +3996,37 @@ export interface operations {
             };
         };
     };
+    get_entry_api_v1_custom_records_entries__key__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CustomRecordDTO"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     save_entry_api_v1_custom_records_entries__key__put: {
         parameters: {
             query?: never;
@@ -4032,7 +4064,10 @@ export interface operations {
     };
     list_types_api_v1_custom_records_types_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Return only deleted schemas for historical display. */
+                deleted_only?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4046,6 +4081,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CustomTypeDTO"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
