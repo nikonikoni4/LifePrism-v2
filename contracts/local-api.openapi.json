@@ -2511,6 +2511,13 @@
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "sync_revisions": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Sync Revisions",
+            "type": "object"
           }
         },
         "required": [

@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import asyncio
 import secrets
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from lifeprism.adapters.http import SyncHostRuntimeInfo, create_http_app
 from lifeprism.adapters.sync import create_sync_app
 from lifeprism.bootstrap import AppContainer
+from lifeprism.infra import sync_requests
 from lifeprism.infra.config import Settings
 
 
@@ -22,6 +26,224 @@ class _MutableClock:
 
     def advance(self, seconds: int) -> None:
         self._now += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def request_clock(monkeypatch: pytest.MonkeyPatch) -> _MutableClock:
+    clock = _MutableClock()
+    # Advance the coordinator's monotonic deadlines without touching asyncio's own clock.
+    timer = SimpleNamespace(monotonic=lambda: clock.now_utc().timestamp())
+    monkeypatch.setattr(sync_requests, "time", timer)
+    return clock
+
+
+def _pair(host: AppContainer, lan: TestClient, instance: str) -> dict[str, str]:
+    challenge = host.pairing_service.create_challenge()
+    response = lan.post(
+        "/sync/v1/pair/claim",
+        json={
+            "pair_code": challenge.pair_code,
+            "display_name": instance,
+            "client_instance_id": instance,
+        },
+    )
+    assert response.status_code == 201
+    return {
+        "Authorization": "Bearer " + response.json()["bearer_token"],
+        "X-LifePrism-Sync-Protocol": "2",
+    }
+
+
+def test_only_claimant_can_complete_request_and_late_receipts_cannot_replace_new_request(
+    tmp_path: Path,
+    request_clock: _MutableClock,
+) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=request_clock) as host,
+        TestClient(create_sync_app(host)) as lan,
+    ):
+        a = _pair(host, lan, "ios#aaaaaaaaaaaa")
+        b = _pair(host, lan, "ios#bbbbbbbbbbbb")
+        requests = host.sync_requests
+        complete = "/sync/v1/sync-requests/complete"
+        wait = "/sync/v1/sync-requests/wait?timeout=0"
+        receipt = {
+            "request_id": requests.create_request().request_id,
+            "status": "completed",
+            "converged": False,
+        }
+        assert lan.post(complete, headers=a, json=receipt).status_code == 409
+        request_clock.advance(31)
+        assert lan.post(complete, headers=a, json=receipt).status_code == 409
+        assert lan.get(wait, headers=a).json()["request"] is None
+
+        receipt["request_id"] = requests.create_request().request_id
+        assert lan.get(wait, headers=a).json()["request"]["request_id"] == receipt["request_id"]
+        assert lan.post(complete, headers=b, json=receipt).status_code == 409
+        request_clock.advance(121)
+        expired = requests.current_status()
+        assert expired is not None
+        assert expired.state == "expired"
+        assert lan.post(complete, headers=b, json=receipt).status_code == 409
+        late = lan.post(complete, headers=a, json=receipt).json()
+        assert late["state"] == "completed"
+        assert late["summary"]["converged"] is False
+        assert lan.post(complete, headers=a, json={**receipt, "status": "failed"}).json() == late
+        fresh = requests.create_request()
+        assert lan.post(complete, headers=a, json=receipt).status_code == 404
+        assert lan.get(wait, headers=a).json()["request"]["request_id"] == fresh.request_id
+        requests.cancel_request()
+        receipt["request_id"] = fresh.request_id
+        assert lan.post(complete, headers=a, json=receipt).json()["state"] == "cancelled"
+
+
+def test_another_devices_push_cannot_renew_or_finish_legacy_pull(
+    tmp_path: Path,
+    request_clock: _MutableClock,
+) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=request_clock) as host,
+        TestClient(create_sync_app(host)) as lan,
+    ):
+        a = _pair(host, lan, "ios#aaaaaaaaaaaa")
+        b = _pair(host, lan, "ios#bbbbbbbbbbbb")
+        created = host.sync_requests.create_request()
+        changes: dict[str, object] = {
+            "from_instance_id": "ios#bbbbbbbbbbbb",
+            "max_seq": 0,
+            "tables": {},
+        }
+        assert lan.post("/sync/v1/changes", headers=b, json=changes).status_code == 200
+        assert host.sync_requests.current_status() == created
+        assert (
+            lan.get(
+                "/sync/v1/changes",
+                headers=a,
+                params={
+                    "client_instance_id": "ios#aaaaaaaaaaaa",
+                    "since_seq": 0,
+                },
+            ).status_code
+            == 200
+        )
+        request_clock.advance(90)
+        before = host.sync_requests.current_status()
+        assert before is not None
+        assert before.state == "syncing"
+        assert lan.post("/sync/v1/changes", headers=b, json=changes).status_code == 200
+        assert host.sync_requests.current_status() == before
+        request_clock.advance(31)
+        expired = host.sync_requests.current_status()
+        assert expired is not None
+        assert expired.state == "expired"
+
+
+def test_only_claimants_successful_blob_reads_renew_sync_wait(
+    tmp_path: Path,
+    request_clock: _MutableClock,
+) -> None:
+    with (
+        AppContainer.build(Settings.for_testing(tmp_path), clock=request_clock) as host,
+        TestClient(create_sync_app(host)) as lan,
+    ):
+        a = _pair(host, lan, "ios#aaaaaaaaaaaa")
+        b = _pair(host, lan, "ios#bbbbbbbbbbbb")
+        media = host.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-25",
+            data=b"test",
+            media_kind="audio",
+            ext="m4a",
+            mime_type="audio/mp4",
+        )
+        chunks = f"/sync/v1/blobs/{media.sha256}/chunks?offset=0&length=4"
+        requests = host.sync_requests
+        created = requests.create_request()
+        assert lan.get(chunks, headers=a).content == b"test"
+        assert requests.current_status() == created
+        offer = lan.get("/sync/v1/sync-requests/wait?timeout=0", headers=a)
+        assert offer.json()["request"]["request_id"] == created.request_id
+        request_clock.advance(100)
+        assert lan.get(chunks, headers=a).content == b"test"
+        request_clock.advance(100)
+        current = requests.current_status()
+        assert current is not None
+        assert current.state == "syncing"
+        assert lan.get(chunks, headers=b).content == b"test"
+        assert lan.get(chunks.replace("length=4", "length=0"), headers=a).is_error
+        assert requests.current_status() == current
+        request_clock.advance(21)
+        assert lan.get(chunks, headers=a).content == b"test"
+        expired = requests.current_status()
+        assert expired is not None
+        assert expired.state == "expired"
+
+
+def test_sync_revisions_publish_only_committed_rows_and_finalized_media(
+    tmp_path: Path,
+    request_clock: _MutableClock,
+) -> None:
+    with (
+        AppContainer.build(
+            Settings.for_testing(tmp_path / "host"), clock=request_clock, enable_diary_mirror=False
+        ) as host,
+        AppContainer.build(Settings.for_testing(tmp_path / "phone"), clock=request_clock) as phone,
+        TestClient(create_sync_app(host)) as lan,
+        TestClient(
+            create_http_app(host, allow_insecure_no_auth=True), base_url="http://127.0.0.1"
+        ) as local,
+    ):
+        a = _pair(host, lan, phone.instance_id)
+        data = b"test"
+        media = phone.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-25",
+            data=data,
+            media_kind="audio",
+            ext="m4a",
+            mime_type="audio/mp4",
+        )
+        day = "2026-12-25"
+        phone.diary_service.save_diary(
+            day, "test", expected=phone.diary_service.get_diary_snapshot(day).to_expected_version()
+        )
+        health = "/api/v1/health"
+        assert local.get(health).json()["sync_revisions"] == {}
+        batch = phone.sync_store.get_changes_page(0, host.instance_id, for_push=True).batch
+        with host.db.transaction() as conn:
+            conn.execute(
+                "CREATE TRIGGER fail_upload BEFORE INSERT ON media_attachments "
+                "BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END"
+            )
+        with pytest.raises(sqlite3.IntegrityError, match="fixture rollback"):
+            host.sync_engine.handle_push(batch)
+        assert local.get(health).json()["sync_revisions"] == {}
+        with host.db.transaction() as conn:
+            conn.execute("DROP TRIGGER fail_upload")
+        host.sync_engine.handle_push(batch)
+        assert local.get(health).json()["sync_revisions"] == {"diary": 1, "media": 1}
+        host.sync_engine.handle_push(batch)
+        assert local.get(health).json()["sync_revisions"] == {"diary": 1, "media": 1}
+
+        requests = host.sync_requests
+        created = requests.create_request()
+        url = f"/sync/v1/blobs/{media.sha256}"
+        assert lan.get(url + "/upload-offset", headers=a).status_code == 200
+        assert requests.current_status() == created
+        offer = lan.get("/sync/v1/sync-requests/wait?timeout=0", headers=a)
+        assert offer.json()["request"]["request_id"] == created.request_id
+        assert lan.post(url + "/finalize", headers=a).is_error
+        assert local.get(health).json()["sync_revisions"]["media"] == 1
+        request_clock.advance(100)
+        assert lan.put(url + "/chunks?offset=0", headers=a, content=data).status_code == 200
+        assert local.get(health).json()["sync_revisions"]["media"] == 1
+        request_clock.advance(100)
+        assert lan.post(url + "/finalize", headers=a).status_code == 200
+        assert local.get(health).json()["sync_revisions"] == {"diary": 1, "media": 2}
+        request_clock.advance(100)
+        current = requests.current_status()
+        assert current is not None
+        assert current.state == "syncing"
 
 
 def test_sync_request_requires_enabled_host_and_paired_peers(tmp_path: Path) -> None:

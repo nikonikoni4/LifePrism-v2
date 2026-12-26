@@ -345,11 +345,14 @@ class SyncRequests:
             req = self._current
             if req is None or req.request_id != payload.request_id:
                 raise NotFoundError("未找到对应的同步请求。", code="SYNC_REQUEST_NOT_FOUND")
+            # Only the watcher that received the offer can acknowledge it. A timed-out
+            # watcher may still report its outcome until a newer request supersedes it.
+            if req.peer_id != peer_id or not req.claimed_via_watcher:
+                raise ConflictError("该设备未领取此同步请求。", code="SYNC_REQUEST_NOT_CLAIMANT")
             current = self._evaluate_locked(req)
             if current.state in {"completed", "failed", "cancelled"}:
                 return current
 
-            req.peer_id = peer_id
             req.peer_name = peer_name
             if remote_ip is not None:
                 req.peer_ip = remote_ip
@@ -370,6 +373,15 @@ class SyncRequests:
                 req.error_detail = payload.error_detail or "手机端同步失败。请稍后重试"
             return self._evaluate_locked(req)
 
+    def observe_blob_activity(self, peer_id: str) -> None:
+        """Verified file transfers keep an existing request alive but never claim one."""
+        with self._lock:
+            req = self._current
+            if req is not None and req.peer_id == peer_id and req.state == "syncing":
+                now = time.monotonic()
+                if now < req.deadline_mono:
+                    req.deadline_mono = now + _SYNCING_INACTIVITY_TIMEOUT_SECONDS
+
     def observe_sync_traffic(
         self,
         *,
@@ -385,7 +397,7 @@ class SyncRequests:
             if req is None:
                 return
             current = self._evaluate_locked(req)
-            if current.state == "pending":
+            if current.state == "pending" and operation == "pull":
                 self._claim_pending_locked(
                     peer_id=peer_id,
                     peer_name=peer_name,
@@ -393,7 +405,7 @@ class SyncRequests:
                     via_watcher=False,
                 )
                 req.host_sync_seq = now_seq
-            elif current.state == "syncing":
+            elif current.state == "syncing" and req.peer_id == peer_id:
                 req.deadline_mono = max(
                     req.deadline_mono,
                     time.monotonic() + _SYNCING_INACTIVITY_TIMEOUT_SECONDS,
@@ -404,7 +416,6 @@ class SyncRequests:
                 if not req.claimed_via_watcher and operation == "push":
                     req.state = "completed"
                     req.completed_at = self._clock.now_utc()
-                    req.peer_id = peer_id
                     req.peer_name = peer_name
 
     def forget_peer(self, peer_id: str) -> None:

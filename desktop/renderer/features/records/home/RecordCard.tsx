@@ -29,6 +29,7 @@ function Photos({
   retry?: () => void;
 }) {
   const generation = useBackendStatusStore((s) => s.status.connectionGen);
+  const mediaRevision = useBackendStatusStore((s) => s.revisions.media ?? 0);
   if (!media) return <Loading failed={Boolean(failed)} retry={retry ?? (() => {})} />;
   const photos = recentPhotos(items, media);
   if (!photos.length) return <p className="lp-sub">这段时间没有照片</p>;
@@ -36,7 +37,7 @@ function Photos({
     <div className="photo-grid">
       {photos.map((photo, i) => (
         <img
-          key={photo.id}
+          key={photo.id + ':' + mediaRevision}
           src={buildMediaContentUrl(generation, photo.id)}
           alt={'记录照片 ' + (i + 1)}
           loading="lazy"
@@ -68,6 +69,7 @@ export function RecordCard({
   configure: () => void;
 }) {
   const generation = useBackendStatusStore((s) => s.status.connectionGen);
+  const mediaRevision = useBackendStatusStore((s) => s.revisions.media ?? 0);
   const items = useMemo(
     () => (type && config ? recordsInRange(entries, type, config, today) : []),
     [type, config, entries, today],
@@ -201,6 +203,7 @@ export function RecordCard({
       <div className="record-cover-body">
         <img
           className="record-cover-bg"
+          key={coverPhoto.id + ':' + mediaRevision}
           src={buildMediaContentUrl(generation, coverPhoto.id)}
           alt={type.name + '最新照片'}
           loading="lazy"
@@ -231,6 +234,7 @@ export function RecordCard({
       <div className="note-layout">
         <div className="record-left-cover">
           <img
+            key={coverPhoto.id + ':' + mediaRevision}
             src={buildMediaContentUrl(generation, coverPhoto.id)}
             alt={type.name + '最新照片'}
             loading="lazy"
@@ -292,6 +296,7 @@ export function RecordCard({
           </div>
           <div className="record-body-thumb">
             <img
+              key={coverPhoto.id + ':' + mediaRevision}
               src={buildMediaContentUrl(generation, coverPhoto.id)}
               alt={type.name + '配图'}
               loading="lazy"

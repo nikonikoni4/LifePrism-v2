@@ -265,7 +265,7 @@ struct SyncAndPairingView: View {
                 if let summary = store.lastSyncSummary {
                     Text(Self.syncSummaryText(summary))
                         .font(.caption)
-                        .foregroundStyle(summary.converged && summary.blobsSkippedMissing == 0 ? palette.mute : palette.warning)
+                        .foregroundStyle(summary.isComplete ? palette.mute : palette.warning)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 14)

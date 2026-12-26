@@ -100,6 +100,7 @@ class HealthResponse(BaseModel):
     status: str
     instance_id: str
     current_sync_seq: int
+    sync_revisions: dict[str, int] = Field(default_factory=dict)
     registered_tables: list[str]
     mirror_enabled: bool
     mirror_pending_count: int = 0

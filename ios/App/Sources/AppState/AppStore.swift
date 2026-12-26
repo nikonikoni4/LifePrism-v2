@@ -1275,7 +1275,7 @@ final class AppStore: ObservableObject {
                     + "blobs_down=\(summary.blobsDownloaded), blobs_up=\(summary.blobsUploaded), "
                     + "blobs_missing=\(summary.blobsSkippedMissing), stop=\(summary.stopReason.rawValue), converged=\(summary.converged)"
                 )
-                self.showToast(summary.converged ? "同步完成" : "已保存部分进度，请再次同步")
+                self.showToast(summary.isComplete ? "同步完成" : "已保存部分进度，请再次同步")
                 return .succeeded(summary)
             } catch is CancellationError {
                 await self.notifyLocalMutation(blobsChanged: true)

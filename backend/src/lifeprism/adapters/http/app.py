@@ -222,6 +222,7 @@ def create_http_app(
             status="ok",
             instance_id=str(app_container.instance_id),
             current_sync_seq=app_container.sync_engine.hello().current_sync_seq,
+            sync_revisions=app_container.sync_revisions.snapshot(),
             registered_tables=sorted(app_container.sync_store.registered_tables),
             mirror_enabled=app_container.diary_mirror is not None,
             mirror_pending_count=mirror_health.pending_count,

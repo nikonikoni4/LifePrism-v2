@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ExpandableText } from '@renderer/shared/ui/ExpandableText';
 import {
   Archive,
@@ -36,27 +36,34 @@ export const CommitmentsPage: React.FC<PageComponentProps<'mindspace.commitments
   const [formValueLabel, setFormValueLabel] = useState('');
   const [formAction, setFormAction] = useState('');
 
+  const revision = useBackendStatusStore((s) => (s.revisions.values ?? 0) + (s.revisions.commitments ?? 0));
+  const version = `${backendStatus.connectionGen}:${backendStatus.instanceId}:${revision}`;
+  const latest = useRef<{ version: string } | null>(null);
   const fetchData = useCallback(async () => {
+    const request = { version };
+    latest.current = request;
     try {
       const [cmtRes, universe] = await Promise.all([
         commitmentsApi.list(),
         valuesApi.getUniverse(),
       ]);
+      if (latest.current !== request) return;
       setCommitments(cmtRes.items);
       setValueOptions(universe.values.map((v) => v.keyword));
       setError(null);
     } catch (e) {
+      if (latest.current !== request) return;
       setError(e instanceof Error ? e.message : '数据加载失败');
     } finally {
-      setLoading(false);
+      if (latest.current === request) setLoading(false);
     }
-  }, []);
+  }, [version]);
 
+  const editing = Boolean(editingId || isAdding || submitting);
   useEffect(() => {
-    if (backendStatus.state === 'ready') {
-      void fetchData();
-    }
-  }, [backendStatus.state, backendStatus.connectionGen, fetchData]);
+    if (backendStatus.state !== 'ready') latest.current = null;
+    else if (!editing && latest.current?.version !== version) void fetchData();
+  }, [backendStatus.state, fetchData, version, editing]);
 
   useEffect(() => {
     if (!error) return;

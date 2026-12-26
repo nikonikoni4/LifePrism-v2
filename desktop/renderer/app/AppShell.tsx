@@ -12,6 +12,7 @@ import type { PageNavContext } from '@renderer/shared/navigation';
 import { ErrorBoundary } from '@renderer/shared/ui/ErrorBoundary';
 import { appCatalog } from './catalog';
 import { ChatFrame } from './ChatFrame';
+import { useIncomingSync } from './useIncomingSync';
 import {
   createNavStore,
   getActiveVisit,
@@ -25,6 +26,7 @@ export const AppShell: React.FC = () => {
   const queryClient = useQueryClient();
   const status = useBackendStatusStore((s) => s.status);
   const setStatus = useBackendStatusStore((s) => s.setStatus);
+  useIncomingSync(status);
   const prevInstanceIdRef = useRef<string | null>(null);
   const [chatInstance, setChatInstance] = useState(0);
 

@@ -2241,6 +2241,10 @@ export interface components {
             registered_tables: string[];
             /** Status */
             status: string;
+            /** Sync Revisions */
+            sync_revisions?: {
+                [key: string]: number;
+            };
         };
         /** ManualLabel */
         ManualLabel: {

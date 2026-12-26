@@ -240,6 +240,22 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
 }
 
 final class SyncEngineAndAllContextsTests: XCTestCase {
+    func testCompletionRequiresConvergenceAndNoMissingBlobs() {
+        func summary(converged: Bool, missing: Int) -> SyncSummary {
+            SyncSummary(
+                peerInstanceId: "peer", rounds: 1, pulledRows: 1, localMutated: 1,
+                pushedRows: 0, remoteMutated: 0, blobsDownloaded: 0, blobsUploaded: 0,
+                bytesDownloaded: 0, bytesUploaded: 0, blobsSkippedMissing: missing,
+                converged: converged
+            )
+        }
+        XCTAssertTrue(summary(converged: true, missing: 0).isComplete)
+        XCTAssertFalse(summary(converged: false, missing: 0).isComplete)
+        let incomplete = summary(converged: true, missing: 1)
+        XCTAssertTrue(incomplete.converged)
+        XCTAssertFalse(incomplete.isComplete)
+    }
+
     private func makeNode(
         prefix: String,
         clock: MutableClock,

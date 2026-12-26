@@ -535,7 +535,7 @@ def create_sync_app(
         )
         app_container.pairing_service.record_peer_activity(
             peer.peer_id,
-            kind="sync" if body.status == "completed" else "other",
+            kind="sync" if status.state == "completed" else "other",
             remote_ip=remote_ip,
         )
         return status
@@ -625,17 +625,18 @@ def create_sync_app(
 
     @app.post("/sync/v1/blobs/missing", response_model=MissingBlobsResponse)
     def missing_blobs(
-        _peer: AuthPeerDep,
+        peer: AuthPeerDep,
         body: MissingBlobsRequest,
         app_container: ContainerDep,
     ) -> MissingBlobsResponse:
         missing = app_container.sync_engine.missing_blobs([Sha256Hex(s) for s in body.sha256_list])
+        app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return MissingBlobsResponse(missing=[str(s) for s in missing])
 
     @app.get("/sync/v1/blobs/{sha256}/chunks")
     def download_blob_chunk(
         sha256: str,
-        _peer: AuthPeerDep,
+        peer: AuthPeerDep,
         app_container: ContainerDep,
         offset: Annotated[int, Query()],
         length: Annotated[int, Query()],
@@ -647,6 +648,7 @@ def create_sync_app(
         )
         if chunk is None:
             raise NotFoundError(f"Sync blob not found or inactive: {sha256}", code="BLOB_NOT_FOUND")
+        app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return Response(
             content=chunk.data,
             media_type="application/octet-stream",
@@ -662,17 +664,18 @@ def create_sync_app(
     @app.get("/sync/v1/blobs/{sha256}/upload-offset", response_model=BlobUploadOffsetResponse)
     def blob_upload_offset(
         sha256: str,
-        _peer: AuthPeerDep,
+        peer: AuthPeerDep,
         app_container: ContainerDep,
     ) -> BlobUploadOffsetResponse:
         offset = app_container.sync_engine.blob_upload_offset(Sha256Hex(sha256))
+        app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return BlobUploadOffsetResponse(sha256=sha256, offset=offset)
 
     @app.put("/sync/v1/blobs/{sha256}/chunks", response_model=BlobChunkAckResponse)
     async def upload_blob_chunk(
         sha256: str,
         request: Request,
-        _peer: AuthPeerDep,
+        peer: AuthPeerDep,
         app_container: ContainerDep,
         offset: Annotated[int, Query()],
         content_length: Annotated[str | None, Header(alias="content-length")] = None,
@@ -712,15 +715,17 @@ def create_sync_app(
             offset=offset,
             data=buf,
         )
+        app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return BlobChunkAckResponse(sha256=sha256, next_offset=next_offset)
 
     @app.post("/sync/v1/blobs/{sha256}/finalize", response_model=BlobFinalizeResponse)
     def finalize_blob_upload(
         sha256: str,
-        _peer: AuthPeerDep,
+        peer: AuthPeerDep,
         app_container: ContainerDep,
     ) -> BlobFinalizeResponse:
         committed = app_container.sync_engine.finalize_blob_upload(Sha256Hex(sha256))
+        app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return BlobFinalizeResponse(sha256=str(committed), committed=True)
 
     return app

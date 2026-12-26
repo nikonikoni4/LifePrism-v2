@@ -16,7 +16,7 @@ import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Panel, Row, Switch, Load, Modal, message } from './parts';
 import type { ShellProps } from './System';
 import { ProviderTransfer } from './ProviderTransfer';
-import { formatSyncSummary, useSyncControl } from './useSyncControl';
+import { useSyncControl } from './useSyncControl';
 
 const time = (s: string) => new Date(s).toLocaleString('zh-CN', { hour12: false });
 
@@ -99,6 +99,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
     chosenAddress: chosen,
     hasPairedPeers,
     syncRequest,
+    notice,
     isSyncInFlight,
     problem,
     setProblem,
@@ -137,7 +138,6 @@ export function Sync({ shell, update, busy }: ShellProps) {
     });
   }
 
-  const syncSummaryText = syncRequest ? formatSyncSummary(syncRequest) : null;
   const canSync = Boolean(data?.enabled && hasPairedPeers && !loading && !busy && !testing);
 
   return (
@@ -148,15 +148,15 @@ export function Sync({ shell, update, busy }: ShellProps) {
           <p>用 iPhone 扫描二维码即可完成局域网配对与加密同步。</p>
         </div>
         <div className="flex">
-          {isSyncInFlight ? (
+          {notice?.action ? (
             <button disabled={loading || busy} onClick={() => void handleCancelSync()}>
               <XCircle />
-              取消同步
+              {notice.action}
             </button>
           ) : (
             <button
               className={hasPairedPeers ? 'primary' : undefined}
-              disabled={!canSync}
+              disabled={!canSync || isSyncInFlight}
               title={
                 !data?.enabled
                   ? '请先开启局域网同步服务'
@@ -220,65 +220,29 @@ export function Sync({ shell, update, busy }: ShellProps) {
         {host.error && <Load error={host.error} />}
         {data?.error_detail && <p className="danger">{data.error_detail}</p>}
 
-        {syncRequest && syncRequest.state !== 'cancelled' && (
+        {syncRequest && notice && (
           <div className="row" role="status">
             <div className="flex" style={{ alignItems: 'flex-start' }}>
-              {syncRequest.state === 'completed' ? (
+              {notice.tone === 'ok' ? (
                 <CheckCircle2 className="green" />
-              ) : syncRequest.state === 'failed' ? (
+              ) : notice.tone === 'error' ? (
                 <XCircle className="danger" />
-              ) : syncRequest.state === 'expired' ? (
+              ) : notice.tone === 'warn' ? (
                 <AlertTriangle style={{ color: '#b4690e' }} />
               ) : (
                 <Clock style={{ color: 'var(--blue)' }} />
               )}
               <div>
-                {syncRequest.state === 'pending' ? (
-                  <>
-                    <h3>
-                      正在等待手机响应同步（剩余 {syncRequest.remaining_seconds} 秒）
-                    </h3>
-                    <p>
-                      请在 iPhone 打开 LifePrism，连接后将自动开始双向同步。
-                    </p>
-                  </>
-                ) : syncRequest.state === 'syncing' ? (
-                  <>
-                    <h3>
-                      正在与 {syncRequest.peer_name ?? '手机'} 同步…
-                    </h3>
-                    <p>手机已接单并正在双向同步数据与媒体附件，请保持应用在前台。</p>
-                  </>
-                ) : syncRequest.state === 'completed' ? (
-                  <>
-                    <h3 className="green">同步完成</h3>
-                    <p>
-                      {syncRequest.peer_name ? `${syncRequest.peer_name} · ` : ''}
-                      {syncSummaryText ?? '两端数据已同步'}
-                      {syncRequest.completed_at ? `（${time(syncRequest.completed_at)}）` : ''}
-                    </p>
-                  </>
-                ) : syncRequest.state === 'failed' ? (
-                  <>
-                    <h3 className="danger">同步未完成</h3>
-                    <p>{syncRequest.error_detail || '手机端同步失败，请稍后重试。'}</p>
-                  </>
-                ) : (
-                  <>
-                    <h3 style={{ color: '#9a5b0c' }}>未收到手机同步响应</h3>
-                    <p>
-                      {syncRequest.error_detail ||
-                        '等待超时，尚未收到手机连接。请确认 iPhone 已打开 LifePrism 且与电脑在同一 Wi-Fi 后重试。'}
-                    </p>
-                  </>
-                )}
+                <h3 className={notice.tone === 'ok' ? 'green' : notice.tone === 'error' ? 'danger' : undefined}>
+                  {notice.label}
+                </h3>
+                <p>
+                  {syncRequest.state === 'completed' && syncRequest.peer_name && `${syncRequest.peer_name} · `}
+                  {notice.detail}
+                  {syncRequest.completed_at && `（${time(syncRequest.completed_at)}）`}
+                </p>
               </div>
             </div>
-            {(syncRequest.state === 'pending' || syncRequest.state === 'syncing') && (
-              <button className="plain sub" onClick={() => void handleCancelSync()}>
-                取消同步
-              </button>
-            )}
           </div>
         )}
 

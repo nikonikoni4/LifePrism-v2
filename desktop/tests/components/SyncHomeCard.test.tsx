@@ -19,7 +19,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountHomeWithSync(size: 's' | 'm' = 's') {
+function mountHomeWithSync(size: 's' | 'm' = 's', converged: boolean | null = true) {
   let reqState: 'none' | 'pending' | 'completed' | 'cancelled' = 'none';
   const settings = vi.fn(async (raw: SettingsCommand) => {
     const cmd = settingsCommand.parse(raw);
@@ -89,13 +89,13 @@ function mountHomeWithSync(size: 's' | 'm' = 's') {
         peer_ip: '192.168.1.55',
         completed_at: reqState === 'completed' ? '2026-12-25T12:00:02.000000Z' : null,
         summary:
-          reqState === 'completed'
+          reqState === 'completed' && converged !== null
             ? {
                 pulled_rows: 2,
                 pushed_rows: 1,
                 blobs_downloaded: 0,
                 blobs_uploaded: 0,
-                converged: true,
+                converged,
               }
             : null,
         error_detail: null,
@@ -188,12 +188,13 @@ describe('Home Sync & Connection widget (settings.sync)', () => {
 
     // Trigger sync from the same home widget and verify cancel + completion.
     fireEvent.click(syncBtn);
-    expect(await screen.findByRole('button', { name: /取消同步/ })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: '取消请求' })).toBeInTheDocument();
     expect(settings).toHaveBeenCalledWith({ kind: 'requestSync' });
 
     setReqState('completed');
-    expect(await screen.findByText('同步完成', {}, { timeout: 3000 })).toBeInTheDocument();
-    expect(screen.getByText('拉取 2 · 推送 1')).toBeInTheDocument();
+    expect(await screen.findByText('记录已同步', {}, { timeout: 3000 })).toBeInTheDocument();
+    expect(screen.getByText(/拉取 2 · 推送 1/)).toBeInTheDocument();
+    expect(screen.getByText(/附件状态请在手机确认/)).toBeInTheDocument();
 
     // Jump directly to Settings -> 设备与同步 tab.
     fireEvent.click(screen.getByRole('button', { name: '打开设备同步' }));
@@ -201,6 +202,18 @@ describe('Home Sync & Connection widget (settings.sync)', () => {
       targetId: 'settings.home',
       params: { tab: 'sync' },
     });
+  });
+
+  it.each([
+    { converged: false, label: '同步尚未收敛' },
+    { converged: null, label: '检测到同步活动' },
+  ])('shows $label for a partial or missing receipt', async ({ converged, label }) => {
+    const { setReqState } = mountHomeWithSync('s', converged);
+    fireEvent.click(await screen.findByRole('button', { name: /立即同步/ }));
+    await screen.findByRole('button', { name: '取消请求' });
+    setReqState('completed');
+    expect(await screen.findByText(label, {}, { timeout: 3000 })).toHaveClass('warn');
+    expect(screen.queryByText(/同步完成|两端数据已同步|记录已同步/)).not.toBeInTheDocument();
   });
 
   it('renders recent sync history column in wide (m) card mode', async () => {

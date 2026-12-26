@@ -205,6 +205,7 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
   onDraggingFilesChange,
 }) => {
   const status = useBackendStatusStore((s) => s.status);
+  const mediaRevision = useBackendStatusStore((s) => s.revisions.media);
   const useQueryFallback = preloadedItems === undefined;
   const queryResult = useOwnerMedia(ownerType, ownerId, { enabled: useQueryFallback });
   const items = preloadedItems ?? queryResult.data ?? [];
@@ -225,7 +226,7 @@ export const MediaStrip: React.FC<MediaStripProps> = ({
   // Clear transient broken-media markers when backend connection generation updates or owner changes (P2-06).
   useEffect(() => {
     setBrokenIds({});
-  }, [status.connectionGen, ownerType, ownerId]);
+  }, [status.connectionGen, ownerType, ownerId, mediaRevision]);
 
   useEffect(() => {
     if (!statusNotice) return;

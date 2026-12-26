@@ -52,24 +52,31 @@ export const ValuesPage: React.FC<PageComponentProps<'mindspace.values'>> = ({ n
   const [hoveredValueId, setHoveredValueId] = useState<string | null>(null);
   const [hoveredScenarioId, setHoveredScenarioId] = useState<string | null>(null);
 
+  const revision = useBackendStatusStore((s) => s.revisions.values ?? 0);
+  const version = `${backendStatus.connectionGen}:${backendStatus.instanceId}:${revision}`;
+  const latest = useRef<{ version: string } | null>(null);
   const loadUniverse = useCallback(async () => {
+    const request = { version };
+    latest.current = request;
     try {
       const data = await valuesApi.getUniverse();
+      if (latest.current !== request) return;
       setValues(data.values);
       setFilaments(data.filaments);
       setError(null);
     } catch (err) {
+      if (latest.current !== request) return;
       setError(err instanceof Error ? err.message : '加载价值场失败');
     } finally {
-      setLoading(false);
+      if (latest.current === request) setLoading(false);
     }
-  }, []);
+  }, [version]);
 
+  const editing = Boolean(modalMode || submitting);
   useEffect(() => {
-    if (backendStatus.state === 'ready') {
-      void loadUniverse();
-    }
-  }, [backendStatus.state, backendStatus.connectionGen, loadUniverse]);
+    if (backendStatus.state !== 'ready') latest.current = null;
+    else if (!editing && latest.current?.version !== version) void loadUniverse();
+  }, [backendStatus.state, loadUniverse, version, editing]);
 
   const depth = deriveDepthLayer(activeValueId, activeScenarioId);
 

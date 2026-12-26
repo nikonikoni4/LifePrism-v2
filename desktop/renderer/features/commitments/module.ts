@@ -5,6 +5,13 @@ const LazyCommitmentsPage = lazy(() => import('./CommitmentsPage'));
 
 export const commitmentsModule: ModuleDeclaration = {
   moduleId: 'commitments',
+  lifecycle: {
+    onDataChanged(event, client) {
+      if (event.scope === 'commitments') {
+        void client.invalidateQueries({ queryKey: ['commitments', event.instanceId] });
+      }
+    },
+  },
   targets: [
     {
       targetId: 'mindspace.commitments',

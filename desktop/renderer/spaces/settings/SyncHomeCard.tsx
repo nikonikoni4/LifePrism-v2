@@ -1,14 +1,14 @@
 import { Activity, RefreshCw, X } from 'lucide-react';
 import type { CardProps } from '@renderer/shared/widgets';
 import { Loading, clock } from '@renderer/shared/ui/Summary';
-import { formatSyncSummary, useSyncControl } from './useSyncControl';
+import { useSyncControl } from './useSyncControl';
 
 function resolveStatus(ctrl: ReturnType<typeof useSyncControl>): {
-  tone: 'ok' | 'busy' | 'warn' | 'idle';
+  tone: 'ok' | 'busy' | 'warn' | 'idle' | 'error';
   label: string;
   detail: string;
 } {
-  const { hostData, hasPairedPeers, onlinePeers, syncRequest, testing, probe, waitState, peerTimedOut } =
+  const { hostData, hasPairedPeers, onlinePeers, notice, testing, probe, waitState, peerTimedOut } =
     ctrl;
 
   if (!hostData?.enabled) {
@@ -27,20 +27,7 @@ function resolveStatus(ctrl: ReturnType<typeof useSyncControl>): {
     }
     return { tone: 'idle', label: '尚未配对手机', detail: '扫码配对后可一键双向同步' };
   }
-  if (syncRequest?.state === 'syncing') {
-    return {
-      tone: 'busy',
-      label: `正在与 ${syncRequest.peer_name ?? '手机'} 同步…`,
-      detail: '请保持手机端 LifePrism 在前台',
-    };
-  }
-  if (syncRequest?.state === 'pending') {
-    return {
-      tone: 'busy',
-      label: `等待手机响应（${syncRequest.remaining_seconds} 秒）`,
-      detail: '打开 iPhone 上的 LifePrism 将自动同步',
-    };
-  }
+  if (notice?.action) return notice;
   if (testing) {
     return { tone: 'busy', label: '正在检测连接…', detail: '核验本机服务与手机可达性' };
   }
@@ -49,20 +36,6 @@ function resolveStatus(ctrl: ReturnType<typeof useSyncControl>): {
       tone: 'busy',
       label: `等待手机握手（${waitState.secondsLeft} 秒）`,
       detail: '请确认 iPhone 已打开 LifePrism',
-    };
-  }
-  if (syncRequest?.state === 'failed') {
-    return {
-      tone: 'warn',
-      label: '同步未完成',
-      detail: syncRequest.error_detail || '请检查手机网络后重试',
-    };
-  }
-  if (syncRequest?.state === 'expired') {
-    return {
-      tone: 'warn',
-      label: '未收到手机同步响应',
-      detail: '请确认手机已打开 LifePrism 且在同一 Wi-Fi',
     };
   }
   if (probe?.stage === 'host_failed') {
@@ -82,14 +55,7 @@ function resolveStatus(ctrl: ReturnType<typeof useSyncControl>): {
       detail: `${probe.verifiedPeerName ?? '手机'}${probe.verifiedPeerIp ? ` · ${probe.verifiedPeerIp}` : ''}`,
     };
   }
-  if (syncRequest?.state === 'completed') {
-    const summary = formatSyncSummary(syncRequest);
-    return {
-      tone: 'ok',
-      label: '同步完成',
-      detail: summary ?? '两端数据已同步',
-    };
-  }
+  if (notice) return notice;
   if (onlinePeers.length > 0) {
     return {
       tone: 'ok',
@@ -132,6 +98,7 @@ function SyncHomeBody({
   }
 
   const status = resolveStatus(ctrl);
+  const tone = status.tone === 'error' ? 'warn' : status.tone;
   const canSync = Boolean(
     ctrl.hostData?.enabled && ctrl.hasPairedPeers && !ctrl.testing && !ctrl.waitState,
   );
@@ -142,15 +109,15 @@ function SyncHomeBody({
       <RefreshCw className="lp-i" />
       {ctrl.hostData?.enabled ? '扫码配对' : '前往开启'}
     </button>
-  ) : ctrl.isSyncInFlight ? (
+  ) : ctrl.notice?.action ? (
     <button className="lp-pill lp-sync-cancel" onClick={() => void ctrl.handleCancelSync()}>
       <X className="lp-i" />
-      取消同步
+      {ctrl.notice.action}
     </button>
   ) : (
     <button
       className="lp-pill lp-primary"
-      disabled={!canSync}
+      disabled={!canSync || ctrl.isSyncInFlight}
       onClick={() => void ctrl.handleRequestSync()}
     >
       <RefreshCw className="lp-i" />
@@ -178,8 +145,8 @@ function SyncHomeBody({
     <div className="lp-sync-card">
       <div className="lp-sync-main">
         <div className="lp-sync-status">
-          <i className={'lp-sync-dot ' + status.tone} aria-hidden="true" />
-          <strong className={status.tone === 'ok' ? 'ok' : status.tone === 'warn' ? 'warn' : ''}>
+          <i className={'lp-sync-dot ' + tone} aria-hidden="true" />
+          <strong className={tone === 'ok' || tone === 'warn' ? tone : ''}>
             {status.label}
           </strong>
         </div>

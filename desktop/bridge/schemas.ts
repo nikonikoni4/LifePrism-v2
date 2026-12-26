@@ -350,6 +350,7 @@ export const backendHealthResponseSchema = z.object({
   status: z.string().min(1),
   instance_id: instanceIdSchema,
   current_sync_seq: safeNonNegIntSchema,
+  sync_revisions: z.record(z.string(), safeNonNegIntSchema).default({}),
   registered_tables: z.array(z.string()),
   mirror_enabled: z.boolean(),
   mirror_pending_count: safeNonNegIntSchema,

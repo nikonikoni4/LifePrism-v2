@@ -242,6 +242,9 @@ public struct BlobSyncSummary: Sendable, Equatable {
 }
 
 public struct SyncSummary: Sendable, Equatable {
+    /// The peer receipt reports row convergence separately from local file availability.
+    public var isComplete: Bool { converged && blobsSkippedMissing == 0 }
+
     public let peerInstanceId: String
     public let rounds: Int
     public let pulledRows: Int

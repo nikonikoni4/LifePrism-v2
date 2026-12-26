@@ -8,6 +8,7 @@ import { message, useSettings } from './parts';
 const PEER_VERIFY_WAIT_SECONDS = 15;
 const PEER_VERIFY_POLL_MS = 1200;
 const SYNC_REQUEST_POLL_MS = 1000;
+const LATE_RECEIPT_POLL_MS = 10_000;
 
 export function findFreshHandshakePeer(
   list: Results['peers'],
@@ -36,15 +37,52 @@ export function findFreshHandshakePeer(
   return null;
 }
 
-export function formatSyncSummary(status: SyncRequestStatus): string | null {
-  const s = status.summary;
-  if (!s) return null;
-  const parts: string[] = [];
-  parts.push(`拉取 ${s.pulled_rows}`);
-  parts.push(`推送 ${s.pushed_rows}`);
-  const blobs = s.blobs_downloaded + s.blobs_uploaded;
-  if (blobs > 0) parts.push(`附件 ${blobs}`);
-  return parts.join(' · ');
+type SyncNotice = {
+  tone: 'ok' | 'warn' | 'idle' | 'busy' | 'error';
+  label: string;
+  detail: string;
+  action?: '取消请求' | '停止等待';
+};
+
+function describeRequest(status: SyncRequestStatus): SyncNotice {
+  switch (status.state) {
+    case 'pending':
+      return {
+        tone: 'busy',
+        label: `正在等待手机响应同步（剩余 ${status.remaining_seconds} 秒）`,
+        detail: '打开 iPhone 上的 LifePrism，连接后将自动同步。',
+        action: '取消请求',
+      };
+    case 'syncing':
+      return {
+        tone: 'busy',
+        label: `正在与 ${status.peer_name ?? '手机'} 同步…`,
+        detail: '请保持手机应用在前台。停止等待后，手机可能仍在同步。',
+        action: '停止等待',
+      };
+    case 'cancelled':
+      return status.peer_id
+        ? { tone: 'idle', label: '已停止等待', detail: '手机可能仍在同步，请在手机上查看进度。' }
+        : { tone: 'idle', label: '已取消同步请求', detail: '手机尚未接收此次请求。' };
+    case 'expired':
+      return status.peer_id
+        ? { tone: 'warn', label: '等待同步结果超时', detail: '手机可能仍在同步，收到结果后将自动更新。' }
+        : { tone: 'warn', label: '未收到手机同步响应', detail: '请确认手机已打开应用且与电脑连接同一 Wi-Fi。' };
+    case 'failed':
+      return { tone: 'error', label: '同步未完成', detail: status.error_detail || '请检查手机网络后重试。' };
+    case 'completed': {
+      // A legacy push proves activity only. Even explicit convergence covers rows, not files.
+      const s = status.summary;
+      if (!s || typeof s.converged !== 'boolean') {
+        return { tone: 'warn', label: '检测到同步活动', detail: '缺少手机回执，结果待确认。' };
+      }
+      const blobs = s.blobs_downloaded + s.blobs_uploaded;
+      const counts = `拉取 ${s.pulled_rows} · 推送 ${s.pushed_rows}${blobs > 0 ? ` · 附件 ${blobs}` : ''}`;
+      return s.converged
+        ? { tone: 'ok', label: '记录已同步', detail: `${counts}。附件状态请在手机确认。` }
+        : { tone: 'warn', label: '同步尚未收敛', detail: `已保存部分进度，请再次同步。${counts}` };
+    }
+  }
 }
 
 export function latestPeerSyncAt(
@@ -88,8 +126,10 @@ export function useSyncControl(preferredAddress?: string) {
     retry: false,
     refetchOnWindowFocus: true,
     refetchInterval: (query) => {
-      const state = query.state.data?.state;
-      return state === 'pending' || state === 'syncing' ? SYNC_REQUEST_POLL_MS : false;
+      const status = query.state.data;
+      if (status?.state === 'pending' || status?.state === 'syncing') return SYNC_REQUEST_POLL_MS;
+      // An accepted request can still receive its phone's completion after timing out.
+      return status?.state === 'expired' && status.peer_id ? LATE_RECEIPT_POLL_MS : false;
     },
   });
 
@@ -114,31 +154,20 @@ export function useSyncControl(preferredAddress?: string) {
   const onlinePeers = activePeers.filter((p) => p.is_online);
   const hasPairedPeers = activePeers.length > 0;
   const syncRequest = syncReqQuery.data ?? null;
+  const notice = syncRequest && describeRequest(syncRequest);
   const isSyncInFlight =
     requestingSync || syncRequest?.state === 'pending' || syncRequest?.state === 'syncing';
   const lastSyncAt = latestPeerSyncAt(peers.data, history.data);
 
-  // When a Windows-triggered sync completes, refresh business queries so Home/pages update live.
+  // Business data subscriptions live at application scope.
   useEffect(() => {
     if (!syncRequest || syncRequest.state !== 'completed') return;
     if (handledCompleteIdRef.current === syncRequest.request_id) return;
     handledCompleteIdRef.current = syncRequest.request_id;
-    const keys = [
-      ['diary'],
-      ['mood'],
-      ['records'],
-      ['values'],
-      ['commitments'],
-      ['timeBlocks'],
-      ['activity'],
-      ['settings', 'peers'],
-      ['settings', 'history'],
-      ['settings', 'host'],
-    ];
-    for (const queryKey of keys) {
-      void queryClient.invalidateQueries({ queryKey });
+    for (const kind of ['peers', 'history', 'host']) {
+      void queryClient.invalidateQueries({ queryKey: ['settings', kind, backendStatus.connectionGen] });
     }
-  }, [queryClient, syncRequest]);
+  }, [queryClient, syncRequest, backendStatus.connectionGen]);
 
   // 15s peer handshake wait loop after local host self-check passes.
   useEffect(() => {
@@ -275,6 +304,7 @@ export function useSyncControl(preferredAddress?: string) {
     onlinePeers,
     hasPairedPeers,
     syncRequest,
+    notice,
     isSyncInFlight,
     lastSyncAt,
     problem,

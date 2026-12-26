@@ -1,6 +1,6 @@
 import { lazy } from 'react';
 import type { ModuleDeclaration } from '@renderer/shared/navigation';
-import { invalidateDiaryQueries } from './api';
+import { diaryKeys, invalidateDiaryQueries } from './api';
 import { windowDiarySessionRegistry } from './editorSession';
 import { extension, reportViews } from '@renderer/shared/widgets';
 import { BookOpen } from 'lucide-react';
@@ -45,6 +45,9 @@ export const diaryModule: ModuleDeclaration = {
     onDataChanged: (event, queryClient) => {
       if (event.scope === 'diary' || event.scope === 'conflicts' || event.scope === 'mirror') {
         invalidateDiaryQueries(queryClient, event.instanceId, event.dates);
+        if (event.scope === 'diary' && !event.dates?.length) {
+          void queryClient.invalidateQueries({ queryKey: diaryKeys.snapshotPrefix(event.instanceId) });
+        }
       }
     },
     onInstanceChanging: (nextInstanceId) =>

@@ -342,6 +342,63 @@ it('triggers Windows immediate sync, displays live completion summary, and suppo
 
   // Simulate iOS finishing sync on next poll tick.
   reqState = 'completed';
-  expect(await screen.findByText('同步完成', {}, { timeout: 3000 })).toBeInTheDocument();
+  expect(await screen.findByText('记录已同步', {}, { timeout: 3000 })).toBeInTheDocument();
   expect(screen.getByText(/拉取 3 · 推送 1/)).toBeInTheDocument();
+  expect(screen.getByText(/附件状态请在手机确认/)).toBeInTheDocument();
+});
+
+const partial = {
+  pulled_rows: 2,
+  pushed_rows: 1,
+  blobs_downloaded: 0,
+  blobs_uploaded: 2,
+  converged: false,
+};
+
+it.each([
+  { summary: partial, label: '同步尚未收敛', detail: /请再次同步/ },
+  { summary: null, label: '检测到同步活动', detail: /结果待确认/ },
+])('distinguishes $label from a successful sync receipt', async ({ summary, label, detail }) => {
+  mountSync(true, {
+    syncRequestOverride: () => ({ request_id: 'r', state: 'completed', summary }),
+  });
+  expect(await screen.findByText(label)).not.toHaveClass('green');
+  expect(screen.getByText(detail)).toBeInTheDocument();
+  expect(screen.queryByText(/同步完成|两端数据已同步|记录已同步/)).not.toBeInTheDocument();
+});
+
+it.each([
+  { state: 'pending', peer_id: null, action: '取消请求', result: '已取消同步请求' },
+  { state: 'syncing', peer_id: 'phone', action: '停止等待', result: '已停止等待' },
+])('offers $action for a $state request', async ({ state, peer_id, action, result }) => {
+  let cancelled = false;
+  mountSync(true, {
+    syncRequestOverride: (kind) => {
+      if (kind === 'cancelSyncRequest') cancelled = true;
+      return { request_id: 'r', state: cancelled ? 'cancelled' : state, peer_id };
+    },
+  });
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+  expect(await screen.findByText(result)).toBeInTheDocument();
+  if (peer_id) expect(screen.getByText(/手机可能仍在同步/)).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith({ kind: 'cancelSyncRequest' });
+});
+
+it('checks for a late receipt after an accepted request times out', async () => {
+  vi.useFakeTimers();
+  let finished = false;
+  mountSync(true, {
+    syncRequestOverride: () => ({
+      request_id: 'r',
+      peer_id: 'phone',
+      state: finished ? 'completed' : 'expired',
+      summary: finished ? { ...partial, converged: true } : null,
+    }),
+  });
+  await act(() => vi.advanceTimersByTimeAsync(100));
+  expect(screen.getByText('等待同步结果超时')).toBeInTheDocument();
+  finished = true;
+  await act(() => vi.advanceTimersByTimeAsync(12_000));
+  expect(screen.getByText('记录已同步')).toBeInTheDocument();
+  expect(screen.queryByText('等待同步结果超时')).not.toBeInTheDocument();
 });

@@ -82,6 +82,7 @@ from lifeprism.infra.llm import Gateway, ModelService, WindowsVault, provider_ap
 from lifeprism.infra.preferences import Preferences
 from lifeprism.infra.provider_transfer import ProviderTransfers
 from lifeprism.infra.sync_requests import SyncRequests
+from lifeprism.infra.sync_revisions import SyncRevisions
 from lifeprism.shared import ClockPort, InstanceId, LocalDate, Sha256Hex, ValidationError
 
 
@@ -92,6 +93,7 @@ class _SyncBlobs:
     media: LocalBlobStore
     snapshots: LocalBlobStore
     files: SessionFiles
+    revisions: SyncRevisions
 
     def _store(self, sha: Sha256Hex) -> LocalBlobStore:
         return self.snapshots if self.files.owns(sha) else self.media
@@ -128,6 +130,8 @@ class _SyncBlobs:
             except ValidationError:
                 self.files.discard_uninstalled_snapshot(result)
                 raise
+        else:
+            self.revisions.on_media_available()
         return result
 
     def abort_partial(self, sha256: Sha256Hex) -> None:
@@ -155,6 +159,7 @@ class AppContainer:
     models: ModelService
     provider_transfers: ProviderTransfers
     sync_requests: SyncRequests
+    sync_revisions: SyncRevisions
     chat: ChatHistory
     chat_monitor: ChatMonitor
     record_actions: RecordActions
@@ -334,17 +339,18 @@ class AppContainer:
                 blob_providers=(media_sync_adapter, session_adapter),
                 hard_payload_limit_bytes=hard_payload_limit_bytes,
             )
+            sync_revisions = SyncRevisions()
             sync_engine = SyncEngine(
                 store=sync_store,
                 uow=db,
                 clock=db.clock,
-                blobs=_SyncBlobs(blob_store, snapshots, files),
+                blobs=_SyncBlobs(blob_store, snapshots, files, sync_revisions),
                 pre_sync_hooks=(mirror_bridge, documents)
                 if mirror_bridge is not None and reconcile_before_sync
                 else (documents,),
-                post_sync_hooks=(mirror_bridge, files, documents)
+                post_sync_hooks=(sync_revisions, mirror_bridge, files, documents)
                 if mirror_bridge is not None
-                else (files, documents),
+                else (sync_revisions, files, documents),
                 max_blob_bytes=max_blob_bytes,
                 blob_chunk_bytes=blob_chunk_bytes,
                 max_clock_skew_seconds=max_clock_skew_seconds,
@@ -381,6 +387,7 @@ class AppContainer:
                     read_keys=models.transfer_keys,
                     api_base=provider_api_base,
                 ),
+                sync_revisions=sync_revisions,
                 sync_requests=SyncRequests(
                     clock=db.clock,
                     has_active_peers=lambda: bool(pairing_service.list_peers()),

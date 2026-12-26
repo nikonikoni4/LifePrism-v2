@@ -55,13 +55,19 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
       instance_id: 'win#a1b2c3d4e5f6',
     };
 
+    const health = {
+      instance_id: 'win#a1b2c3d4e5f6', sync_revisions: { media: 1 },
+      current_sync_seq: 2, status: 'ok', registered_tables: [], mirror_enabled: false,
+      mirror_pending_count: 0, mirror_review_count: 0, mirror_errors: {},
+    };
+    let remoteEntry = initialEntry;
     const mockBridge: DesktopBridgeApi = {
       home: vi.fn().mockResolvedValue(null),
       activity: vi.fn().mockImplementation(async (cmd) =>
         cmd.kind === 'categories' ? [] : { items: [], total: 0 },
       ),
       timeBlocks: vi.fn().mockResolvedValue({ items: [], total: 0 }),
-      settings: vi.fn(),
+      settings: vi.fn().mockResolvedValue(null),
       chat: {
         history: vi.fn(),
         send: vi.fn(),
@@ -77,11 +83,11 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
           connectionGen: 1,
           instanceId: 'win#a1b2c3d4e5f6',
           mirrorEnabled: false,
-          syncEnabled: false,
+          syncEnabled: true,
           errorCode: null,
           errorDetail: null,
         })),
-        getHealth: vi.fn(),
+        getHealth: vi.fn().mockResolvedValue(health),
         restart: vi.fn(),
         onStatusChanged: vi.fn(() => () => {}),
         onDataChanged: vi.fn(() => () => {}),
@@ -92,8 +98,8 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
           state: 'active' as const,
           date,
           instanceId: 'win#a1b2c3d4e5f6',
-          syncSeq: 1,
-          entry: { ...initialEntry, date },
+          syncSeq: remoteEntry.sync_seq,
+          entry: { ...remoteEntry, date },
         })),
         save: saveDiary,
         delete: vi.fn(),
@@ -180,12 +186,14 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
       connectionGen: 1,
       instanceId: 'win#a1b2c3d4e5f6',
       mirrorEnabled: false,
-      syncEnabled: false,
+      syncEnabled: true,
       errorCode: null,
       errorDetail: null,
     });
 
     const qc = createAppQueryClient();
+    const mediaKey = ['media', 'win#a1b2c3d4e5f6', 'custom_record', 'old'];
+    qc.setQueryData(mediaKey, []);
     render(
       <QueryClientProvider client={qc}>
         <AppShell />
@@ -208,10 +216,42 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
       { timeout: 5_000 },
     );
 
+    // An incoming page must update an open clean snapshot as well as the diary index.
+    const valuesKey = ['values', health.instance_id, 'home'];
+    const commitmentsKey = ['commitments', health.instance_id, 'home'];
+    const unrelatedKey = ['values', 'other-instance', 'home'];
+    for (const key of [valuesKey, commitmentsKey, unrelatedKey]) qc.setQueryData(key, []);
+    remoteEntry = { ...initialEntry, sync_seq: 2, content_md: '手机已更新', content_hash: 'phone-2' };
+    vi.mocked(mockBridge.backend.getHealth).mockResolvedValue({
+      ...health, sync_revisions: { diary: 1, media: 1, values: 1, commitments: 1 },
+    });
+    await qc.refetchQueries({ queryKey: ['incomingSync'] });
+    await screen.findByText('手机已更新');
+    expect(qc.getQueryState(valuesKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(commitmentsKey)?.isInvalidated).toBe(true);
+    expect(qc.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
+
     // 2. Edit diary immediately (before 300ms draft debounce fires)
     fireEvent.click(screen.getByRole('tab', { name: '编辑' }));
     const textarea = screen.getByLabelText('日记正文（纯 Markdown）');
     fireEvent.change(textarea, { target: { value: '切页前刚输入的最后一段话' } });
+
+    // A push may arrive without settings or a sync widget mounted.
+    await waitFor(() => expect(qc.getQueryState(mediaKey)?.isInvalidated).toBe(true));
+    qc.setQueryData(mediaKey, []);
+    remoteEntry = { ...initialEntry, sync_seq: 3, content_md: '手机又更新', content_hash: 'phone-3' };
+    vi.mocked(mockBridge.backend.getHealth).mockResolvedValue({
+      ...health, sync_revisions: { diary: 2, media: 1, values: 1, commitments: 1 },
+    });
+    await qc.refetchQueries({ queryKey: ['incomingSync'] });
+    await waitFor(() => expect(useBackendStatusStore.getState().revisions?.diary).toBe(2));
+    expect(qc.getQueryState(mediaKey)?.isInvalidated).toBe(false);
+    const date = vi.mocked(mockBridge.diary.getSnapshot).mock.calls[0]?.[0];
+    if (!date) throw new Error('Expected an active diary snapshot');
+    await waitFor(() => expect(qc.getQueryData(['diary', health.instance_id, 'snapshot', date]))
+      .toMatchObject({ syncSeq: 3 }));
+    expect(windowDiarySessionRegistry.get(health.instance_id, date)?.getState().baseSyncSeq).toBe(2);
+    expect(textarea).toHaveValue('切页前刚输入的最后一段话');
 
     // 3. Switch Dock immediately to Home (unmounting DiaryPage!)
     fireEvent.click(screen.getByTestId('dock-item-home'));
