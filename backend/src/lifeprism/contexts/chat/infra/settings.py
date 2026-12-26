@@ -21,6 +21,10 @@ _PREFS_KEY = "chat_bot.v1"
 _AGENTS_MD_NAME = "AGENTS.md"
 
 
+class InvalidAgentDocumentContent(ValidationError):
+    """Only content errors can be isolated from sync. Path and I/O errors must propagate."""
+
+
 def _validate_bot_name(raw: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
@@ -34,10 +38,10 @@ def _validate_bot_name(raw: str) -> str:
 
 def validate_agents_md(raw: str) -> str:
     if "\x00" in raw:
-        raise ValidationError("自定义提示词不能包含空字节")
+        raise InvalidAgentDocumentContent("自定义提示词不能包含空字节")
     normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
     if len(normalized) > MAX_AGENTS_MD_CHARS:
-        raise ValidationError(f"自定义提示词不能超过 {MAX_AGENTS_MD_CHARS} 个字符")
+        raise InvalidAgentDocumentContent(f"自定义提示词不能超过 {MAX_AGENTS_MD_CHARS} 个字符")
     return normalized
 
 
@@ -89,7 +93,7 @@ class LocalChatSettingsStore:
                     return DEFAULT_BOT_NAME
         return DEFAULT_BOT_NAME
 
-    def read_agents_md(self) -> str:
+    def _read_document_text(self) -> str:
         target = self.agents_md_path
         _assert_safe_local_file(self._agent_dir, target)
         if not target.exists():
@@ -97,14 +101,18 @@ class LocalChatSettingsStore:
         try:
             text = target.read_text(encoding="utf-8")
         except UnicodeDecodeError as exc:
-            raise ValidationError("AGENTS.md 不是有效的 UTF-8 文本文件") from exc
-        return text.replace("\r\n", "\n").replace("\r", "\n")
+            raise InvalidAgentDocumentContent("AGENTS.md 不是有效的 UTF-8 文本文件") from exc
+        return text
+
+    def read_agents_md(self) -> str:
+        return validate_agents_md(self._read_document_text())
 
     def get(self) -> ChatSettings:
         self._agent_dir.mkdir(parents=True, exist_ok=True)
         return ChatSettings(
             bot_name=self.bot_name(),
-            agents_md=self.read_agents_md(),
+            # Let the settings editor repair decodable text even when it cannot be injected.
+            agents_md=self._read_document_text(),
             agent_dir=str(self._agent_dir),
         )
 

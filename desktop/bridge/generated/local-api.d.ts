@@ -4420,6 +4420,8 @@ export interface operations {
                 sort_order?: number;
                 transcript_text?: string | null;
                 attachment_id?: string | null;
+                /** @description Keep custom-record media local until the record is saved. */
+                staged?: boolean;
             };
             header?: {
                 "content-type"?: string | null;
@@ -4549,7 +4551,10 @@ export interface operations {
     };
     delete_media_api_v1_media__attachment_id__delete: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Never delete a published attachment on draft cancellation. */
+                staged_only?: boolean;
+            };
             header?: never;
             path: {
                 attachment_id: string;

@@ -14,6 +14,60 @@ class SqliteMediaRepository:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        # The backend owns one connection for all editors. TEMP rows participate in
+        # the record's transaction and disappear on close/crash, including after a
+        # failed upload response. Shared immutable files are never unlinked here.
+        with db.transaction() as conn:
+            conn.execute(
+                """CREATE TEMP TABLE IF NOT EXISTS staged_record_media (
+                    id TEXT PRIMARY KEY NOT NULL, owner_type TEXT NOT NULL, owner_id TEXT NOT NULL,
+                    sha256 TEXT NOT NULL, media_kind TEXT NOT NULL, ext TEXT NOT NULL,
+                    mime_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, sort_order INTEGER NOT NULL,
+                    transcript_text TEXT, created_at TEXT NOT NULL, updated_by TEXT NOT NULL
+                )"""
+            )
+
+    def stage(self, attachment: MediaAttachment) -> None:
+        with self._db.transaction() as conn:
+            conn.execute(
+                """INSERT INTO temp.staged_record_media (
+                    id, owner_type, owner_id, sha256, media_kind, ext, mime_type,
+                    size_bytes, sort_order, transcript_text, created_at, updated_by
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    attachment.id,
+                    attachment.owner_type,
+                    attachment.owner_id,
+                    attachment.sha256,
+                    attachment.media_kind,
+                    attachment.ext,
+                    attachment.mime_type,
+                    attachment.size_bytes,
+                    attachment.sort_order,
+                    attachment.transcript_text,
+                    attachment.created_at,
+                    attachment.updated_by,
+                ),
+            )
+
+    def get_staged(self, attachment_id: str) -> MediaAttachment | None:
+        with self._db.read() as conn:
+            row = conn.execute(
+                """SELECT *, created_at AS updated_at, NULL AS deleted_at,
+                          NULL AS received_from_peer, 0 AS sync_seq
+                   FROM temp.staged_record_media WHERE id = ?""",
+                (attachment_id,),
+            ).fetchone()
+        return self._row_to_entity(row) if row is not None else None
+
+    def discard_staged(self, attachment_id: str) -> bool:
+        with self._db.transaction() as conn:
+            return (
+                conn.execute(
+                    "DELETE FROM temp.staged_record_media WHERE id = ?", (attachment_id,)
+                ).rowcount
+                == 1
+            )
 
     @staticmethod
     def _row_to_entity(row: sqlite3.Row) -> MediaAttachment:

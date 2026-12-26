@@ -200,6 +200,9 @@ async def upload_media(
     sort_order: Annotated[int, Query()] = 0,
     transcript_text: Annotated[str | None, Query()] = None,
     attachment_id: Annotated[str | None, Query()] = None,
+    staged: Annotated[
+        bool, Query(description="Keep custom-record media local until the record is saved.")
+    ] = False,
     content_type: Annotated[str | None, Header(alias="content-type")] = None,
     content_length: Annotated[str | None, Header(alias="content-length")] = None,
 ) -> MediaAttachmentResponse:
@@ -235,6 +238,7 @@ async def upload_media(
         sort_order=sort_order,
         transcript_text=transcript_text,
         attachment_id=attachment_id,
+        staged=staged,
     )
     try:
         async for chunk in request.stream():
@@ -326,7 +330,7 @@ def head_blob_by_hash(
 
 @router.get("/{attachment_id}", response_model=MediaAttachmentResponse)
 def get_media(attachment_id: str, container: ContainerDep) -> MediaAttachmentResponse:
-    item = container.media_service.get_attachment(attachment_id)
+    item = container.media_service.get_attachment(attachment_id, include_staged=True)
     if item is None:
         raise NotFoundError(f"Media attachment not found: {attachment_id}")
     return MediaAttachmentResponse.from_entity(item)
@@ -339,7 +343,7 @@ def _handle_media_content(
     container: AppContainer,
     range_header: str | None,
 ) -> Response:
-    item = container.media_service.get_attachment(attachment_id)
+    item = container.media_service.get_attachment(attachment_id, include_staged=True)
     if item is None:
         raise NotFoundError(f"Media attachment not found: {attachment_id}")
     return _stream_blob_response(
@@ -403,6 +407,12 @@ def update_media_sort_order(
 
 
 @router.delete("/{attachment_id}", response_model=MediaDeleteResponse)
-def delete_media(attachment_id: str, container: ContainerDep) -> MediaDeleteResponse:
-    deleted = container.media_service.delete_attachment(attachment_id)
+def delete_media(
+    attachment_id: str,
+    container: ContainerDep,
+    staged_only: Annotated[
+        bool, Query(description="Never delete a published attachment on draft cancellation.")
+    ] = False,
+) -> MediaDeleteResponse:
+    deleted = container.media_service.delete_attachment(attachment_id, staged_only=staged_only)
     return MediaDeleteResponse(id=attachment_id, deleted=deleted)

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 
-from lifeprism.contexts.chat.infra.settings import LocalChatSettingsStore, validate_agents_md
+from lifeprism.contexts.chat.infra.settings import (
+    InvalidAgentDocumentContent,
+    LocalChatSettingsStore,
+    validate_agents_md,
+)
 from lifeprism.infra.db import Database
 from lifeprism.shared import (
     InstanceId,
@@ -85,9 +90,19 @@ class AgentDocuments:
         self.db = db
         self.settings = settings
 
-    def _capture(self, conn: sqlite3.Connection) -> tuple[bool, str]:
+    def _read_mirror(self) -> str | None:
+        try:
+            return self.settings.read_agents_md()
+        except InvalidAgentDocumentContent:
+            # None suspends both capture and installation. An empty string means deletion.
+            logging.getLogger(__name__).warning("本机 AGENTS.md 内容无效。保留原文件等待修复")
+            return None
+
+    def _capture(self, conn: sqlite3.Connection) -> tuple[bool, str | None]:
         """Check the file again just before applying a push, even without a preceding pull."""
-        text = validate_agents_md(self.settings.read_agents_md())
+        text = self._read_mirror()
+        if text is None:
+            return False, None
         digest = sha256_text(text)
         marker = conn.execute(
             "SELECT value FROM local_meta WHERE key='agents_md.mirror'"
@@ -129,10 +144,15 @@ class AgentDocuments:
     def reconcile(self) -> bool:
         with self.db.transaction() as conn:
             changed, disk = self._capture(conn)
+            if disk is None:
+                return False
             current = _get(conn, ACTIVE)
             if current and disk != current.payload["content_md"]:
                 content = str(current.payload["content_md"])
-                if self.settings.read_agents_md() != disk:
+                latest = self._read_mirror()
+                if latest is None:
+                    return changed
+                if latest != disk:
                     return self._capture(conn)[0]
                 self.settings.write_document(content)
                 self._mark(conn, content)

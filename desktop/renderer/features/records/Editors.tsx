@@ -381,7 +381,7 @@ export function EntryEditor({
   const readOnly = type.source_kind === 'external';
   const [preview, setPreview] = useState(!!old);
   const upload = usePickAndUploadMedia('custom_record', id);
-  const cleanup = useDeleteMedia('custom_record', id);
+  const cleanup = useDeleteMedia('custom_record', id, true);
   const [order, reorder] = useState<string[]>([]);
   const media = [...(item?.media ?? []), ...added]
     .filter((m) => !removed.includes(m.id))

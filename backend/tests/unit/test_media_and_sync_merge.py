@@ -75,7 +75,17 @@ class _FakeUoW:
 class FakeMediaRepo:
     def __init__(self) -> None:
         self._rows: dict[str, MediaAttachment] = {}
+        self._staged: dict[str, MediaAttachment] = {}
         self._seq = 0
+
+    def stage(self, attachment: MediaAttachment) -> None:
+        self._staged[attachment.id] = attachment
+
+    def get_staged(self, attachment_id: str) -> MediaAttachment | None:
+        return self._staged.get(attachment_id)
+
+    def discard_staged(self, attachment_id: str) -> bool:
+        return self._staged.pop(attachment_id, None) is not None
 
     def get(self, attachment_id: str) -> MediaAttachment | None:
         return self._rows.get(attachment_id)

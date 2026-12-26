@@ -7655,6 +7655,18 @@
             }
           },
           {
+            "description": "Keep custom-record media local until the record is saved.",
+            "in": "query",
+            "name": "staged",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Keep custom-record media local until the record is saved.",
+              "title": "Staged",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "content-type",
             "required": false,
@@ -7836,6 +7848,18 @@
             "schema": {
               "title": "Attachment Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Never delete a published attachment on draft cancellation.",
+            "in": "query",
+            "name": "staged_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Never delete a published attachment on draft cancellation.",
+              "title": "Staged Only",
+              "type": "boolean"
             }
           }
         ],

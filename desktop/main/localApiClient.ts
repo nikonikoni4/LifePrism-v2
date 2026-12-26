@@ -812,6 +812,7 @@ export class LocalApiClient {
     mimeType: string;
     sortOrder: number;
     attachmentId?: string;
+    staged?: boolean;
     onTransportError?: () => void;
   }): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
     const qs = new URLSearchParams({
@@ -822,6 +823,7 @@ export class LocalApiClient {
       mime_type: params.mimeType,
       sort_order: String(params.sortOrder),
     });
+    if (params.staged) qs.set('staged', 'true');
     if (params.attachmentId) {
       qs.set('attachment_id', params.attachmentId);
     }
@@ -882,6 +884,7 @@ export class LocalApiClient {
     connectionGen: number;
     expectedInstanceId?: string;
     attachmentId?: string;
+    staged?: boolean;
   }): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
     const conn = this.requireConnection(params.connectionGen, params.expectedInstanceId);
     const fileStat = await stat(params.filePath);
@@ -898,6 +901,7 @@ export class LocalApiClient {
       mimeType: params.mimeType,
       sortOrder: params.sortOrder,
       attachmentId: params.attachmentId,
+      staged: params.staged,
       onTransportError: () => {
         nodeStream.destroy();
       },
@@ -915,6 +919,7 @@ export class LocalApiClient {
     connectionGen: number;
     expectedInstanceId?: string;
     attachmentId?: string;
+    staged?: boolean;
   }): Promise<{ item: MediaAttachmentDto; connectionGen: number; instanceId: string }> {
     const conn = this.requireConnection(params.connectionGen, params.expectedInstanceId);
     const body = Buffer.from(params.bytes.buffer, params.bytes.byteOffset, params.bytes.byteLength);
@@ -929,6 +934,7 @@ export class LocalApiClient {
       mimeType: params.mimeType,
       sortOrder: params.sortOrder,
       attachmentId: params.attachmentId,
+      staged: params.staged,
     });
   }
 
@@ -936,12 +942,13 @@ export class LocalApiClient {
     attachmentId: string,
     connectionGen: number,
     expectedInstanceId?: string,
+    stagedOnly = false,
   ): Promise<{ result: MediaDeleteResponseDto; connectionGen: number; instanceId: string }> {
     const conn = this.requireConnection(connectionGen, expectedInstanceId);
     const res = await this.requestJson<unknown>(
       conn,
       'DELETE',
-      `/api/v1/media/${encodeURIComponent(attachmentId)}`,
+      `/api/v1/media/${encodeURIComponent(attachmentId)}${stagedOnly ? '?staged_only=true' : ''}`,
     );
     if (res.status !== 200) {
       throw new LocalApiError('MEDIA_DELETE_FAILED', '删除附件失败', res.status);

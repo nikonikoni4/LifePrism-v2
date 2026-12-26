@@ -354,6 +354,13 @@ export interface MediaBatchUploadParams {
   startSortOrder?: number;
 }
 
+// Record editors publish their explicitly selected attachments with the record transaction.
+function uploadIdentity(ownerType: MediaOwnerType) {
+  return ownerType === 'custom_record'
+    ? { staged: true }
+    : { attachmentId: `att_${randomUUID().replace(/-/g, '')}` };
+}
+
 export interface MediaUploadBatchResult {
   items: MediaAttachmentDto[];
   failures: Array<{ fileName: string; reason: string }>;
@@ -405,7 +412,7 @@ export async function uploadMediaFilePaths(
         sortOrder,
         connectionGen: params.connectionGen,
         expectedInstanceId: params.expectedInstanceId,
-        attachmentId: `att_${randomUUID().replace(/-/g, '')}`,
+        ...uploadIdentity(params.ownerType),
       });
       uploaded.push(res.item);
       eventGen = res.connectionGen;
@@ -476,7 +483,7 @@ export async function uploadMediaByteItems(
         sortOrder,
         connectionGen: params.connectionGen,
         expectedInstanceId: params.expectedInstanceId,
-        attachmentId: `att_${randomUUID().replace(/-/g, '')}`,
+        ...uploadIdentity(params.ownerType),
       });
       uploaded.push(res.item);
       eventGen = res.connectionGen;

@@ -69,7 +69,7 @@ export function usePickAndUploadMedia(ownerType: MediaOwnerType, ownerId: string
         startSortOrder,
       }),
     onSuccess: (res) => {
-      if (res.ok && !res.cancelled && res.items.length > 0) {
+      if (ownerType !== 'custom_record' && res.ok && !res.cancelled && res.items.length > 0) {
         void queryClient.invalidateQueries({
           queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
         });
@@ -92,7 +92,7 @@ export function useUploadClipboardMedia(ownerType: MediaOwnerType, ownerId: stri
         startSortOrder,
       }),
     onSuccess: (res) => {
-      if (res.ok && !res.empty && res.items.length > 0) {
+      if (ownerType !== 'custom_record' && res.ok && !res.empty && res.items.length > 0) {
         void queryClient.invalidateQueries({
           queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
         });
@@ -116,7 +116,7 @@ export function useUploadMediaBytes(ownerType: MediaOwnerType, ownerId: string) 
         items: payload.items,
       }),
     onSuccess: (res) => {
-      if (res.ok && !res.empty && res.items.length > 0) {
+      if (ownerType !== 'custom_record' && res.ok && !res.empty && res.items.length > 0) {
         void queryClient.invalidateQueries({
           queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
         });
@@ -125,14 +125,15 @@ export function useUploadMediaBytes(ownerType: MediaOwnerType, ownerId: string) 
   });
 }
 
-export function useDeleteMedia(ownerType: MediaOwnerType, _ownerId: string) {
+export function useDeleteMedia(ownerType: MediaOwnerType, _ownerId: string, stagedOnly = false) {
   const queryClient = useQueryClient();
   const status = useBackendStatusStore((s) => s.status);
 
   return useMutation({
     mutationFn: (attachmentId: string) =>
-      mediaAdapter.delete(attachmentId, status.connectionGen, status.instanceId ?? undefined),
+      mediaAdapter.delete(attachmentId, status.connectionGen, status.instanceId ?? undefined, stagedOnly),
     onSuccess: () => {
+      if (stagedOnly) return;
       void queryClient.invalidateQueries({
         queryKey: mediaKeys.ownerType(status.instanceId, ownerType),
       });

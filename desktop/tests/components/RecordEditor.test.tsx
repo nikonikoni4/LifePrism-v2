@@ -60,7 +60,39 @@ function setup(item?: Item) {
   return { change, close };
 }
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  delete window.lifeprism;
+  vi.restoreAllMocks();
+});
+
+it.each(['保存记录', '关闭'])('暂存媒体仅由当前编辑器处理 · %s', async (action) => {
+  const discard = vi.fn().mockResolvedValue({ deleted: true });
+  window.lifeprism = {
+    media: {
+      pickAndUpload: async () => ({
+        ok: true, cancelled: false, failures: [],
+        items: ['one', 'two'].map((id, sort_order) => ({ id, sort_order, media_kind: 'image', ext: 'png' })),
+      }),
+      delete: discard,
+    },
+  } as unknown as NonNullable<Window['lifeprism']>;
+  vi.spyOn(window, 'confirm').mockReturnValue(true);
+  const { change, close } = setup();
+  click('添加图片、视频或音频');
+  await screen.findByText(/附件 2/);
+  fireEvent.click(screen.getAllByTitle('移除附件')[0]!);
+  click(action);
+  await waitFor(() => expect(close).toHaveBeenCalledOnce());
+  if (action === '关闭') {
+    expect(change).not.toHaveBeenCalled();
+    expect(discard.mock.calls.map((args) => [args[0], args[3]])).toEqual([['one', true], ['two', true]]);
+  } else {
+    expect(discard).not.toHaveBeenCalled();
+    expect(change).toHaveBeenCalledWith(expect.any(String), 0,
+      expect.objectContaining({ media_order: ['two'], remove: ['one'] }));
+  }
+});
 
 describe('自定义记录长文本', () => {
   it('收起正文和返回表单保留多行内容，保存记录时才提交', async () => {

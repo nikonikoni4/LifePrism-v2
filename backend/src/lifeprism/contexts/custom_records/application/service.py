@@ -49,6 +49,9 @@ class Attachment(Protocol):
 
 class Media(Protocol):
     def list_for_owner(self, owner_type: str, owner_id: str) -> Sequence[Attachment]: ...
+    def consume_record_draft(
+        self, owner_id: str, attachment_id: str, *, publish: bool
+    ) -> Attachment: ...
     def delete_for_owner(self, owner_type: str, owner_id: str) -> int: ...
     def delete_attachment(self, attachment_id: str) -> bool: ...
     def update_sort_order(self, attachment_id: str, sort_order: int) -> object: ...
@@ -183,16 +186,23 @@ class RecordsService:
             attachments = {
                 a.id: a.media_kind for a in self._media.list_for_owner("custom_record", key)
             }
-            for attachment_id in set(remove):
-                check(attachment_id in attachments, "附件不属于当前记录")
-                self._media.delete_attachment(attachment_id)
-                del attachments[attachment_id]
+            check(len(set(remove)) == len(remove), "移除的附件不能重复")
+            for attachment_id in remove:
+                if attachment_id in attachments:
+                    self._media.delete_attachment(attachment_id)
+                    del attachments[attachment_id]
+                else:
+                    self._media.consume_record_draft(key, attachment_id, publish=False)
             if media_order is not None:
+                ordered_ids = set(media_order)
                 check(
-                    len(media_order) == len(attachments) and set(media_order) == attachments.keys(),
+                    len(media_order) == len(ordered_ids) and ordered_ids >= attachments.keys(),
                     "附件已发生变化。请重新打开记录",
                 )
                 for index, attachment_id in enumerate(media_order):
+                    if attachment_id not in attachments:
+                        added = self._media.consume_record_draft(key, attachment_id, publish=True)
+                        attachments[attachment_id] = added.media_kind
                     self._media.update_sort_order(attachment_id, index)
             for attachment_id, text in transcripts.items():
                 check(attachments.get(attachment_id) == "audio", "录音不存在")

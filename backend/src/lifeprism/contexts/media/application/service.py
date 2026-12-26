@@ -81,13 +81,20 @@ class MediaService:
     def max_blob_bytes(self) -> int:
         return self._max_blob_bytes
 
+    def _require_unused_id(self, attachment_id: str) -> None:
+        if self._media.get(attachment_id) or self._media.get_staged(attachment_id):
+            raise ConflictError(
+                f"Media attachment already exists: {attachment_id}",
+                code="DUPLICATE_MEDIA_ID",
+            )
+
     def _commit_uploaded_attachment(
         self,
         *,
         probe: MediaAttachment,
         sha256: Sha256Hex,
         size_bytes: int,
-        explicit_id: bool,
+        staged: bool,
     ) -> MediaAttachment:
         candidate = MediaAttachment.create(
             owner_type=probe.owner_type,
@@ -104,11 +111,10 @@ class MediaService:
             attachment_id=probe.id,
         )
         with self._uow.transaction():
-            if explicit_id and self._media.get(candidate.id) is not None:
-                raise ConflictError(
-                    f"Media attachment already exists: {candidate.id}",
-                    code="DUPLICATE_MEDIA_ID",
-                )
+            self._require_unused_id(candidate.id)
+            if staged:
+                self._media.stage(candidate)
+                return candidate
             return self._media.save(candidate)
 
     def attach_bytes(
@@ -151,20 +157,13 @@ class MediaService:
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_MEDIA_ATTACHMENT") from exc
 
-        if attachment_id is not None and self._media.get(candidate.id) is not None:
-            raise ConflictError(
-                f"Media attachment already exists: {candidate.id}",
-                code="DUPLICATE_MEDIA_ID",
-            )
+        if attachment_id is not None:
+            self._require_unused_id(candidate.id)
 
         # Persist verified immutable blob first so DB rows created locally always resolve on disk.
         self._blobs.put(data, expected_sha256=digest)
         with self._uow.transaction():
-            if attachment_id is not None and self._media.get(candidate.id) is not None:
-                raise ConflictError(
-                    f"Media attachment already exists: {candidate.id}",
-                    code="DUPLICATE_MEDIA_ID",
-                )
+            self._require_unused_id(candidate.id)
             return self._media.save(candidate)
 
     def begin_stream_upload(
@@ -179,8 +178,11 @@ class MediaService:
         sort_order: int = 0,
         transcript_text: str | None = None,
         attachment_id: str | None = None,
+        staged: bool = False,
     ) -> MediaUploadSession:
         """Validate ALL metadata and duplicate IDs BEFORE opening an incremental blob writer."""
+        if staged and (owner_type != "custom_record" or attachment_id is not None):
+            raise ValidationError("仅自定义记录可暂存附件。暂存标识由系统分配")
         try:
             effective_max = (
                 min(require_sqlite_non_neg_int(max_bytes, "max_bytes"), self._max_blob_bytes)
@@ -206,21 +208,17 @@ class MediaService:
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_MEDIA_ATTACHMENT") from exc
 
-        if attachment_id is not None and self._media.get(probe.id) is not None:
-            raise ConflictError(
-                f"Media attachment already exists: {probe.id}",
-                code="DUPLICATE_MEDIA_ID",
-            )
+        if attachment_id is not None:
+            self._require_unused_id(probe.id)
 
         writer = self._blobs.begin_ingest(max_bytes=effective_max)
-        explicit_id = attachment_id is not None
         return MediaUploadSession(
             writer=writer,
             on_commit=lambda digest, total_size: self._commit_uploaded_attachment(
                 probe=probe,
                 sha256=digest,
                 size_bytes=total_size,
-                explicit_id=explicit_id,
+                staged=staged,
             ),
         )
 
@@ -258,12 +256,32 @@ class MediaService:
             session.abort()
             raise
 
-    def get_attachment(self, attachment_id: str) -> MediaAttachment | None:
+    def consume_record_draft(
+        self, owner_id: str, attachment_id: str, *, publish: bool
+    ) -> MediaAttachment:
+        """Consume only the drafts named by this editor, inside the record save transaction."""
+        with self._uow.transaction():
+            draft = self._media.get_staged(attachment_id)
+            if (
+                draft is None
+                or draft.owner_type != "custom_record"
+                or draft.owner_id != owner_id
+                or self._media.get(attachment_id) is not None
+            ):
+                raise ValidationError("暂存附件不存在或不属于当前记录。请重新添加")
+            self._media.discard_staged(attachment_id)
+            return self._media.save(draft) if publish else draft
+
+    def get_attachment(
+        self, attachment_id: str, *, include_staged: bool = False
+    ) -> MediaAttachment | None:
         """Fetch an active media attachment by ID (pure read)."""
         try:
             checked_id = require_identifier(attachment_id, "attachment_id")
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_MEDIA_ID") from exc
+        if include_staged and (draft := self._media.get_staged(checked_id)) is not None:
+            return draft
         item = self._media.get(checked_id)
         if item is None or item.is_deleted:
             return None
@@ -397,13 +415,17 @@ class MediaService:
             )
             return self._media.save(updated)
 
-    def delete_attachment(self, attachment_id: str) -> bool:
+    def delete_attachment(self, attachment_id: str, *, staged_only: bool = False) -> bool:
         """Soft-delete metadata only (shared content-addressed blobs are never eagerly unlinked)."""
         try:
             checked_id = require_identifier(attachment_id, "attachment_id")
         except ValueError as exc:
             raise ValidationError(str(exc), code="INVALID_MEDIA_ID") from exc
         with self._uow.transaction():
+            if self._media.discard_staged(checked_id):
+                return True
+            if staged_only:
+                return False
             existing = self._media.get(checked_id)
             if existing is None or existing.is_deleted:
                 return False

@@ -543,6 +543,7 @@ export interface DesktopBridgeApi {
       attachmentId: string,
       connectionGen: number,
       expectedInstanceId?: string,
+      stagedOnly?: boolean,
     ): Promise<MediaDeleteResponseDto>;
     updateSortOrder(
       attachmentId: string,

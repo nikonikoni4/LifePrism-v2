@@ -12,6 +12,7 @@ import {
 } from '@bridge/schemas';
 import { BackendProcessManager } from '../../main/backendProcess';
 import { LocalApiClient } from '../../main/localApiClient';
+import { uploadMediaByteItems, uploadMediaFilePaths } from '../../main/mediaUpload';
 import { assertNotRealUserDataPath } from '../../main/pathPolicy';
 
 const REPO_ROOT = resolve(__dirname, '..', '..', '..');
@@ -255,6 +256,16 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
         connectionGen: started.connectionGen,
         expectedInstanceId: health.instance_id,
       };
+      const owner = { ownerType: 'custom_record' as const, ownerId: 'record-e2e' };
+      const chosen = await uploadMediaFilePaths(api, [samplePngPath], { ...guard, ...owner });
+      const pasted = await uploadMediaByteItems(api, [
+        { fileName: 'pasted.png', mimeType: 'image/png', bytes: SAMPLE_PNG_BYTES },
+      ], { ...guard, ...owner });
+      expect([...chosen.failures, ...pasted.failures]).toEqual([]);
+      expect(await api.listMedia(owner)).toEqual([]);
+      const kept = chosen.items[0]!.id;
+      const discarded = pasted.items[0]!.id;
+      expect(kept).not.toBe(discarded);
       const note = recordChangeSchema.parse({
         ...guard,
         id: 'record-e2e',
@@ -267,11 +278,16 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
           fields: {},
           value_snapshot: '专注',
         },
-        remove: [],
-        media_order: [],
+        remove: [discarded],
+        media_order: [kept],
         transcripts: {},
       });
       await api.changeRecord(note);
+      expect((await api.listMedia(owner)).map((item) => item.id)).toEqual([kept]);
+      // A lost save response can lead to a later discard. Published media must survive.
+      const cleanup = await api.deleteMedia(kept, guard.connectionGen, guard.expectedInstanceId, true);
+      expect(cleanup.result.deleted).toBe(false);
+      expect((await api.listMedia(owner)).map((item) => item.id)).toEqual([kept]);
       await expect(api.changeRecord(note)).rejects.toThrow('记录已变更');
       const savedRecord = (await api.loadRecords()).entries[0]!;
       expect(savedRecord.value_snapshot).toBe('专注');

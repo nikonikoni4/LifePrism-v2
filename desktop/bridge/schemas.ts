@@ -212,6 +212,7 @@ export const mediaUploadBytesSchema = z.object({
 });
 
 export const mediaDeleteSchema = z.object({
+  stagedOnly: z.boolean().optional(),
   attachmentId: identifierSchema,
   connectionGen: safeNonNegIntSchema,
   expectedInstanceId: instanceIdSchema.optional(),

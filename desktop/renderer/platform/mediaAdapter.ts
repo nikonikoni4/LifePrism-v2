@@ -50,8 +50,9 @@ export const mediaAdapter = {
     attachmentId: string,
     connectionGen: number,
     expectedInstanceId?: string,
+    stagedOnly = false,
   ): Promise<MediaDeleteResponseDto> {
-    return getDesktopBridge().media.delete(attachmentId, connectionGen, expectedInstanceId);
+    return getDesktopBridge().media.delete(attachmentId, connectionGen, expectedInstanceId, stagedOnly);
   },
   updateSortOrder(
     attachmentId: string,

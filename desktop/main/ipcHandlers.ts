@@ -376,7 +376,7 @@ export function registerIpcHandlers(deps: {
 
       const batch = await uploadMediaFilePaths(apiClient, pickResult.filePaths, params);
 
-      if (batch.items.length > 0 && batch.eventInstanceId) {
+      if (params.ownerType !== 'custom_record' && batch.items.length > 0 && batch.eventInstanceId) {
         emitScopedChange(batch.eventGen, batch.eventInstanceId, 'media', {
           ownerType: params.ownerType,
           ownerId: params.ownerId,
@@ -412,7 +412,7 @@ export function registerIpcHandlers(deps: {
           ? await uploadMediaFilePaths(apiClient, extracted.paths, params)
           : await uploadMediaByteItems(apiClient, extracted.items, params);
 
-      if (batch.items.length > 0 && batch.eventInstanceId) {
+      if (params.ownerType !== 'custom_record' && batch.items.length > 0 && batch.eventInstanceId) {
         emitScopedChange(batch.eventGen, batch.eventInstanceId, 'media', {
           ownerType: params.ownerType,
           ownerId: params.ownerId,
@@ -437,7 +437,7 @@ export function registerIpcHandlers(deps: {
       const params = parsed.data;
       const batch = await uploadMediaByteItems(apiClient, params.items, params);
 
-      if (batch.items.length > 0 && batch.eventInstanceId) {
+      if (params.ownerType !== 'custom_record' && batch.items.length > 0 && batch.eventInstanceId) {
         emitScopedChange(batch.eventGen, batch.eventInstanceId, 'media', {
           ownerType: params.ownerType,
           ownerId: params.ownerId,
@@ -454,8 +454,9 @@ export function registerIpcHandlers(deps: {
       input.attachmentId,
       input.connectionGen,
       input.expectedInstanceId,
+      input.stagedOnly,
     );
-    emitScopedChange(res.connectionGen, res.instanceId, 'media');
+    if (!input.stagedOnly) emitScopedChange(res.connectionGen, res.instanceId, 'media');
     return res.result;
   });
 
