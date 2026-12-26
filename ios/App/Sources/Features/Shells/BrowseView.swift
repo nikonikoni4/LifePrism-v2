@@ -160,5 +160,6 @@ struct BrowseView: View {
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("browse.\(item.id)")
     }
 }

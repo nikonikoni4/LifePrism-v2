@@ -1,0 +1,36 @@
+name: iOS Navigation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  navigation:
+    name: Edge swipe (iPhone Simulator)
+    runs-on: macos-15
+    timeout-minutes: 35
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare Xcode and project
+        working-directory: ios
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+      - name: Run navigation tests on a fresh simulator
+        run: bash scripts/test_ios_navigation.sh
+      - name: Keep test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NavigationTests
+          path: ios/build/Navigation.xcresult
+          retention-days: 7

@@ -1,0 +1,91 @@
+import XCTest
+
+final class NavigationTests: XCTestCase {
+    private let app = XCUIApplication()
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        #if targetEnvironment(simulator)
+        app.launchArguments = ["-LifePrismNavigationTest"]
+        app.launch()
+        button("浏览").tap()
+        #else
+        throw XCTSkip("Navigation tests require an isolated iOS simulator.")
+        #endif
+    }
+
+    private func button(_ label: String) -> XCUIElement {
+        let item = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 6), "Missing button \(label)")
+        return item
+    }
+
+    private func portal(_ id: String) -> XCUIElement {
+        app.buttons["browse.\(id)"]
+    }
+
+    private func open(_ id: String) {
+        let card = portal(id)
+        if !card.waitForExistence(timeout: 2) || !card.isHittable { app.swipeUp() }
+        XCTAssertTrue(card.waitForExistence(timeout: 4) && card.isHittable, "Missing portal \(id)")
+        card.tap()
+    }
+
+    private func swipeBack() {
+        // XCUIElement.swipeRight() starts at the centre and never exercises the edge recognizer.
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.42))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.83, dy: 0.42))
+        start.press(forDuration: 0.05, thenDragTo: end)
+    }
+
+    private func expectBrowse(_ id: String) {
+        let card = portal(id)
+        XCTAssertTrue(card.waitForExistence(timeout: 5) && card.isHittable, "Did not return to Browse from \(id)")
+    }
+
+    private func checkRoundTrip(_ id: String, marker: String) {
+        open(id)
+        XCTAssertTrue(button(marker).isHittable)
+        swipeBack()
+        expectBrowse(id)
+    }
+
+    func testManualRecords() { checkRoundTrip("records-all", marker: "搜索记录") }
+    func testImportedRecords() { checkRoundTrip("records-ext", marker: "搜索记录") }
+    func testTimeline() { checkRoundTrip("time-timeline", marker: "视图设置") }
+    func testOverview() { checkRoundTrip("time-overview", marker: "刷新概览") }
+    func testDiary() { checkRoundTrip("diary", marker: "编辑") }
+    func testMood() { checkRoundTrip("mood", marker: "心情记录") }
+
+    func testMoodInternalBackDoesNotPopTheWholeModule() {
+        open("mood")
+        button("心情记录").tap()
+        button("再记一笔").tap()
+        XCTAssertTrue(button("心情记录").isHittable)
+        swipeBack()
+        XCTAssertTrue(button("再记一笔").isHittable)
+        swipeBack()
+        XCTAssertTrue(button("心情记录").isHittable)
+        swipeBack()
+        expectBrowse("mood")
+    }
+
+    func testDiaryDraftRequiresConfirmationAndSurvivesCancel() {
+        open("diary")
+        button("编辑").tap()
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("12345")
+        swipeBack()
+        let prompt = app.alerts.firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.buttons["取消"].tap()
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "12345")
+        swipeBack()
+        XCTAssertTrue(prompt.waitForExistence(timeout: 5))
+        prompt.buttons["放弃正文修改"].tap()
+        expectBrowse("diary")
+    }
+}

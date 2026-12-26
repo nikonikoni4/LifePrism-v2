@@ -356,6 +356,9 @@ final class AppStore: ObservableObject {
         isAppActive = true
         refreshPhaseNow()
         Task { await refreshNodeCounters() }
+        #if targetEnvironment(simulator)
+        if Self.isNavigationTest { return }
+        #endif
 
         let now = Date()
         let backgroundSeconds = lastBackgroundedAt.map { now.timeIntervalSince($0) } ?? 0
@@ -384,8 +387,20 @@ final class AppStore: ObservableObject {
         }
     }
 
+    #if targetEnvironment(simulator)
+    private static let isNavigationTest = ProcessInfo.processInfo.arguments.contains("-LifePrismNavigationTest")
+    #endif
+
     private func bootstrap() {
         do {
+            #if targetEnvironment(simulator)
+            if Self.isNavigationTest {
+                // Each launch has fresh storage. Never load pairing credentials or start LAN discovery.
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                container = try AppContainer(paths: LifePrismDataPaths(rootURL: root, excludeFromBackup: false))
+                return
+            }
+            #endif
             let appContainer = try AppContainer.makeDefaultProduction()
             self.container = appContainer
             self.registeredSyncTableCount = appContainer.syncStore.registeredTables.count

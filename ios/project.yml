@@ -39,7 +39,28 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
+  LifePrismUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: LifePrism
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.lifeprism.app.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: LifePrism
 schemes:
+  NavigationTests:
+    build:
+      targets:
+        LifePrism: all
+        LifePrismUITests: [test]
+    test:
+      config: Debug
+      targets:
+        - LifePrismUITests
   LifePrism:
     build:
       targets:
