@@ -1,7 +1,8 @@
 import type { TimeBlockDto } from '@bridge/timeBlocks';
+import { localClockPeriods } from '@renderer/shared/time';
 import { disabledColor, softenColor } from './colors';
-import { bounds, type TreeItem } from './data';
-import { hourAt, overlap, type ActivityLogItem } from './timelineModel';
+import type { TreeItem } from './data';
+import { overlap, type ActivityLogItem } from './timelineModel';
 
 export const DEFAULT_HOME_TIMELINE_HOURS = 4;
 export const HOME_TIMELINE_MAX_CATEGORIES = 3;
@@ -11,6 +12,7 @@ export interface HomeTimelineWindow {
   endHour: number;
   hourCount: number;
   nowMinutesOfDay: number;
+  nowMs: number;
   nowHourFloat: number;
   subtitle: string;
   nowLabel: string;
@@ -74,6 +76,7 @@ export function resolveHomeTimelineWindow(
     endHour,
     hourCount,
     nowMinutesOfDay,
+    nowMs: Math.floor(now.getTime() / 60_000) * 60_000,
     nowHourFloat: nowMinutesOfDay / 60,
     subtitle,
     nowLabel,
@@ -98,12 +101,11 @@ export function sliceHomeTimeBlocks(
   day: string,
   window: HomeTimelineWindow,
 ): HomeTimelineBlockSlice[] {
-  const { start: dayStart, end: dayEnd } = bounds(day);
+  const periods = localClockPeriods(day);
   const winStart = window.startHour;
-  const winEnd = Math.min(window.endHour, window.nowHourFloat);
-  if (winEnd <= winStart) return [];
 
   interface Candidate {
+    id: string;
     block: TimeBlockDto;
     visStart: number;
     visEnd: number;
@@ -116,29 +118,25 @@ export function sliceHomeTimeBlocks(
     const s = Date.parse(block.started_at);
     const e = Date.parse(block.ended_at);
     if (Number.isNaN(s) || Number.isNaN(e)) continue;
-    const cStart = Math.max(dayStart, s);
-    const cEnd = Math.min(dayEnd, e);
-    if (cEnd <= cStart) continue;
-
-    const startHour = localClockHour(cStart, dayStart, dayEnd);
-    const endHour = localClockHour(cEnd, dayStart, dayEnd);
-    const visStart = Math.max(winStart, startHour);
-    const visEnd = Math.min(winEnd, endHour);
-    if (visEnd <= visStart) continue;
-
-    candidates.push({
-      block,
-      visStart,
-      visEnd,
-      clippedTop: startHour < winStart - 1e-6,
-      clippedBottom: endHour > winEnd + 1e-6,
-    });
+    for (const period of periods) {
+      const start = Math.max(s, period.start, period.origin + winStart * HOUR);
+      const end = Math.min(e, period.end, window.nowMs, period.origin + window.endHour * HOUR);
+      if (end <= start) continue;
+      candidates.push({
+        id: s < period.start && period !== periods[0] ? block.id + '@' + period.start : block.id,
+        block,
+        visStart: (start - period.origin) / HOUR,
+        visEnd: (end - period.origin) / HOUR,
+        clippedTop: start > s,
+        clippedBottom: end < e,
+      });
+    }
   }
 
   candidates.sort((a, b) => {
     if (a.visStart !== b.visStart) return a.visStart - b.visStart;
     if (a.visEnd !== b.visEnd) return b.visEnd - a.visEnd;
-    return a.block.id < b.block.id ? -1 : a.block.id > b.block.id ? 1 : 0;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
   const clusters: Array<{ items: Candidate[]; maxEnd: number }> = [];
@@ -169,7 +167,7 @@ export function sliceHomeTimeBlocks(
     const laneCount = Math.max(1, laneEnds.length);
     for (const entry of placed) {
       out.push({
-        id: entry.item.block.id,
+        id: entry.item.id,
         content: entry.item.block.content,
         color: entry.item.block.color,
         visibleStartHour: entry.item.visStart,
@@ -184,17 +182,7 @@ export function sliceHomeTimeBlocks(
   return out;
 }
 
-/** Map an instant to the civil clock shown on the day axis.
- * The interval is still clipped with epoch milliseconds, so DST changes do not
- * make a block cross the wrong day or change its actual inclusion.
- */
-function localClockHour(timestamp: number, dayStart: number, dayEnd: number): number {
-  if (timestamp <= dayStart) return 0;
-  if (timestamp >= dayEnd) return 24;
-  const value = new Date(timestamp);
-  return value.getHours() + value.getMinutes() / 60 + value.getSeconds() / 3600
-    + value.getMilliseconds() / 3_600_000;
-}
+const HOUR = 3_600_000;
 
 export function sliceHomePcActivity(
   logs: readonly ActivityLogItem[],
@@ -205,16 +193,18 @@ export function sliceHomePcActivity(
 ): HomeTimelinePcHourRow[] {
   const lookup = new Map(categories.flatMap((c) => [c, ...c.subcategories]).map((c) => [c.id, c]));
   const maxVisible = Math.max(1, maxCategories);
-  const nowLimitMs = hourAt(day, 0) + window.nowMinutesOfDay * 60 * 1000;
+  const periods = localClockPeriods(day);
   const rows: HomeTimelinePcHourRow[] = [];
 
   for (let hour = window.startHour; hour < window.endHour; hour++) {
-    const startMs = hourAt(day, hour);
-    const fullEndMs = hourAt(day, hour + 1);
-    const endMs = Math.min(fullEndMs, nowLimitMs);
     const totals = new Map<string, number>();
-
-    if (endMs > startMs) {
+    let spanSec = 0;
+    for (const period of periods) {
+      const startMs = Math.max(period.start, period.origin + hour * HOUR);
+      const fullEndMs = Math.min(period.end, period.origin + (hour + 1) * HOUR);
+      spanSec += Math.max(0, fullEndMs - startMs) / 1000;
+      const endMs = Math.min(fullEndMs, window.nowMs);
+      if (endMs <= startMs) continue;
       for (const log of logs) {
         const sec = overlap(log, startMs, endMs);
         if (sec <= 0) continue;
@@ -224,8 +214,7 @@ export function sliceHomePcActivity(
     }
 
     const usedSec = Array.from(totals.values()).reduce((sum, v) => sum + v, 0);
-    const spanSec = Math.max((fullEndMs - startMs) / 1000, 1);
-    const capacity = Math.max(usedSec, spanSec);
+    const capacity = Math.max(usedSec, spanSec, 1);
 
     const sorted: HomeTimelinePcCategoryBar[] = Array.from(totals, ([id, durationSec]) => {
       const cat = id ? lookup.get(id) : undefined;

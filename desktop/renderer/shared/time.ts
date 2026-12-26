@@ -78,6 +78,27 @@ export function formatLocalDateKey(date: Date): LocalDateKey {
   return `${year}-${month}-${day}` as LocalDateKey;
 }
 
+// Within a constant UTC offset, clock coordinates and elapsed time advance together.
+// Split at the transition so both occurrences of a repeated hour remain visible.
+export function localClockPeriods(day: string) {
+  const localDay = new Date(day + 'T00:00:00');
+  const start = localDay.getTime();
+  const end = localDay.setHours(24, 0, 0, 0);
+  const midnight = Date.parse(day + 'T00:00:00Z');
+  const originAt = (ms: number) => midnight + new Date(ms).getTimezoneOffset() * 60_000;
+  const origin = originAt(start);
+  const lastOrigin = originAt(end - 1);
+  if (origin === lastOrigin) return [{ start, end, origin }];
+  let left = start;
+  let right = end - 1;
+  while (right - left > 1) {
+    const mid = Math.floor((left + right) / 2);
+    if (originAt(mid) === origin) left = mid;
+    else right = mid;
+  }
+  return [{ start, end: right, origin }, { start: right, end, origin: lastOrigin }];
+}
+
 export function getTodayLocalDateKey(now: Date = new Date()): LocalDateKey {
   return formatLocalDateKey(now);
 }

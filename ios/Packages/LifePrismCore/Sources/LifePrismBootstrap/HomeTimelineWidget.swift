@@ -12,6 +12,7 @@ public struct HomeTimelineWindow: Sendable, Equatable {
     public let startHour: Int
     public let endHour: Int
     public let nowMinutesOfDay: Double
+    public let nowUtcMicros: Int64?
     public let subtitle: String
     public let nowLabel: String
 
@@ -23,13 +24,15 @@ public struct HomeTimelineWindow: Sendable, Equatable {
         endHour: Int,
         nowMinutesOfDay: Double,
         subtitle: String,
-        nowLabel: String
+        nowLabel: String,
+        nowUtcMicros: Int64? = nil
     ) {
         self.startHour = startHour
         self.endHour = endHour
         self.nowMinutesOfDay = nowMinutesOfDay
         self.subtitle = subtitle
         self.nowLabel = nowLabel
+        self.nowUtcMicros = nowUtcMicros
     }
 
     /// Resolves the integer-hour-aligned recent window ending at the current ongoing hour.
@@ -55,7 +58,8 @@ public struct HomeTimelineWindow: Sendable, Equatable {
             endHour: endHour,
             nowMinutesOfDay: nowMinutes,
             subtitle: subtitle,
-            nowLabel: nowLabel
+            nowLabel: nowLabel,
+            nowUtcMicros: Int64(floor(now.timeIntervalSince1970 / 60)) * 60_000_000
         )
     }
 
@@ -207,15 +211,9 @@ public enum HomeTimelineSlicer {
         window: HomeTimelineWindow,
         timeZone: TimeZone = .autoupdatingCurrent
     ) -> [HomeTimelineBlockSlice] {
-        guard let bounds = try? localDayUtcBounds(dateString: dateString, timeZone: timeZone),
-              let dayStartUs = try? parseUtcMicros(bounds.startUtc),
-              let dayEndUs = try? parseUtcMicros(bounds.endUtc)
-        else { return [] }
-        let winStart = Double(window.startHour)
-        let winEnd = min(Double(window.endHour), window.nowHourFloat)
-        guard winEnd > winStart else { return [] }
-
+        let periods = clockPeriods(dateString, window, timeZone)
         struct Candidate {
+            let id: String
             let block: TimeBlock
             let visStart: Double
             let visEnd: Double
@@ -228,41 +226,25 @@ public enum HomeTimelineSlicer {
             guard let sUs = try? parseUtcMicros(block.startedAt),
                   let eUs = try? parseUtcMicros(block.endedAt)
             else { continue }
-            let dayStartClamped = max(dayStartUs, sUs)
-            let dayEndClamped = min(dayEndUs, eUs)
-            guard dayEndClamped > dayStartClamped else { continue }
-
-            let startHour = localClockHour(
-                microseconds: dayStartClamped,
-                dayStartUs: dayStartUs,
-                dayEndUs: dayEndUs,
-                timeZone: timeZone
-            )
-            let endHour = localClockHour(
-                microseconds: dayEndClamped,
-                dayStartUs: dayStartUs,
-                dayEndUs: dayEndUs,
-                timeZone: timeZone
-            )
-            let visStart = max(winStart, startHour)
-            let visEnd = min(winEnd, endHour)
-            guard visEnd > visStart else { continue }
-
-            candidates.append(
-                Candidate(
+            for (index, period) in periods.enumerated() {
+                let start = max(sUs, period.start, period.origin + Int64(window.startHour) * hourUs)
+                let end = min(eUs, period.cutoff, period.origin + Int64(window.endHour) * hourUs)
+                guard end > start else { continue }
+                candidates.append(Candidate(
+                    id: index > 0 && sUs < period.start ? block.id + "@" + String(period.start) : block.id,
                     block: block,
-                    visStart: visStart,
-                    visEnd: visEnd,
-                    clippedTop: startHour < winStart - 1e-6,
-                    clippedBottom: endHour > winEnd + 1e-6
-                )
-            )
+                    visStart: Double(start - period.origin) / Double(hourUs),
+                    visEnd: Double(end - period.origin) / Double(hourUs),
+                    clippedTop: start > sUs,
+                    clippedBottom: end < eUs
+                ))
+            }
         }
 
         candidates.sort { lhs, rhs in
             if lhs.visStart != rhs.visStart { return lhs.visStart < rhs.visStart }
             if lhs.visEnd != rhs.visEnd { return lhs.visEnd > rhs.visEnd }
-            return utf8LessThan(lhs.block.id, rhs.block.id)
+            return utf8LessThan(lhs.id, rhs.id)
         }
 
         var clusters: [(items: [Candidate], maxEnd: Double)] = []
@@ -294,7 +276,7 @@ public enum HomeTimelineSlicer {
             for entry in placed {
                 out.append(
                     HomeTimelineBlockSlice(
-                        id: entry.item.block.id,
+                        id: entry.item.id,
                         content: entry.item.block.content,
                         color: entry.item.block.color,
                         visibleStartHour: entry.item.visStart,
@@ -310,24 +292,44 @@ public enum HomeTimelineSlicer {
         return out
     }
 
-    /// Uses local civil-clock coordinates for the labels while epoch timestamps
-    /// above continue to decide clipping and same-day visibility.
-    private static func localClockHour(
-        microseconds: Int64,
-        dayStartUs: Int64,
-        dayEndUs: Int64,
-        timeZone: TimeZone
-    ) -> Double {
-        if microseconds <= dayStartUs { return 0 }
-        if microseconds >= dayEndUs { return 24 }
-        let date = Date(timeIntervalSince1970: Double(microseconds) / 1_000_000.0)
-        var cal = Calendar(identifier: .gregorian)
-        cal.timeZone = timeZone
-        let parts = cal.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
-        return Double(parts.hour ?? 0)
-            + Double(parts.minute ?? 0) / 60.0
-            + Double(parts.second ?? 0) / 3600.0
-            + Double(parts.nanosecond ?? 0) / 3_600_000_000_000.0
+    private static let hourUs: Int64 = 3_600_000_000
+
+    private struct ClockPeriod {
+        let start: Int64
+        let end: Int64
+        let origin: Int64
+        let cutoff: Int64
+    }
+
+    // Each constant-offset interval maps linearly to the local clock. A repeated
+    // hour has two UTC intervals and a skipped hour has none.
+    private static func clockPeriods(
+        _ day: String, _ window: HomeTimelineWindow, _ zone: TimeZone
+    ) -> [ClockPeriod] {
+        guard let bounds = try? localDayUtcBounds(dateString: day, timeZone: zone),
+              let start = try? parseUtcMicros(bounds.startUtc),
+              let end = try? parseUtcMicros(bounds.endUtc),
+              let midnight = try? parseUtcMicros(day + "T00:00:00.000000Z")
+        else { return [] }
+        func origin(at seconds: Int64) -> Int64 {
+            let date = Date(timeIntervalSince1970: Double(seconds))
+            return midnight - Int64(zone.secondsFromGMT(for: date)) * 1_000_000
+        }
+        func period(_ lower: Int64, _ upper: Int64, _ base: Int64) -> ClockPeriod {
+            let now = window.nowUtcMicros ?? (base + Int64(window.nowMinutesOfDay * 60_000_000))
+            return ClockPeriod(start: lower, end: upper, origin: base, cutoff: min(upper, now))
+        }
+        var left = start / 1_000_000
+        var right = end / 1_000_000 - 1
+        let first = origin(at: left)
+        let last = origin(at: right)
+        if first == last { return [period(start, end, first)] }
+        while right - left > 1 {
+            let mid = left + (right - left) / 2
+            if origin(at: mid) == first { left = mid } else { right = mid }
+        }
+        let transition = right * 1_000_000
+        return [period(start, transition, first), period(transition, end, last)]
     }
 
     /// Computes main-category 1-hour thumbnail bars strictly for `[window.startHour, window.endHour)`
@@ -340,12 +342,8 @@ public enum HomeTimelineSlicer {
         maxCategoriesPerHour: Int = HomeTimelineConstants.maxCategoriesPerHour,
         timeZone: TimeZone = .autoupdatingCurrent
     ) -> [HomeTimelinePcHourRow] {
-        guard let bounds = try? localDayUtcBounds(dateString: dateString, timeZone: timeZone),
-              let dayStartUs = try? parseUtcMicros(bounds.startUtc),
-              let dayEndUs = try? parseUtcMicros(bounds.endUtc)
-        else { return [] }
-        let spanUs = Double(max(1, dayEndUs - dayStartUs))
-        let maxNowMin = min(Double(window.endHour * 60), window.nowMinutesOfDay)
+        let periods = clockPeriods(dateString, window, timeZone)
+        guard !periods.isEmpty else { return [] }
 
         let resolvedTree = ActivityColorTransform.buildCategoryTree(categories)
         var catInfoById: [String: (name: String, color: String)] = [:]
@@ -356,36 +354,11 @@ public enum HomeTimelineSlicer {
             }
         }
 
-        struct ClippedSegment {
-            let startMin: Double
-            let endMin: Double
-            let categoryId: String
-        }
-
-        var clipped: [ClippedSegment] = []
-        clipped.reserveCapacity(segments.count)
-        let winStartMin = Double(window.startHour * 60)
-        if maxNowMin > winStartMin {
-            for seg in segments {
-                guard let sUs = try? parseUtcMicros(seg.startedAt),
-                      let eUs = try? parseUtcMicros(seg.endedAt)
-                else { continue }
-                let cs = max(dayStartUs, sUs)
-                let ce = min(dayEndUs, eUs)
-                guard ce > cs else { continue }
-                let startMin = (Double(cs - dayStartUs) / spanUs) * 1440.0
-                let endMin = (Double(ce - dayStartUs) / spanUs) * 1440.0
-                let visStart = max(winStartMin, startMin)
-                let visEnd = min(maxNowMin, endMin)
-                guard visEnd > visStart else { continue }
-                clipped.append(
-                    ClippedSegment(
-                        startMin: visStart,
-                        endMin: visEnd,
-                        categoryId: seg.categoryId ?? ""
-                    )
-                )
-            }
+        let intervals = segments.compactMap { segment -> (start: Int64, end: Int64, category: String)? in
+            guard let start = try? parseUtcMicros(segment.startedAt),
+                  let end = try? parseUtcMicros(segment.endedAt), end > start
+            else { return nil }
+            return (start, end, segment.categoryId ?? "")
         }
 
         let maxVisibleCats = max(1, maxCategoriesPerHour)
@@ -393,17 +366,23 @@ public enum HomeTimelineSlicer {
         rows.reserveCapacity(window.hourCount)
 
         for hour in window.startHour..<window.endHour {
-            let sMin = Double(hour * 60)
-            let eMin = Double((hour + 1) * 60)
             var totals: [String: Double] = [:]
-            for seg in clipped {
-                let overlapMin = max(0.0, min(seg.endMin, eMin) - max(seg.startMin, sMin))
-                guard overlapMin > 0 else { continue }
-                totals[seg.categoryId, default: 0.0] += overlapMin * 60.0
+            var spanSec = 0.0
+            for period in periods {
+                let start = max(period.start, period.origin + Int64(hour) * hourUs)
+                let fullEnd = min(period.end, period.origin + Int64(hour + 1) * hourUs)
+                spanSec += Double(max(0, fullEnd - start)) / 1_000_000
+                let end = min(fullEnd, period.cutoff)
+                guard end > start else { continue }
+                for segment in intervals {
+                    let overlap = min(segment.end, end) - max(segment.start, start)
+                    if overlap > 0 {
+                        totals[segment.category, default: 0] += Double(overlap) / 1_000_000
+                    }
+                }
             }
-
             let usedSec = totals.values.reduce(0.0, +)
-            let capacity = max(usedSec, 3600.0)
+            let capacity = max(usedSec, spanSec, 1.0)
 
             let sorted = totals.map { key, sec -> HomeTimelinePcCategoryBar in
                 let info = key.isEmpty ? nil : catInfoById[key]

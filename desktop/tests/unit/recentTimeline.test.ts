@@ -154,6 +154,27 @@ describe('recentTimelineModel', () => {
     expect(shouldShowHourTick(20, nearBottom, 44)).toBe(true);
   });
 
+  it('splits repeated clock times and never includes the second occurrence before it happens', () => {
+    if (Intl.DateTimeFormat().resolvedOptions().timeZone !== 'America/New_York') return;
+    const day = '2026-11-01';
+    const times = { started_at: day + 'T05:50:00Z', ended_at: day + 'T06:10:00Z' };
+    const block = { ...makeBlock('cross', '跨回拨', 1, 50, 2, 10), ...times };
+    const later = { ...block, id: 'later', started_at: day + 'T06:05:00Z' };
+    const view = (utc: string) => buildHomeTimelineSnapshot({
+      day, timeBlocks: [block, later], logs: [asLog({ ...makeActivity('log', 1, 50, 2, 10, null), ...times })],
+      categories: [], now: new Date(day + 'T' + utc + 'Z'),
+    });
+    expect(view('05:30:00').timeBlocks).toHaveLength(0);
+    const during = view('06:05:00');
+    expect(during.pcHours.find((h) => h.hour === 1)?.usedSec).toBe(900);
+    const after = view('07:05:00');
+    expect(after.pcHours.find((h) => h.hour === 1)?.usedSec).toBe(1200);
+    const pieces = after.timeBlocks.filter((item) => item.content === '跨回拨' && item.id !== 'later');
+    expect(pieces).toHaveLength(2);
+    expect(new Set(pieces.map((item) => item.id)).size).toBe(2);
+    expect(pieces.reduce((n, item) => n + item.visibleEndHour - item.visibleStartHour, 0)).toBeCloseTo(1 / 3);
+  });
+
   it('keeps noon on the noon tick across New York DST transition days', () => {
     if (Intl.DateTimeFormat().resolvedOptions().timeZone !== 'America/New_York') return;
     for (const [day, startUtc, endUtc] of [
@@ -168,11 +189,15 @@ describe('recentTimelineModel', () => {
       };
       const result = buildHomeTimelineSnapshot({
         timeBlocks: [block],
-        logs: [],
+        logs: [asLog({
+          ...makeActivity('noon', 12, 0, 13, 0, null),
+          started_at: startUtc, ended_at: new Date(Date.parse(startUtc) + 3_600_000).toISOString(),
+        })],
         categories: [],
         day,
         now,
       });
+      expect(result.pcHours.find((row) => row.hour === 12)?.usedSec).toBe(45 * 60);
       expect(result.timeBlocks[0]?.visibleStartHour).toBeCloseTo(12, 6);
       expect(result.timeBlocks[0]?.visibleEndHour).toBeCloseTo(12.5, 6);
     }

@@ -134,6 +134,42 @@ final class HomeTimelineWidgetTests: XCTestCase {
         }
     }
 
+    func testFallBackSplitsTheBlockAndClipsAtTheActualMinute() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let day = "2026-11-01"
+        let start = day + "T05:50:00.000000Z"
+        let end = day + "T06:10:00.000000Z"
+        let cross = try TimeBlock(
+            id: "cross", content: "跨回拨", startedAt: start, endedAt: end, color: "#bfdbfe",
+            createdAt: start, updatedAt: start, updatedBy: "ios-test"
+        )
+        let later = try TimeBlock(
+            id: "later", content: "回拨后", startedAt: day + "T06:05:00.000000Z",
+            endedAt: end, color: "#bfdbfe", createdAt: start, updatedAt: start, updatedBy: "ios-test"
+        )
+        let pc = ActivityTimelineSegment(
+            id: "pc", app: "App", title: "Test", startedAt: start, endedAt: end,
+            durationSeconds: 1200, categoryId: nil, categoryName: "开发", categoryColor: "#3B82F6",
+            subcategoryId: nil, subcategoryName: nil
+        )
+        func snapshot(_ utc: String) throws -> HomeTimelineSnapshot {
+            let us = try parseUtcMicros(day + "T" + utc + ":00.000000Z")
+            return HomeTimelineSlicer.build(
+                timeBlocks: [cross, later], activitySegments: [pc], categories: [],
+                dateString: day, now: Date(timeIntervalSince1970: Double(us) / 1_000_000), timeZone: zone
+            )
+        }
+        XCTAssertTrue(try snapshot("05:30").isEmpty)
+        let during = try snapshot("06:05")
+        XCTAssertEqual(during.pcHours.first { $0.hour == 1 }?.usedSec, 900)
+        let after = try snapshot("07:05")
+        XCTAssertEqual(after.pcHours.first { $0.hour == 1 }?.usedSec, 1200)
+        let slices = after.timeBlocks.filter { $0.content == "跨回拨" }
+        XCTAssertEqual(Set(slices.map { $0.id }).count, 2)
+        let hours = slices.reduce(0.0) { $0 + $1.visibleEndHour - $1.visibleStartHour }
+        XCTAssertEqual(hours, 1.0 / 3.0, accuracy: 0.000001)
+    }
+
     func testWindowResolveEveningAndMidnightClamp() {
         let evening = HomeTimelineWindow.resolve(now: makeDate(hour: 21, minute: 35), windowHours: 4, timeZone: tz)
         XCTAssertEqual(evening.startHour, 18)
