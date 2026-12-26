@@ -153,4 +153,28 @@ describe('recentTimelineModel', () => {
     expect(shouldShowHourTick(22, nearBottom, 44)).toBe(false);
     expect(shouldShowHourTick(20, nearBottom, 44)).toBe(true);
   });
+
+  it('keeps noon on the noon tick across New York DST transition days', () => {
+    if (Intl.DateTimeFormat().resolvedOptions().timeZone !== 'America/New_York') return;
+    for (const [day, startUtc, endUtc] of [
+      ['2026-03-08', '2026-03-08T16:00:00.000Z', '2026-03-08T16:30:00.000Z'],
+      ['2026-11-01', '2026-11-01T17:00:00.000Z', '2026-11-01T17:30:00.000Z'],
+    ] as const) {
+      const now = new Date(Date.parse(endUtc) + 15 * 60 * 1000);
+      const block = {
+        ...makeBlock('dst-noon', '午休', 12, 0, 12, 30),
+        started_at: startUtc,
+        ended_at: endUtc,
+      };
+      const result = buildHomeTimelineSnapshot({
+        timeBlocks: [block],
+        logs: [],
+        categories: [],
+        day,
+        now,
+      });
+      expect(result.timeBlocks[0]?.visibleStartHour).toBeCloseTo(12, 6);
+      expect(result.timeBlocks[0]?.visibleEndHour).toBeCloseTo(12.5, 6);
+    }
+  });
 });

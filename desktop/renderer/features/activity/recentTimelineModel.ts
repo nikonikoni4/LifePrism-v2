@@ -99,7 +99,6 @@ export function sliceHomeTimeBlocks(
   window: HomeTimelineWindow,
 ): HomeTimelineBlockSlice[] {
   const { start: dayStart, end: dayEnd } = bounds(day);
-  const spanMs = Math.max(dayEnd - dayStart, 1);
   const winStart = window.startHour;
   const winEnd = Math.min(window.endHour, window.nowHourFloat);
   if (winEnd <= winStart) return [];
@@ -121,8 +120,8 @@ export function sliceHomeTimeBlocks(
     const cEnd = Math.min(dayEnd, e);
     if (cEnd <= cStart) continue;
 
-    const startHour = ((cStart - dayStart) / spanMs) * 24;
-    const endHour = ((cEnd - dayStart) / spanMs) * 24;
+    const startHour = localClockHour(cStart, dayStart, dayEnd);
+    const endHour = localClockHour(cEnd, dayStart, dayEnd);
     const visStart = Math.max(winStart, startHour);
     const visEnd = Math.min(winEnd, endHour);
     if (visEnd <= visStart) continue;
@@ -183,6 +182,18 @@ export function sliceHomeTimeBlocks(
     }
   }
   return out;
+}
+
+/** Map an instant to the civil clock shown on the day axis.
+ * The interval is still clipped with epoch milliseconds, so DST changes do not
+ * make a block cross the wrong day or change its actual inclusion.
+ */
+function localClockHour(timestamp: number, dayStart: number, dayEnd: number): number {
+  if (timestamp <= dayStart) return 0;
+  if (timestamp >= dayEnd) return 24;
+  const value = new Date(timestamp);
+  return value.getHours() + value.getMinutes() / 60 + value.getSeconds() / 3600
+    + value.getMilliseconds() / 3_600_000;
 }
 
 export function sliceHomePcActivity(

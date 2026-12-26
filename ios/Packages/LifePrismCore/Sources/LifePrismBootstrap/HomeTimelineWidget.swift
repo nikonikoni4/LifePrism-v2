@@ -211,7 +211,6 @@ public enum HomeTimelineSlicer {
               let dayStartUs = try? parseUtcMicros(bounds.startUtc),
               let dayEndUs = try? parseUtcMicros(bounds.endUtc)
         else { return [] }
-        let spanUs = Double(max(1, dayEndUs - dayStartUs))
         let winStart = Double(window.startHour)
         let winEnd = min(Double(window.endHour), window.nowHourFloat)
         guard winEnd > winStart else { return [] }
@@ -233,8 +232,18 @@ public enum HomeTimelineSlicer {
             let dayEndClamped = min(dayEndUs, eUs)
             guard dayEndClamped > dayStartClamped else { continue }
 
-            let startHour = (Double(dayStartClamped - dayStartUs) / spanUs) * 24.0
-            let endHour = (Double(dayEndClamped - dayStartUs) / spanUs) * 24.0
+            let startHour = localClockHour(
+                microseconds: dayStartClamped,
+                dayStartUs: dayStartUs,
+                dayEndUs: dayEndUs,
+                timeZone: timeZone
+            )
+            let endHour = localClockHour(
+                microseconds: dayEndClamped,
+                dayStartUs: dayStartUs,
+                dayEndUs: dayEndUs,
+                timeZone: timeZone
+            )
             let visStart = max(winStart, startHour)
             let visEnd = min(winEnd, endHour)
             guard visEnd > visStart else { continue }
@@ -299,6 +308,26 @@ public enum HomeTimelineSlicer {
             }
         }
         return out
+    }
+
+    /// Uses local civil-clock coordinates for the labels while epoch timestamps
+    /// above continue to decide clipping and same-day visibility.
+    private static func localClockHour(
+        microseconds: Int64,
+        dayStartUs: Int64,
+        dayEndUs: Int64,
+        timeZone: TimeZone
+    ) -> Double {
+        if microseconds <= dayStartUs { return 0 }
+        if microseconds >= dayEndUs { return 24 }
+        let date = Date(timeIntervalSince1970: Double(microseconds) / 1_000_000.0)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = timeZone
+        let parts = cal.dateComponents([.hour, .minute, .second, .nanosecond], from: date)
+        return Double(parts.hour ?? 0)
+            + Double(parts.minute ?? 0) / 60.0
+            + Double(parts.second ?? 0) / 3600.0
+            + Double(parts.nanosecond ?? 0) / 3_600_000_000_000.0
     }
 
     /// Computes main-category 1-hour thumbnail bars strictly for `[window.startHour, window.endHour)`

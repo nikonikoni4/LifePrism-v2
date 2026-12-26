@@ -10,6 +10,7 @@ const TARGET_TESTS = [
   'tests/unit/moodStats.test.ts',
   'tests/unit/activityTimeline.test.ts',
   'tests/unit/customRecords.test.ts',
+  'tests/unit/recentTimeline.test.ts',
   'tests/components/TimeConsistency.test.tsx',
 ];
 
