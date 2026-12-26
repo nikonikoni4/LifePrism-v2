@@ -108,6 +108,32 @@ final class HomeTimelineWidgetTests: XCTestCase {
         XCTAssertEqual(legacyDecoded.enabledModules, [.recentDiary, .moodOverview])
     }
 
+    func testNewYorkClockNoonIsNoonOnBothTransitionDays() throws {
+        let zone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        for (date, utcHour) in [("2026-03-08", "16"), ("2026-11-01", "17")] {
+            let start = date + "T" + utcHour + ":00:00.000000Z"
+            let end = date + "T" + utcHour + ":30:00.000000Z"
+            let now = Date(timeIntervalSince1970: Double(try parseUtcMicros(end)) / 1_000_000 + 900)
+            let block = try TimeBlock(
+                id: "noon", content: "午休", startedAt: start, endedAt: end, color: "#bfdbfe",
+                createdAt: start, updatedAt: start, updatedBy: "ios-test"
+            )
+            let pc = ActivityTimelineSegment(
+                id: "pc", app: "App", title: "Test", startedAt: start, endedAt: end,
+                durationSeconds: 1800, categoryId: nil, categoryName: "开发", categoryColor: "#3B82F6",
+                subcategoryId: nil, subcategoryName: nil
+            )
+            let view = HomeTimelineSlicer.build(
+                timeBlocks: [block], activitySegments: [pc], categories: [], dateString: date,
+                now: now, timeZone: zone
+            )
+            let item = try XCTUnwrap(view.timeBlocks.first)
+            XCTAssertEqual(item.visibleStartHour, 12, accuracy: 0.000001)
+            XCTAssertEqual(item.visibleEndHour, 12.5, accuracy: 0.000001)
+            XCTAssertEqual(try XCTUnwrap(view.pcHours.first { $0.hour == 12 }).usedSec, 1800, accuracy: 0.001)
+        }
+    }
+
     func testWindowResolveEveningAndMidnightClamp() {
         let evening = HomeTimelineWindow.resolve(now: makeDate(hour: 21, minute: 35), windowHours: 4, timeZone: tz)
         XCTAssertEqual(evening.startHour, 18)

@@ -29,6 +29,36 @@ final class RecordWorkspaceTests: XCTestCase {
         return (app, type)
     }
 
+    func testManualWritesReserveSpaceForSyncEnvelopeAndDeletion() throws {
+        let (app, _) = try fixture()
+        let type = try app.records.createManualType(
+            name: "文本", fields: [NewRecordFieldSpec(displayName: "摘录")]
+        )
+        let field = try XCTUnwrap(type.fields.first).fieldKey
+        let saved = try app.records.createManualRecord(typeId: type.id, fields: [field: .string("保留原文")])
+        // One backslash becomes four bytes after encoding fields_json and its outer string.
+        let escaped = String(repeating: "\\", count: SyncProtocolConstants.maxChangesPayloadBytes / 4)
+        let oversized: [String: RecordFieldValue] = [field: .string(escaped)]
+        let before = try app.syncStore.currentSyncSeq()
+        XCTAssertThrowsError(try app.records.createManualRecord(typeId: type.id, fields: oversized))
+        XCTAssertThrowsError(try app.records.updateManualRecord(id: saved.id, fields: oversized))
+        XCTAssertEqual(try app.syncStore.currentSyncSeq(), before)
+        XCTAssertEqual(try app.records.repo.fetchRecord(id: saved.id)?.fields[field], .string("保留原文"))
+    }
+
+    func testOnlyNewMobileTypesRequireVersionSevenIdentifiers() throws {
+        let (app, oldType) = try fixture()
+        XCTAssertThrowsError(try app.records.createManualType(
+            name: "错误版本", typeId: "018fa029-5dc0-4c91-b62d-adedcd1b3142"
+        ))
+        XCTAssertThrowsError(try app.records.createManualType(
+            name: "错误变体", typeId: "018fa029-5dc0-7c91-062d-adedcd1b3142"
+        ))
+        let id = "018fa029-5dc0-7c91-b62d-adedcd1b3142"
+        XCTAssertEqual(try app.records.createManualType(name: "新类型", typeId: id).id, id)
+        XCTAssertEqual(try app.records.createManualRecord(typeId: oldType.id, contentMd: "旧类型").typeId, oldType.id)
+    }
+
     func testRangeAcrossMonthsReverseAndSingleDay() {
         var range = RecordInterval()
         range.select("2027-01-02")
