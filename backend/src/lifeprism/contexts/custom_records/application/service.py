@@ -142,12 +142,17 @@ class RecordsService:
             updated_by=self._instance,
             deleted_at=now if delete else None,
         )
-        if table == ENTRIES and row.estimated_wire_bytes() > MAX_CUSTOM_RECORD_WIRE_BYTES:
-            raise ValidationError(
-                f"记录内容过大, 编码后约 {row.estimated_wire_bytes()} 字节, "
-                f"请缩小字段后重试 (上限 {MAX_CUSTOM_RECORD_WIRE_BYTES} 字节)",
-                code="RECORD_SYNC_PAYLOAD_TOO_LARGE",
-            )
+        # The write budget reserves space for a future tombstone. Legacy rows can
+        # still be deleted locally, even if their payload cannot fit a sync page.
+        if table == ENTRIES and not delete:
+            size = row.estimated_wire_bytes()
+            if size > MAX_CUSTOM_RECORD_WIRE_BYTES:
+                raise ValidationError(
+                    f"记录内容过大 (ID {key})。编码后约 {size} 字节。"
+                    f"保存上限为 {MAX_CUSTOM_RECORD_WIRE_BYTES} 字节。"
+                    "请缩小字段或正文后重新保存。删除会保留原内容, 无法保证恢复同步。",
+                    code="RECORD_SYNC_PAYLOAD_TOO_LARGE",
+                )
         return self._repo.save(row)
 
     def save_type(self, key: str, item: RecordType, expected: ExpectedVersion) -> SyncRow:

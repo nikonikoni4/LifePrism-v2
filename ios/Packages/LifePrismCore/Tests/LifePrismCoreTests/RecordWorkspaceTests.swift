@@ -5,6 +5,7 @@ import LifePrismInfra
 import LifePrismShared
 import MediaContext
 import RecordsContext
+import SyncContext
 import XCTest
 
 final class RecordWorkspaceTests: XCTestCase {
@@ -41,9 +42,56 @@ final class RecordWorkspaceTests: XCTestCase {
         let oversized: [String: RecordFieldValue] = [field: .string(escaped)]
         let before = try app.syncStore.currentSyncSeq()
         XCTAssertThrowsError(try app.records.createManualRecord(typeId: type.id, fields: oversized))
-        XCTAssertThrowsError(try app.records.updateManualRecord(id: saved.id, fields: oversized))
+        XCTAssertThrowsError(try app.records.updateManualRecord(id: saved.id, fields: oversized)) { error in
+            XCTAssertEqual((error as? SyncCoreError)?.code, "RECORD_SYNC_PAYLOAD_TOO_LARGE")
+            XCTAssertTrue(error.localizedDescription.contains(saved.id))
+            XCTAssertTrue(error.localizedDescription.contains("缩小字段"))
+        }
         XCTAssertEqual(try app.syncStore.currentSyncSeq(), before)
         XCTAssertEqual(try app.records.repo.fetchRecord(id: saved.id)?.fields[field], .string("保留原文"))
+
+        // Reproduce an old client whose local save predated the wire budget.
+        try app.db.inTransaction {
+            try app.records.repo.upsertRecord(saved.with(fields: oversized, syncSeq: app.db.nextSyncSeq()))
+        }
+        let legacy = try XCTUnwrap(app.records.getRecordSnapshot(id: saved.id).latest)
+        XCTAssertEqual(legacy.fields[field], .string(escaped))
+        XCTAssertThrowsError(try app.syncStore.getChangesPage(
+            sinceSeq: before, targetPeerId: "win#wire", forPush: true
+        )) { error in
+            XCTAssertEqual((error as? SyncCoreError)?.code, "PAYLOAD_TOO_LARGE")
+            XCTAssertTrue(error.localizedDescription.contains(saved.id))
+        }
+        let repaired = try app.records.updateManualRecord(id: saved.id, fields: [field: .string("已缩小")])
+        let page = try app.syncStore.getChangesPage(sinceSeq: before, targetPeerId: "win#wire", forPush: true)
+        XCTAssertEqual(page.batch.tables["custom_records"], [try repaired.toSyncRow()])
+    }
+
+    func testRecordExactlyAtWriteBudgetCanBeDeletedAndPushedIntact() throws {
+        let (app, _) = try fixture()
+        let type = try app.records.createManualType(
+            name: "文本", fields: [NewRecordFieldSpec(displayName: "摘录")]
+        )
+        let field = try XCTUnwrap(type.fields.first).fieldKey
+        let seed = try app.records.createManualRecord(
+            typeId: type.id, contentMd: "中文😀", fields: [field: .string("a")]
+        )
+        let base = try seed.toSyncRow().estimatedWireBytes()
+        let extra = SyncProtocolConstants.maxCustomRecordWireBytes - base
+        let text = "a" + String(repeating: "\\", count: extra / 4) + String(repeating: "x", count: extra % 4)
+        let saved = try app.records.updateManualRecord(id: seed.id, fields: [field: .string(text)])
+        XCTAssertEqual(try saved.toSyncRow().estimatedWireBytes(), SyncProtocolConstants.maxCustomRecordWireBytes)
+        XCTAssertThrowsError(try app.records.updateManualRecord(id: saved.id, contentMd: saved.contentMd + "x"))
+        XCTAssertEqual(try app.syncStore.currentSyncSeq(), saved.syncSeq)
+        let result = try app.records.deleteManualRecord(id: saved.id)
+        XCTAssertTrue(result.deleted)
+        let page = try app.syncStore.getChangesPage(sinceSeq: saved.syncSeq, targetPeerId: "win#wire", forPush: true)
+        let wire = try XCTUnwrap(page.encodedWireData)
+        XCTAssertLessThanOrEqual(wire.count, SyncProtocolConstants.maxChangesPayloadBytes)
+        let tombstone = try XCTUnwrap(page.batch.tables["custom_records"]?.first)
+        XCTAssertEqual(tombstone.pk, saved.id)
+        XCTAssertNotNil(tombstone.deletedAt)
+        XCTAssertEqual(tombstone.payloadValue(for: "fields_json"), .string(try saved.encodeFieldsJSON()))
     }
 
     func testOnlyNewMobileTypesRequireVersionSevenIdentifiers() throws {

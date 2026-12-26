@@ -6,10 +6,10 @@ import { useOwnerTypeMedia } from '@renderer/features/media';
 import { getTodayLocalDateKey } from '@renderer/shared/time';
 import { icons } from '../Views';
 import { useRecords } from '../api';
+import { recordWindowOptions } from '../range';
 import {
   entryPhotos,
   isPurePhotoRecord,
-  recordWindowOptions,
   recordsInRange,
 } from './records';
 import { RecordCard } from './RecordCard';

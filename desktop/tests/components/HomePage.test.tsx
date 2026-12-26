@@ -15,6 +15,7 @@ afterEach(() => {
   cleanup();
   useBackendStatusStore.setState({ status: initial });
   delete window.lifeprism;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -104,22 +105,25 @@ const widget: Widget = {
 const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
 
 describe('home layout editor', () => {
-  it('loads only the configured record window and its media owners', async () => {
-    const recordsLoad = vi.fn(async () => ({ types: [type], entries: [entry(1), entry(2)] }));
+  it.each([7, 30, 90] as const)('loads only the configured %i days and their media owners', async (days) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2027, 0, 4, 12));
+    const entries = [entry(35 - days), entry(36 - days), entry(35), entry(36), { ...entry(34), type_id: 'other' }];
+    const recordsLoad = vi.fn(async () => ({ types: [type], entries }));
     const mediaList = vi.fn(async () => []);
     show(
-      [{ id: 'photos', kind: 'record', size: 's', config: { ...config, mode: 'photos', days: 30, highlights: ['km'] } }],
-      { recordsLoad, mediaList, entries: [entry(1), entry(2)] },
+      [{ id: 'photos', kind: 'record', size: 's', config: { ...config, mode: 'photos', days, highlights: ['km'] } }],
+      { recordsLoad, mediaList },
     );
     await screen.findByRole('button', { name: '打开散步' });
     await vi.waitFor(() => expect(mediaList).toHaveBeenCalled());
     expect(recordsLoad).toHaveBeenCalledWith({
-      startTime: expect.any(String),
-      endTime: expect.stringMatching(/\.999999Z$/),
+      startTime: new Date(2027, 0, 5 - days).toISOString(),
+      endTime: new Date(2027, 0, 4, 23, 59, 59, 999).toISOString().replace('Z', '999Z'),
     });
     expect(mediaList).toHaveBeenCalledWith({
       ownerType: 'custom_record',
-      ownerIds: ['r2', 'r1'],
+      ownerIds: ['r35', 'r' + (36 - days)],
     });
   });
 

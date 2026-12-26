@@ -2,22 +2,6 @@ import type { RecordConfig } from '@bridge/home';
 import type { RecordEntryDto, RecordTypeDto, MediaAttachmentDto } from '@bridge/types';
 import { shiftDay as shiftDateKey } from '@renderer/shared/calendar';
 
-export function recordDateRange(startKey: string, endKey: string) {
-  const start = new Date(startKey + 'T12:00:00');
-  start.setHours(0, 0, 0, 0);
-  const next = new Date(endKey + 'T12:00:00');
-  next.setDate(next.getDate() + 1);
-  next.setHours(0, 0, 0, 0);
-  return {
-    startTime: start.toISOString(),
-    endTime: new Date(next.getTime() - 1).toISOString().replace(/Z$/, '999Z'),
-  };
-}
-
-export function recordWindowOptions(today: string, days: 7 | 30 | 90) {
-  return recordDateRange(shiftDateKey(today, 1 - days), today);
-}
-
 export const modeNames = { recent: '最近记录', trend: '数值趋势', photos: '照片回顾' } as const;
 export const ranges = [7, 30, 90] as const;
 

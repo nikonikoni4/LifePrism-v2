@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useRecords } from './api';
+import { recordDateRange } from './range';
 import type { PageComponentProps } from '@renderer/shared/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -76,16 +77,6 @@ function shiftDay(key: string, delta: number) {
   const date = dateAtNoon(key);
   date.setDate(date.getDate() + delta);
   return dateKey(date);
-}
-
-function utcDayRange(startKey: string, endKey: string) {
-  const start = dateAtNoon(startKey);
-  start.setHours(0, 0, 0, 0);
-  const next = dateAtNoon(endKey);
-  next.setDate(next.getDate() + 1);
-  next.setHours(0, 0, 0, 0);
-  const endTime = new Date(next.getTime() - 1).toISOString().replace(/Z$/, '999Z');
-  return { startTime: start.toISOString(), endTime };
 }
 
 function dateLabel(key: string) {
@@ -203,7 +194,7 @@ function Workspace({
   const [loadedWeeks, setLoadedWeeks] = useState(1);
   const today = dateKey(new Date());
   const windowStart = from || shiftDay(today, -(loadedWeeks * 7 - 1));
-  const loadRange = from && to ? utcDayRange(from, to) : utcDayRange(windowStart, today);
+  const loadRange = recordDateRange(windowStart, to || today);
   const { data, isError, refetch } = useRecords(instance, loadRange);
   const ownerIds = useMemo(() => (data?.entries ?? []).map((entry) => entry.id), [data?.entries]);
   const attachments = useOwnerTypeMedia('custom_record', { ownerIds, enabled: !!data });

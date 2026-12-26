@@ -4,7 +4,7 @@ import type { CardProps, SettingsProps, Widget } from '@renderer/shared/widgets'
 import { getTodayLocalDateKey, isoToLocalDateKey } from '@renderer/shared/time';
 import { Loading, preview, clock } from '@renderer/shared/ui/Summary';
 import { Books } from '@renderer/shared/ui/Illustrations';
-import { recordDateRange, recordWindowOptions } from './home/records';
+import { recordDateRange, recordWindowOptions } from './range';
 import { useRecords } from './api';
 
 const binding = (widget: Widget) => ('options' in widget ? widget.options?.typeId : undefined);

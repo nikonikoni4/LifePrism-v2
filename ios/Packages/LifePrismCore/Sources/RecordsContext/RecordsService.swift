@@ -15,7 +15,9 @@ public final class RecordsService: @unchecked Sendable {
         guard bytes > SyncProtocolConstants.maxCustomRecordWireBytes else { return }
         throw SyncCoreError.validation(
             code: "RECORD_SYNC_PAYLOAD_TOO_LARGE",
-            detail: "记录内容编码后约 \(bytes) 字节，请缩小字段后重试（上限 \(SyncProtocolConstants.maxCustomRecordWireBytes) 字节）"
+            detail: "记录内容过大（ID \(candidate.id)），编码后约 \(bytes) 字节，"
+                + "保存上限为 \(SyncProtocolConstants.maxCustomRecordWireBytes) 字节。"
+                + "请缩小字段或正文后重新保存。删除会保留原内容，无法保证恢复同步。"
         )
     }
 
@@ -381,7 +383,8 @@ public final class RecordsService: @unchecked Sendable {
                 receivedFromPeer: .some(nil),
                 syncSeq: seq
             )
-            try validateSyncWireBudget(deleted)
+            // A tombstone uses the space reserved on save. The sync page still
+            // enforces its hard limit for legacy rows that were already too big.
             try repo.upsertRecord(deleted)
             return DeleteResult(
                 deleted: true,

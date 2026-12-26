@@ -6,6 +6,7 @@ from types import MappingProxyType
 from typing import Literal
 
 from lifeprism.shared import (
+    MAX_SYNC_WIRE_BYTES,
     InstanceId,
     Sha256Hex,
     SyncRow,
@@ -29,7 +30,7 @@ MAX_MISSING_BLOBS_BATCH = 10_000  # Max SHA-256 items per /sync/v1/blobs/missing
 DEFAULT_CHANGES_PAGE_BYTES = 8 * 1024 * 1024  # 8 MiB target soft budget per changes page
 MIN_CHANGES_PAGE_BYTES = 64 * 1024  # 64 KiB minimum HTTP client-requested page budget
 MAX_CHANGES_PAGE_BYTES = 8 * 1024 * 1024  # 8 MiB maximum HTTP client-requested page budget
-MAX_CHANGES_PAYLOAD_BYTES = 16 * 1024 * 1024  # 16 MiB hard UTF-8 JSON ceiling per changes HTTP body
+MAX_CHANGES_PAYLOAD_BYTES = MAX_SYNC_WIRE_BYTES
 MAX_PULL_PAGES_PER_ROUND = 256
 MAX_PUSH_PAGES_PER_ROUND = 256
 

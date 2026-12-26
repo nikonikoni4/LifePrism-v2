@@ -7,9 +7,19 @@ from fastapi.testclient import TestClient
 
 from lifeprism.adapters.http.app import create_http_app
 from lifeprism.bootstrap import AppContainer
-from lifeprism.contexts.custom_records.infra.sqlite import RecordsSyncAdapter
+from lifeprism.contexts.custom_records.domain.model import Entry, RecordField, RecordType
+from lifeprism.contexts.custom_records.infra.sqlite import RecordsRepository, RecordsSyncAdapter
+from lifeprism.contexts.sync.domain import MAX_CHANGES_PAYLOAD_BYTES
 from lifeprism.infra.config import Settings
-from lifeprism.shared import InstanceId, UtcTimestamp, ValidationError
+from lifeprism.shared import (
+    MAX_CUSTOM_RECORD_WIRE_BYTES,
+    ExpectedVersion,
+    InstanceId,
+    PayloadTooLargeError,
+    SyncRow,
+    UtcTimestamp,
+    ValidationError,
+)
 
 ROOT = "/api/v1/custom-records"
 
@@ -315,7 +325,7 @@ def test_custom_records_normalizes_offset_and_millisecond_occurred_at(tmp_path: 
 def test_offline_entry_for_soft_deleted_type_syncs_without_deadlock_and_stays_readonly(
     tmp_path: Path,
 ) -> None:
-    from lifeprism.shared import ExpectedVersion, NotFoundError, SyncRow
+    from lifeprism.shared import NotFoundError
 
     peer = InstanceId("ios#0123456789ab")
     with (
@@ -391,8 +401,6 @@ def test_offline_entry_for_soft_deleted_type_syncs_without_deadlock_and_stays_re
         assert tombstone["name"] == starter.payload["name"]
 
         # Editing under deleted type stays blocked (read-only), while deleting succeeds.
-        from lifeprism.contexts.custom_records.domain.model import Entry
-
         with pytest.raises(NotFoundError):
             app.records_service.save_entry(
                 "ios-offline-entry",
@@ -427,8 +435,6 @@ def test_offline_entry_for_soft_deleted_type_syncs_without_deadlock_and_stays_re
 
 
 def test_custom_records_fields_json_uses_rfc8785_canonical_floats() -> None:
-    from lifeprism.contexts.custom_records.domain.model import Entry
-
     item = Entry(
         "quick-note",
         "manual",
@@ -440,88 +446,122 @@ def test_custom_records_fields_json_uses_rfc8785_canonical_floats() -> None:
     assert item.payload()["fields_json"] == '{"neg":0,"path":"a/b","rating":1,"tiny":1e-7}'
 
 
-def test_custom_record_wire_budget_rejects_new_oversize_and_allows_repair(tmp_path: Path) -> None:
-    from lifeprism.contexts.custom_records.domain.model import Entry, RecordField, RecordType
-    from lifeprism.contexts.custom_records.infra.sqlite import RecordsRepository
-    from lifeprism.shared import (
-        MAX_CUSTOM_RECORD_WIRE_BYTES,
-        ExpectedVersion,
-        SyncRow,
+def _wire_fixture(app: AppContainer) -> tuple[SyncRow, Entry]:
+    ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
+    schema = RecordType(
+        "历史类型",
+        "",
+        "NotebookPen",
+        "#437765",
+        "manual",
+        False,
+        0,
+        (RecordField("blob", "内容", "text", "", True, False),),
     )
+    app.records_service.save_type("text-type", schema, ExpectedVersion.absent(app.instance_id))
+    item = Entry("text-type", "manual", str(ts), "中文😀", "", (("blob", ""),))
+    row = SyncRow(
+        table="custom_records",
+        pk="wire-entry",
+        payload=item.payload(),
+        created_at=ts,
+        updated_at=ts,
+        updated_by=app.instance_id,
+    )
+    return row, item
 
+
+def test_custom_record_wire_boundary_survives_delete_and_real_sync_page(tmp_path: Path) -> None:
     with AppContainer.build(Settings.for_testing(tmp_path), enable_diary_mirror=False) as app:
-        ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
-        type_id = "legacy-type"
-        type_row = SyncRow(
-            table="custom_record_types",
-            pk=type_id,
-            payload=RecordType(
-                "历史类型",
-                "",
-                "NotebookPen",
-                "#437765",
-                "manual",
-                False,
-                0,
-                (RecordField("blob", "内容", "text", "", True, False),),
-            ).payload(),
-            created_at=ts,
-            updated_at=ts,
-            updated_by=app.instance_id,
+        row, item = _wire_fixture(app)
+        # A backslash becomes four bytes after encoding fields_json and its outer string.
+        count, remainder = divmod(MAX_CUSTOM_RECORD_WIRE_BYTES - row.estimated_wire_bytes(), 4)
+        item = replace(item, fields=(("blob", "\\" * count + "x" * remainder),))
+        peer = InstanceId("ios#wire")
+        before = app.sync_store.current_sync_seq()
+        saved = app.records_service.save_entry(
+            row.pk, item, ExpectedVersion.absent(app.instance_id), [], {}, None
         )
-        RecordsRepository(app.db).save(type_row)
-        huge_fields = (("blob", "\\" * (MAX_CUSTOM_RECORD_WIRE_BYTES // 4)),)
+        assert saved.estimated_wire_bytes() == MAX_CUSTOM_RECORD_WIRE_BYTES
+        active = app.sync_store.get_changes_page(before, peer)
+        assert active.encoded_wire_bytes
+        assert len(active.encoded_wire_bytes) <= MAX_CHANGES_PAYLOAD_BYTES
+        assert active.batch.rows_for("custom_records") == (saved,)
+
+        expected = ExpectedVersion.active(app.instance_id, saved.sync_seq)
         with pytest.raises(ValidationError, match="记录内容过大"):
             app.records_service.save_entry(
-                "new-oversized",
-                Entry(type_id, "manual", str(ts), "", "", huge_fields),
-                ExpectedVersion(instance_id=app.instance_id, state="absent", sync_seq=0),
-                [],
-                {},
-                None,
+                row.pk, replace(item, content_md=item.content_md + "x"), expected, [], {}, None
             )
-        legacy = SyncRow(
-            table="custom_records",
-            pk="legacy-oversized",
-            payload=Entry(
-                type_id,
-                "manual",
-                str(ts),
-                "",
-                "",
-                huge_fields,
-            ).payload(),
-            created_at=ts,
-            updated_at=ts,
-            updated_by=app.instance_id,
-        )
-        stored = RecordsRepository(app.db).save(legacy)
-        assert app.records_service.lookup("custom_records", stored.pk) is not None
+        assert app.sync_store.current_sync_seq() == saved.sync_seq
+        app.records_service.delete("custom_records", row.pk, expected)
+        deleted = app.sync_store.get_changes_page(saved.sync_seq, peer, for_push=True)
+        assert deleted.encoded_wire_bytes
+        assert len(deleted.encoded_wire_bytes) <= MAX_CHANGES_PAYLOAD_BYTES
+        (tombstone,) = deleted.batch.rows_for("custom_records")
+        assert tombstone.is_deleted
+        assert tombstone.pk == saved.pk
+        assert tombstone.payload == saved.payload
 
-        with pytest.raises(ValidationError, match="记录内容过大"):
-            app.records_service.delete(
-                "custom_records",
-                stored.pk,
-                ExpectedVersion(
-                    instance_id=app.instance_id,
-                    state="active",
-                    sync_seq=stored.sync_seq,
-                ),
+
+def test_custom_record_wire_budget_rejects_new_oversize_and_allows_repair(tmp_path: Path) -> None:
+    with AppContainer.build(Settings.for_testing(tmp_path), enable_diary_mirror=False) as app:
+        row, item = _wire_fixture(app)
+        oversized = replace(item, fields=(("blob", "\\" * (MAX_CHANGES_PAYLOAD_BYTES // 4)),))
+        before = app.sync_store.current_sync_seq()
+        with pytest.raises(ValidationError, match=r"记录内容过大.*wire-entry.*缩小字段") as error:
+            app.records_service.save_entry(
+                row.pk, oversized, ExpectedVersion.absent(app.instance_id), [], {}, None
             )
+        assert error.value.code == "RECORD_SYNC_PAYLOAD_TOO_LARGE"
+        assert app.sync_store.current_sync_seq() == before
 
+        # Emulate a row stored by an older client, beyond even the real HTTP hard limit.
+        stored = RecordsRepository(app.db).save(replace(row, payload=oversized.payload()))
+        assert app.records_service.lookup("custom_records", row.pk) == stored
+        peer = InstanceId("ios#wire")
+        with pytest.raises(PayloadTooLargeError) as blocked:
+            app.sync_store.get_changes_page(before, peer)
+        assert blocked.value.pk == row.pk
         repaired = app.records_service.save_entry(
             stored.pk,
-            Entry(type_id, "manual", str(ts), "修正后的正文", "", ()),
-            ExpectedVersion(
-                instance_id=app.instance_id,
-                state="active",
-                sync_seq=stored.sync_seq,
-            ),
+            replace(item, fields=(("blob", "已缩小"),)),
+            ExpectedVersion.active(app.instance_id, stored.sync_seq),
             [],
             {},
             None,
         )
-        assert repaired.payload["content_md"] == "修正后的正文"
+        page = app.sync_store.get_changes_page(before, peer)
+        assert page.batch.rows_for("custom_records") == (repaired,)
+
+
+def test_deleted_type_allows_legacy_local_delete_without_skipping_oversize(tmp_path: Path) -> None:
+    with AppContainer.build(Settings.for_testing(tmp_path), enable_diary_mirror=False) as app:
+        row, item = _wire_fixture(app)
+        schema = app.records_service.lookup("custom_record_types", item.type_id)
+        assert schema
+        app.records_service.delete(
+            "custom_record_types",
+            item.type_id,
+            ExpectedVersion.active(app.instance_id, schema.sync_seq),
+        )
+        oversized = replace(item, fields=(("blob", "\\" * (MAX_CHANGES_PAYLOAD_BYTES // 4)),))
+        repo = RecordsRepository(app.db)
+        stored = repo.save(replace(row, payload=oversized.payload()))
+        app.records_service.delete(
+            "custom_records",
+            stored.pk,
+            ExpectedVersion.active(app.instance_id, stored.sync_seq),
+        )
+        deleted = repo.get("custom_records", stored.pk)
+        assert deleted
+        assert deleted.is_deleted
+        assert deleted.payload == stored.payload
+        with pytest.raises(PayloadTooLargeError) as blocked:
+            app.sync_store.get_changes_page(stored.sync_seq, InstanceId("ios#wire"))
+        assert blocked.value.pk == stored.pk
+        assert blocked.value.sync_seq == deleted.sync_seq
+        assert blocked.value.limit_bytes == MAX_CHANGES_PAYLOAD_BYTES
 
 
 def test_custom_records_occ_conflict_returns_latest_snapshot(tmp_path: Path) -> None:
@@ -549,9 +589,7 @@ def test_custom_records_occ_conflict_returns_latest_snapshot(tmp_path: Path) -> 
 def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
     tmp_path: Path,
 ) -> None:
-    from lifeprism.contexts.custom_records.domain.model import RecordField, RecordType
     from lifeprism.contexts.sync.domain import SyncChangesBatch
-    from lifeprism.shared import ExpectedVersion, SyncRow
 
     peer = InstanceId("ios#0123456789ab")
     ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
@@ -740,9 +778,7 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
 
 
 def test_mobile_cannot_seed_quick_note_on_empty_host(tmp_path: Path) -> None:
-    from lifeprism.contexts.custom_records.domain.model import RecordType
     from lifeprism.contexts.sync.domain import SyncChangesBatch
-    from lifeprism.shared import SyncRow
 
     peer = InstanceId("ios#0123456789ab")
     ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
