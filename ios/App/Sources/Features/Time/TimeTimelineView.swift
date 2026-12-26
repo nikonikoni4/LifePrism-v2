@@ -71,8 +71,7 @@ struct TimeTimelineView: View {
 
             floatingGlassHeader
         }
-        .navigationBarHidden(true)
-        .interactivePopGesture(enabled: true)
+        .customBackNavigation()
         .task(id: "\(selectedDate)-\(store.dataVersion)") {
             await loadDayData()
         }

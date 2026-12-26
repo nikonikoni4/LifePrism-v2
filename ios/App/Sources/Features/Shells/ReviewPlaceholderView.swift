@@ -93,7 +93,6 @@ struct ReviewPlaceholderView: View {
             .padding(.bottom, 28)
         }
         .background(palette.base.ignoresSafeArea())
-        .navigationBarHidden(true)
         .task(id: "\(anchorDate)-\(store.dataVersion)") {
             await loadDailyOverview()
         }

@@ -35,10 +35,14 @@ struct MoodView: View {
 
     private var wash: MoodWash { MoodWash(scene, score: vm.score) }
     private var busy: Bool { vm.isSaving || vm.isAttachingPhoto }
-    private var canInteractivePop: Bool {
-        guard !busy, !showingComposer, !showingLexiconSheet, !confirmLeave else { return false }
-        if vm.mode == .record { return true }
-        return !vm.hasDraft && !fromTimeline
+    private var timelineExitsModule: Bool { initialDay != nil || initialMode == .record }
+    private var backSwipe: BackSwipePolicy {
+        guard !busy, !showingComposer, !showingLexiconSheet, !confirmLeave else { return .blocked }
+        if vm.mode == .record {
+            return timelineExitsModule ? .pop : .handle(leaveTimeline)
+        }
+        if vm.hasDraft || fromTimeline { return .handle(backFromPresent) }
+        return .pop
     }
     private var paused: Bool {
         scenePhase != .active || sourceTab != store.selectedTab || showingComposer || showingLexiconSheet || confirmLeave
@@ -53,8 +57,7 @@ struct MoodView: View {
                 present
             }
         }
-        .toolbar(.hidden, for: .navigationBar)
-        .interactivePopGesture(enabled: canInteractivePop)
+        .customBackNavigation(backSwipe)
         .environment(\.colorScheme, .light)
         .onAppear { if sourceTab == nil { sourceTab = store.selectedTab } }
         .onDisappear { sound.stop() }
@@ -148,25 +151,20 @@ struct MoodView: View {
     private var scoreControl: some View {
         GeometryReader { proxy in
             let bounds = proxy.frame(in: .local)
-            let edgeGuard: CGFloat = bounds.width > 120 ? 20 : 0
-            let accepts: (CGPoint) -> Bool = { pt in
-                bounds.contains(pt) && pt.x >= edgeGuard
-            }
+            let edgeGuard: CGFloat = bounds.width > 120 ? 24 : 0
             Color.clear
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0)
-                    .updating($dragging) { value, active, _ in
-                        active = accepts(value.startLocation)
-                    }
+                    .updating($dragging) { _, active, _ in active = true }
                     .onChanged { value in
-                        guard accepts(value.startLocation) else { return }
-                        let fraction = (Double(value.location.x / max(1, bounds.width)) - 0.1) / 0.8
+                        let x = value.location.x + edgeGuard
+                        let fraction = (Double(x / max(1, bounds.width)) - 0.1) / 0.8
                         adjustScore((100 * min(1, max(0, fraction))).rounded())
                         if value.time.timeIntervalSince(lastTouch) > 0.32 { lastTouch = value.time }
                     }
-                    .onEnded { value in
-                        if accepts(value.startLocation) { lastTouch = value.time }
-                    })
+                    .onEnded { value in lastTouch = value.time })
+                // Exclude the edge from hit testing before the zero-distance drag starts.
+                .padding(.leading, edgeGuard)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("心情分数，\(scene.rawValue)")
@@ -182,7 +180,7 @@ struct MoodView: View {
 
     private var header: some View {
         HStack(spacing: 0) {
-            Button { requestLeave(records: fromTimeline) } label: {
+            Button(action: backFromPresent) {
                 Image(systemName: "chevron.left").font(.system(size: 20, weight: .medium))
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
@@ -305,12 +303,16 @@ struct MoodView: View {
     }
 
     private func leaveTimeline() {
-        if initialDay != nil || initialMode == .record {
+        if timelineExitsModule {
             dismiss()
         } else {
             fromTimeline = false
             vm.prepareNewEntry(day: nil)
         }
+    }
+
+    private func backFromPresent() {
+        requestLeave(records: fromTimeline)
     }
 
     private func requestLeave(records: Bool) {

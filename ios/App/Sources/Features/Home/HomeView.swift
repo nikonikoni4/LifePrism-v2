@@ -50,7 +50,6 @@ struct HomeView: View {
                 await vm.load(store: store)
             }
         }
-        .navigationBarHidden(true)
         .task(id: store.dataVersion) {
             await vm.load(store: store)
         }

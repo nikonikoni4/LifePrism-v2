@@ -1,7 +1,20 @@
 name: iOS Navigation
 
 on:
+  push:
+    branches: [main]
+    paths: &navigation-paths
+      - "ios/**"
+      - "scripts/test_ios_navigation.sh"
+      - ".github/workflows/ios-navigation.yml"
+  pull_request:
+    paths: *navigation-paths
   workflow_dispatch:
+    inputs:
+      intel_runner:
+        description: Use an Intel Mac when arm64 hosts are unavailable
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -9,7 +22,7 @@ permissions:
 jobs:
   navigation:
     name: Edge swipe (iPhone Simulator)
-    runs-on: macos-15
+    runs-on: ${{ inputs.intel_runner && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 35
     env:
       HOMEBREW_NO_AUTO_UPDATE: "1"

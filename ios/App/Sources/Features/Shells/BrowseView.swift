@@ -116,7 +116,6 @@ struct BrowseView: View {
             .padding(.bottom, 28)
         }
         .background(palette.base.ignoresSafeArea())
-        .navigationBarHidden(true)
     }
 
     private func portalCard(_ item: PortalItem) -> some View {

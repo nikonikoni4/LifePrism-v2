@@ -4,8 +4,17 @@ set windows-shell := ["pwsh", "-NoLogo", "-NoProfile", "-Command"]
 default:
     @just --list
 
-# Fast incremental verification (backend lint/typecheck + desktop typecheck/lint/boundaries)
-check-changed:
+# SwiftUI destinations hiding system navigation must use the shared back policy
+ios-navigation-check:
+    uv --directory backend run python ../scripts/check_ios_navigation.py
+
+# Native edge swipes on a disposable iPhone simulator (macOS, Xcode 16)
+ios-navigation-test: ios-navigation-check
+    cd ios && xcodegen generate
+    bash scripts/test_ios_navigation.sh
+
+# Fast incremental verification (navigation + backend + desktop)
+check-changed: ios-navigation-check
     uv --directory packages/myagent run ruff check .
     uv --directory packages/myagent run ruff format --check .
     uv --directory backend run ruff check .
@@ -42,7 +51,7 @@ sync-contracts-sync:
     uv --directory backend run python ../scripts/export_sync_contracts.py
 
 # Full repository verification (backend + OpenAPI contract + desktop tests & build)
-check-all:
+check-all: ios-navigation-check
     uv --directory packages/myagent run ruff check .
     uv --directory packages/myagent run ruff format --check .
     uv --directory packages/myagent run pytest -q

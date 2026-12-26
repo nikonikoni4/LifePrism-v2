@@ -50,8 +50,7 @@ struct DiaryView: View {
             }
         }
         .background(palette.diaryCanvas.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
-        .interactivePopGesture(enabled: !busy && !vm.hasUnsavedEdits && !showingCalendarSheet && !showingMore && lightboxStartIndex == nil)
+        .customBackNavigation(backSwipe)
         .environment(\.colorScheme, palette.colorScheme)
         .sheet(isPresented: $showingMore, onDismiss: sheetDismissed) { moreSheet }
         .task(id: "\(store.dataVersion)-\(store.blobRefreshToken)") {
@@ -165,6 +164,13 @@ struct DiaryView: View {
 
     private var busy: Bool {
         vm.isSaving || vm.isLoading || vm.isAttachingPhoto
+    }
+
+    private var backSwipe: BackSwipePolicy {
+        guard !busy, !showingCalendarSheet, !showingMore, lightboxStartIndex == nil,
+              !showingUnsavedSwitchAlert, !showingDeleteConfirm,
+              !vm.showingStaleAlert, !vm.showingDeleteConflictAlert else { return .blocked }
+        return vm.hasUnsavedEdits ? .handle(requestBack) : .pop
     }
 
     private var navigationRow: some View {

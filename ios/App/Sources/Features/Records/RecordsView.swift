@@ -141,8 +141,7 @@ struct RecordsView: View {
         .padding(.horizontal, 14)
         .background(palette.diaryCanvas.ignoresSafeArea())
         .tint(accent)
-        .navigationBarBackButtonHidden(true)
-        .toolbar(.hidden, for: .navigationBar)
+        .customBackNavigation(sheet == nil && editor == nil && pendingNewTypeEditor == nil ? .pop : .blocked)
         .task(id: "\(store.dataVersion)-\(retry)-\(loadedWeeks)-\(windowStartDay)-\(windowEndDay)") {
             do {
                 let latest = try await store.runOnStorage {

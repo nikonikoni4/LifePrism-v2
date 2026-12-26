@@ -199,8 +199,7 @@ struct TimeOverviewView: View {
             }
         }
         .background(palette.base.ignoresSafeArea())
-        .navigationBarHidden(true)
-        .interactivePopGesture(enabled: true)
+        .customBackNavigation()
         .task(id: "\(selectedDate)-\(store.dataVersion)") {
             await loadOverviewData()
         }

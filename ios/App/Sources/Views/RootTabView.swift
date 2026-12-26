@@ -116,6 +116,7 @@ struct RootTabView: View {
         let isActive = store.selectedTab == tab
         return NavigationStack(path: path) {
             root()
+                .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(for: AppDestination.self) { dest in
                     destinationView(for: dest)
                 }

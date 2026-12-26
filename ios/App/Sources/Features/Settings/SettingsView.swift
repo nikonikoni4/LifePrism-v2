@@ -107,7 +107,6 @@ struct SettingsView: View {
             .padding(.bottom, 28)
         }
         .background(palette.base.ignoresSafeArea())
-        .navigationBarHidden(true)
     }
 
     private func sectionGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

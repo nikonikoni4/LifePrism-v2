@@ -14,8 +14,8 @@
 
 ## 二、已规划 / 可用验证手段清单
 
-### 1. `static-lint` — 静态语法树规则与格式检查
-- **状态**：`待项目初始化接入`（核心基础）
+### 1. `static-lint` — 静态规则与格式检查
+- **iOS 导航已启用**。运行 `just ios-navigation-check`，同时由 `just check-changed`、`just check-all` 和 CI 执行。`scripts/check_ios_navigation.py` 以源码模式检查直接隐藏导航栏或返回按钮的调用。只允许标签根视图和共享返回组件设置，违规文件数须为 0。不得按业务文件名豁免。该规则不能证明滑动时的行为，须与 `ios-ui-test` 配合。
 - **适用平台与工具**：Python (`Ruff`) / TypeScript (`Oxlint` or `Biome`) / Swift (`SwiftLint`)
 - **擅长拦截**：语法坏味道、静默吞异常、未使用导入、禁用危险 API（如 Electron 禁用 `window.alert/confirm`）、测试里写 `sleep` 等可模式匹配的错误。
 - **无法拦截**：跨文件类型流错误、运行时具体数值边界。
@@ -49,6 +49,11 @@
 
 ---
 
+### E3. `ios-ui-test` — iOS 模拟器交互验证
+- **已接入**。在配有 Xcode 16、iOS 18 模拟器和 XcodeGen 的 Mac 上运行 `just ios-navigation-test`。修改 iOS 代码时由 `.github/workflows/ios-navigation.yml` 在独立模拟器运行 `ios/UITests/NavigationTests.swift`。
+- **适用范围**。XCUITest 从左屏边缘发起拖动，检查返回目标、内部层级和草稿取消。用例必须全部执行且通过，空套件和跳过均失败。模拟器不能代替真机帧耗时、声效或不同系统版本的手感验证。
+- **防放水**。每次启动使用独立临时库，不读取配对配置。禁止通过点击返回按钮、直接改导航栈、仅检查手势声明或模拟业务逻辑替代滑动。必须验证目标界面能操作。
+
 ## 三、扩展预留手段（自进化候选池）
 
 > 当相关技术栈落地或 `docs/history-bugs/` 出现对应 `capability_gap` 积累时，按需激活并移入上方「已启用」区。
@@ -60,10 +65,6 @@
 ### E2. `browser-e2e` — 浏览器 / Electron 真实界面自动化验证
 - **状态**：`预留（出现 UI 交互/布局回归痛点时激活）`
 - **适用场景**：纯单测抓不到的前端真实渲染与交互 Bug——如焦点丢失、滚动条竞态跳动、弹窗 z-index 层叠遮挡、真实键盘快捷键与页面跳转流（如 Playwright / Electron 自动化 + 隔离测试库 + 截图对比）。
-
-### E3. `ios-ui-test` — iOS 原生界面与模拟器端到端验证
-- **状态**：`预留（iOS 工程落地后激活）`
-- **适用场景**：SwiftUI 导航栈、手势、拍照/录音权限降级、离线读写与局域网同步交互验证（`XCTest` / `XCUITest`）。
 
 ### E4. `perf-memory-guard` — 性能与资源泄漏基线测试
 - **状态**：`预留（按需激活）`

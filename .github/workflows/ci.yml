@@ -34,6 +34,9 @@ jobs:
             packages/myagent/pyproject.toml
           python-version: "3.12"
 
+      - name: Check SwiftUI back navigation policy
+        run: uv --directory backend run python ../scripts/check_ios_navigation.py
+
       - name: Lint standalone Agent kernel
         run: uv --directory packages/myagent run ruff check .
 

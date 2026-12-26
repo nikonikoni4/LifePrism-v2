@@ -69,7 +69,6 @@ struct ChatView: View {
         )
         .foregroundColor(palette.ink)
         .tint(palette.brand)
-        .toolbar(.hidden, for: .navigationBar)
         .sheet(isPresented: $modelsOpen) { ChatModelsView(store: store) }
         .sheet(item: $activityDetail) { detail in
             TimeEventDetailSheet(event: detail.event, lookup: detail.lookup, palette: palette,
