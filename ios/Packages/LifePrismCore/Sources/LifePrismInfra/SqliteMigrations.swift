@@ -605,5 +605,23 @@ public enum SqliteMigrations {
             CREATE INDEX agent_document_changes ON agent_documents(sync_seq);
             """
         ),
+        SqliteMigration(
+            version: 14,
+            name: "0014_habit_facts",
+            sql: """
+            -- One LWW register per independent profile, dated plan, civil day, chain or zone.
+            CREATE TABLE habit_facts (
+                id TEXT PRIMARY KEY NOT NULL,
+                body TEXT NOT NULL,
+                created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.??????Z'),
+                updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.??????Z'),
+                updated_by TEXT NOT NULL,
+                deleted_at TEXT DEFAULT NULL CHECK (deleted_at IS NULL OR deleted_at GLOB '????-??-??T??:??:??.??????Z'),
+                received_from_peer TEXT DEFAULT NULL,
+                sync_seq INTEGER NOT NULL CHECK (sync_seq >= 0)
+            );
+            CREATE INDEX habit_fact_changes ON habit_facts(sync_seq);
+            """
+        ),
     ]
 }

@@ -6,7 +6,7 @@ import { useBackendStatusStore } from '@renderer/platform/backendStore';
 import { appCatalog } from './catalog';
 
 const scopes: DataChangeEventDto['scope'][] = [
-  'diary', 'conflicts', 'media', 'records', 'mood', 'time_blocks', 'values', 'commitments',
+  'diary', 'conflicts', 'media', 'records', 'mood', 'habits', 'time_blocks', 'values', 'commitments',
 ];
 
 /** A committed page or file can arrive without a Windows request, even in an interrupted round. */

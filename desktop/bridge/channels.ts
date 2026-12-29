@@ -2,6 +2,7 @@ export const IPC_CHANNELS = {
   CHAT: 'lifeprism:chat:request',
   HOME: 'lifeprism:home',
   ACTIVITY: 'lifeprism:activity:request',
+  HABITS: 'lifeprism:habits:request',
   TIME_BLOCKS: 'lifeprism:timeBlocks:request',
   SETTINGS: 'lifeprism:settings:request',
   BACKEND_GET_STATUS: 'lifeprism:backend:getStatus',

@@ -21,6 +21,7 @@ let package = Package(
                 "RecordsContext",
                 "ActivityContext",
                 "TimeBlocksContext",
+                "HabitsContext",
                 "ChatContext",
                 "ReportContext",
                 "LifePrismAdapters",
@@ -79,6 +80,10 @@ let package = Package(
             dependencies: ["LifePrismShared", "LifePrismInfra"]
         ),
         .target(
+            name: "HabitsContext",
+            dependencies: ["LifePrismShared", "LifePrismInfra"]
+        ),
+        .target(
             name: "TimeBlocksContext",
             dependencies: ["LifePrismShared", "LifePrismInfra"]
         ),
@@ -114,6 +119,7 @@ let package = Package(
                 "RecordsContext",
                 "ActivityContext",
                 "TimeBlocksContext",
+                "HabitsContext",
                 "ChatContext",
                 "ReportContext",
                 "LifePrismAdapters",
@@ -135,6 +141,7 @@ let package = Package(
                 "RecordsContext",
                 "ActivityContext",
                 "TimeBlocksContext",
+                "HabitsContext",
                 "ChatContext",
                 "ReportContext",
                 "LifePrismAdapters",

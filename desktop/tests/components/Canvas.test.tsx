@@ -50,7 +50,7 @@ const habit: WidgetDefinition = {
       ),
     }),
 };
-const moduleUnderTest = { moduleId: 'habits', targets: [], widgets: [habit] };
+const moduleUnderTest = { moduleId: 'fixture-habit-widget', targets: [], widgets: [habit] };
 function setup(layouts: Partial<Record<CanvasView, HomeLayout>> = {}) {
   const home = vi.fn(async (input: HomeCommand) => {
     const command = homeCommand.parse(input);

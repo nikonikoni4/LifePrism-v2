@@ -54,7 +54,7 @@ export function createInitialNavState(
   catalog: AppCatalog,
   initialSpace: SpaceId = 'mindspace',
 ): NavState {
-  const spaces: SpaceId[] = ['home', 'report', 'mindspace', 'records', 'activity', 'settings'];
+  const spaces: SpaceId[] = ['home', 'habits', 'report', 'mindspace', 'records', 'activity', 'settings'];
   let seq = 1;
   const stacks = {} as Record<SpaceId, NavVisit[]>;
   for (const spaceId of spaces) {

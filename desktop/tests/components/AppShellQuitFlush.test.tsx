@@ -66,6 +66,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
       activity: vi.fn().mockImplementation(async (cmd) =>
         cmd.kind === 'categories' ? [] : { items: [], total: 0 },
       ),
+      habits: vi.fn(),
       timeBlocks: vi.fn().mockResolvedValue({ items: [], total: 0 }),
       settings: vi.fn().mockResolvedValue(null),
       chat: {
@@ -217,16 +218,18 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
     );
 
     // An incoming page must update an open clean snapshot as well as the diary index.
+    const habitsKey = ['habits', health.instance_id];
     const valuesKey = ['values', health.instance_id, 'home'];
     const commitmentsKey = ['commitments', health.instance_id, 'home'];
     const unrelatedKey = ['values', 'other-instance', 'home'];
-    for (const key of [valuesKey, commitmentsKey, unrelatedKey]) qc.setQueryData(key, []);
+    for (const key of [habitsKey, valuesKey, commitmentsKey, unrelatedKey]) qc.setQueryData(key, []);
     remoteEntry = { ...initialEntry, sync_seq: 2, content_md: '手机已更新', content_hash: 'phone-2' };
     vi.mocked(mockBridge.backend.getHealth).mockResolvedValue({
-      ...health, sync_revisions: { diary: 1, media: 1, values: 1, commitments: 1 },
+      ...health, sync_revisions: { diary: 1, media: 1, values: 1, commitments: 1, habits: 1 },
     });
     await qc.refetchQueries({ queryKey: ['incomingSync'] });
     await screen.findByText('手机已更新');
+    expect(qc.getQueryState(habitsKey)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(valuesKey)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(commitmentsKey)?.isInvalidated).toBe(true);
     expect(qc.getQueryState(unrelatedKey)?.isInvalidated).toBe(false);
@@ -241,7 +244,7 @@ describe('AppShell quit-flush persistence across space switching (P0-04 / LC-01)
     qc.setQueryData(mediaKey, []);
     remoteEntry = { ...initialEntry, sync_seq: 3, content_md: '手机又更新', content_hash: 'phone-3' };
     vi.mocked(mockBridge.backend.getHealth).mockResolvedValue({
-      ...health, sync_revisions: { diary: 2, media: 1, values: 1, commitments: 1 },
+      ...health, sync_revisions: { diary: 2, media: 1, values: 1, commitments: 1, habits: 1 },
     });
     await qc.refetchQueries({ queryKey: ['incomingSync'] });
     await waitFor(() => expect(useBackendStatusStore.getState().revisions?.diary).toBe(2));

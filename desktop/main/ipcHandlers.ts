@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { activityCommand } from '@bridge/activity';
+import { habitsCommand } from '@bridge/habits';
 import { timeBlocksCommand } from '@bridge/timeBlocks';
 import { chatCommand } from '@bridge/chat';
 import { settingsCommand, type Results } from '@bridge/settings';
@@ -135,6 +136,15 @@ export function registerIpcHandlers(deps: {
     const parsed = activityCommand.safeParse(raw);
     if (!parsed.success) throw new Error('请检查活动筛选条件或分类信息');
     return apiClient.activity(parsed.data);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.HABITS, async (event, raw: unknown) => {
+    authorizeSender(event, ['main']);
+    const parsed = habitsCommand.safeParse(raw);
+    if (!parsed.success) throw new Error('请检查习惯内容和日期');
+    const res = await apiClient.habits(parsed.data);
+    if (parsed.data.kind === 'write') emitScopedChange(res.connectionGen, res.instanceId, 'habits');
+    return res.data;
   });
 
   ipcMain.handle(IPC_CHANNELS.TIME_BLOCKS, async (event, raw: unknown) => {

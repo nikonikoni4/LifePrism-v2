@@ -40,6 +40,8 @@ from lifeprism.contexts.diary.infra import (
     SqliteDiaryMirrorStateRepository,
     SqliteDiaryRepository,
 )
+from lifeprism.contexts.habits.application import HabitService
+from lifeprism.contexts.habits.infra import HabitRepository, HabitSyncAdapter
 from lifeprism.contexts.media.application import MediaService
 from lifeprism.contexts.media.infra import (
     LocalBlobStore,
@@ -151,6 +153,7 @@ class AppContainer:
     mood_service: MoodService
     values_service: ValuesService
     commitment_service: CommitmentService
+    habit_service: HabitService
     time_block_service: TimeBlockService
     records_service: RecordsService
     activity_repository: ActivityRepository
@@ -332,6 +335,7 @@ class AppContainer:
                     ClassificationSyncAdapter("activity_categories"),
                     ClassificationSyncAdapter("activity_labels"),
                     TimeBlockSyncAdapter(),
+                    HabitSyncAdapter(),
                     media_sync_adapter,
                     session_adapter,
                     documents,
@@ -376,6 +380,7 @@ class AppContainer:
                 mood_service=mood_service,
                 values_service=values_service,
                 commitment_service=commitment_service,
+                habit_service=HabitService(HabitRepository(db), db.clock),
                 time_block_service=time_block_service,
                 activity_repository=ActivityRepository(db),
                 preferences=preferences,

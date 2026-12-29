@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  Sprout,
   Compass,
   FileBarChart2,
   FilePenLine,
@@ -19,6 +20,7 @@ export interface ModuleDockProps {
 
 const ICON_BY_SPACE: Record<SpaceId, React.ComponentType<{ className?: string }>> = {
   home: LayoutGrid,
+  habits: Sprout,
   report: FileBarChart2,
   mindspace: Compass,
   records: FilePenLine,

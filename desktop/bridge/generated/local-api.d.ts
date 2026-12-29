@@ -420,6 +420,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/habits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Habits */
+        get: operations["listHabits"];
+        put?: never;
+        /** Apply Habit */
+        post: operations["applyHabitCommand"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/health": {
         parameters: {
             query?: never;
@@ -1453,6 +1471,34 @@ export interface components {
              */
             status: "starting" | "active" | "idle" | "paused" | "error";
         };
+        /** Challenge */
+        Challenge: {
+            /** Count */
+            count: number;
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /** Goal */
+            goal: number;
+            /** Level */
+            level: number;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "paused" | "pending" | "active";
+            /** Streak */
+            streak: number;
+            /** Total */
+            total: number;
+        };
         /** ChatPage */
         ChatPage: {
             /** Bot Name */
@@ -2216,6 +2262,171 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** HabitCard */
+        HabitCard: {
+            challenge: components["schemas"]["Challenge"];
+            /** Done */
+            done: boolean;
+            /** Due */
+            due: boolean;
+            /** Eligible */
+            eligible: string[];
+            /** Id */
+            id: string;
+            /** Lifetime */
+            lifetime: number;
+            plan: components["schemas"]["Plan"];
+            profile: components["schemas"]["HabitProfile"];
+            /** Recent */
+            recent: string[];
+            /** Revision */
+            revision: number;
+        };
+        /** HabitChain */
+        HabitChain: {
+            /** Anchor */
+            anchor: string;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Reminder */
+            reminder: string;
+            /** Revision */
+            revision: number;
+            /** Steps */
+            steps: string[];
+        };
+        /** HabitFields */
+        HabitFields: {
+            /** Cue */
+            cue: string;
+            /** Icon */
+            icon: string;
+            /** Minimum */
+            minimum: string;
+            /** Motivation */
+            motivation: string;
+            /** Name */
+            name: string;
+        };
+        /** HabitProfile */
+        HabitProfile: {
+            /** Cue */
+            cue: string;
+            /** Icon */
+            icon: string;
+            /** Minimum */
+            minimum: string;
+            /** Motivation */
+            motivation: string;
+            /** Name */
+            name: string;
+        };
+        /** HabitSnapshot */
+        HabitSnapshot: {
+            /** Cards */
+            cards: components["schemas"]["HabitCard"][];
+            /** Chains */
+            chains: components["schemas"]["HabitChain"][];
+            /** Heat */
+            heat: {
+                [key: string]: number;
+            };
+            /** Instance Id */
+            instance_id: string;
+            /** Revision */
+            revision: number;
+            /** Thresholds */
+            thresholds: number[][];
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Trend */
+            trend: (number | null)[];
+            /** Weeks */
+            weeks: number[];
+            /** Zone */
+            zone: string;
+        };
+        /** HabitWrite */
+        HabitWrite: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "save" | "check" | "undo" | "delete" | "pause" | "resume" | "restart" | "backfill" | "chain" | "remove_chain";
+            /**
+             * Anchor
+             * @default
+             */
+            anchor: string;
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+            /**
+             * Dates
+             * @default []
+             */
+            dates: string[];
+            /**
+             * Days
+             * @default []
+             */
+            days: number[];
+            /**
+             * Frequency
+             * @default daily
+             * @enum {string}
+             */
+            frequency: "daily" | "workdays" | "weekend" | "custom";
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /** Instance Id */
+            instance_id: string;
+            /**
+             * Level
+             * @default 0
+             */
+            level: number;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            profile?: components["schemas"]["HabitFields"] | null;
+            /**
+             * Reminder
+             * @default
+             */
+            reminder: string;
+            /**
+             * Request Id
+             * Format: uuid
+             */
+            request_id: string;
+            /**
+             * Revision
+             * @default 0
+             */
+            revision: number;
+            /** Steps */
+            steps?: string[];
+            /**
+             * Today
+             * Format: date
+             */
+            today: string;
+            /** Zone */
+            zone: string;
+        };
         /** HealthResponse */
         HealthResponse: {
             /** Current Sync Seq */
@@ -2805,6 +3016,25 @@ export interface components {
             png: string;
             /** Url */
             url: string;
+        };
+        /** Plan */
+        Plan: {
+            /** Days */
+            days: number[];
+            /**
+             * Frequency
+             * @default daily
+             */
+            frequency: string;
+            /** Level */
+            level: number;
+            /** Reason */
+            reason: string;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
         };
         /** Probe */
         Probe: {
@@ -4390,6 +4620,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiaryDeleteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    listHabits: {
+        parameters: {
+            query: {
+                zone: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HabitSnapshot"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    applyHabitCommand: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HabitWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HabitSnapshot"];
                 };
             };
             /** @description Validation Error */

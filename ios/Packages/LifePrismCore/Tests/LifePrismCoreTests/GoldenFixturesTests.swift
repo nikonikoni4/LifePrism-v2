@@ -598,9 +598,9 @@ final class GoldenFixturesTests: XCTestCase {
         defer { container.close() }
 
         XCTAssertEqual(container.syncStore.registeredTables, schema.registeredTables)
-        XCTAssertEqual(container.syncStore.registeredTables.count, 18)
+        XCTAssertEqual(container.syncStore.registeredTables.count, 19)
 
-        // Architecture invariant: ZERO SQLite FOREIGN KEYs on ALL 18 syncable tables!
+        // Architecture invariant: ZERO SQLite FOREIGN KEYs on ALL 19 syncable tables!
         for table in schema.registeredTables {
             let fks = try container.db.foreignKeyTargets(table: table)
             XCTAssertTrue(fks.isEmpty, "Syncable table '\(table)' must not declare FOREIGN KEY constraints, found \(fks)")
@@ -608,7 +608,7 @@ final class GoldenFixturesTests: XCTestCase {
 
         let tablesData = try Data(contentsOf: fixturesDirURL().appendingPathComponent("sync_tables_v2.json"))
         let tablesFixture = try JSONDecoder().decode(SyncTablesV2Fixture.self, from: tablesData)
-        XCTAssertEqual(tablesFixture.allTablesCanonicalCases.count, 18)
+        XCTAssertEqual(tablesFixture.allTablesCanonicalCases.count, 19)
 
         var batchTables: [String: [SyncRow]] = [:]
         for item in tablesFixture.allTablesCanonicalCases {
@@ -618,10 +618,10 @@ final class GoldenFixturesTests: XCTestCase {
             batchTables[item.table, default: []].append(try row.with(syncSeq: 1))
         }
 
-        // Apply all 18 fixture rows into real iOS AppContainer via OCP SqliteSyncStore!
+        // Apply all 19 fixture rows into real iOS AppContainer via OCP SqliteSyncStore!
         let batch = try SyncChangesBatch(fromInstanceId: "win#000000000001", maxSeq: 1, tables: batchTables)
         let applyRes = try container.syncStore.applyBatch(batch, advancePullCursor: true)
-        XCTAssertEqual(applyRes.mutated, 18)
+        XCTAssertEqual(applyRes.mutated, 19)
         XCTAssertEqual(try container.agentTools.reminder(session: "default"), "先给结论。")
 
         // Verify nested JCS fields_json formatting (`-0.0 -> 0`, `1.0 -> 1`, `1e-7 -> 1e-7`, `/` unescaped)

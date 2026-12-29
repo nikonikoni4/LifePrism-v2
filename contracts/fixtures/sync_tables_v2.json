@@ -205,6 +205,22 @@
       "table": "diary_conflict_copies"
     },
     {
+      "expected_canonical_hash": "a9757f02fa7fb26d265f486a1efab3d12d827ac5cb33b400d9137fbad96af699",
+      "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"body\":\"{\\\"done\\\":1}\"},\"pk\":\"day:01950000-0000-7000-8000-000000000009:2026-12-20\",\"table\":\"habit_facts\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
+      "row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "body": "{\"done\":1}"
+        },
+        "pk": "day:01950000-0000-7000-8000-000000000009:2026-12-20",
+        "table": "habit_facts",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "table": "habit_facts"
+    },
+    {
       "expected_canonical_hash": "be24dfadbc04df282e9b3fc138177bedcf3b3a6c2e651538e4ac291fcfd81a2e",
       "expected_canonical_json": "{\"deleted_at\":null,\"payload\":{\"ext\":\"jpg\",\"media_kind\":\"image\",\"mime_type\":\"image/jpeg\",\"owner_id\":\"01950000-0000-7000-8000-000000000004\",\"owner_type\":\"custom_record\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"size_bytes\":4096,\"sort_order\":0,\"transcript_text\":null},\"pk\":\"01950000-0000-7000-8000-000000000006\",\"table\":\"media_attachments\",\"updated_at\":\"2026-12-20T08:00:00.000000Z\",\"updated_by\":\"ios#000000000001\"}",
       "row": {

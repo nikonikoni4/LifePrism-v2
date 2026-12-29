@@ -11,8 +11,9 @@ import type { ModuleDeclaration, PageComponentProps } from '@renderer/shared/nav
 const DummyPage: React.FC<PageComponentProps> = () => null;
 
 describe('App static catalog assembly and validation', () => {
-  it('validates the live desktop catalog with all 6 Dock spaces and targets', () => {
-    expect(appCatalog.dockEntries).toHaveLength(6);
+  it('validates the live desktop catalog with all 7 Dock spaces and targets', () => {
+    expect(appCatalog.dockEntries).toHaveLength(7);
+    expect(appCatalog.targetsById.get('habits.home')?.ownerSpace).toBe('habits');
     expect(appCatalog.targetsById.has('mindspace.entry')).toBe(true);
     expect(appCatalog.targetsById.has('diary.day')).toBe(true);
     expect(appCatalog.targetsById.get('diary.day')?.ownerSpace).toBe('mindspace');

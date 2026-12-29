@@ -2,6 +2,7 @@ import ActivityContext
 import ChatContext
 import DiaryContext
 import Foundation
+import HabitsContext
 import LifePrismAdapters
 import LifePrismInfra
 import LifePrismShared
@@ -32,6 +33,7 @@ public final class AppContainer: @unchecked Sendable {
     public let commitments: CommitmentService
     public let records: RecordsService
     public let activity: ActivityQueryService
+    public let habits: HabitService
     public let timeBlocks: TimeBlockService
     public let chat: ChatService
     public let agentTools: AgentTools
@@ -104,6 +106,7 @@ public final class AppContainer: @unchecked Sendable {
             CustomRecordTypeSyncAdapter(),
             CustomRecordSyncAdapter(),
             TimeBlockSyncAdapter(),
+            HabitSyncAdapter(),
             WindowActivitySyncAdapter(),
             ActivityCategorySyncAdapter(),
             mediaAdapter,
@@ -140,6 +143,7 @@ public final class AppContainer: @unchecked Sendable {
         self.commitments = CommitmentService(db: db)
         self.records = RecordsService(db: db)
         self.activity = ActivityQueryService(db: db)
+        self.habits = HabitService(db: db)
         self.timeBlocks = TimeBlockService(db: db)
         let agentTools = AgentTools(db: db, diary: diary, mood: mood, records: records,
                                     activity: activity, values: values, commitments: commitments)

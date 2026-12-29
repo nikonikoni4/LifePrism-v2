@@ -39,6 +39,7 @@ const api: DesktopBridgeApi = {
   },
   home: (command) => ipcRenderer.invoke(IPC_CHANNELS.HOME, command),
   activity: (command) => ipcRenderer.invoke(IPC_CHANNELS.ACTIVITY, command),
+  habits: (command) => ipcRenderer.invoke(IPC_CHANNELS.HABITS, command),
   timeBlocks: (command) => ipcRenderer.invoke(IPC_CHANNELS.TIME_BLOCKS, command),
   settings: (command) => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS, command),
   backend: {

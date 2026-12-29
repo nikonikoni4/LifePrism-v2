@@ -636,6 +636,25 @@ _TABLE_SPECS: dict[str, dict[str, Any]] = {
             "Zero hard foreign keys so labels may arrive in any Sync v2 page relative to window_activity and activity_categories.",
         ],
     },
+    "habit_facts": {
+        "pk_column": "id",
+        "pk_format": "zone | profile:<uuid> | chain:<uuid> | (day|plan):<uuid>:YYYY-MM-DD",
+        "merge_strategy": "lww",
+        "write_authority": "bidirectional",
+        "blob_partition": None,
+        "preset_seeding": "none",
+        "local_only_excluded_columns": [],
+        "columns": {
+            "body": {
+                "wire_type": "string",
+                "format": "json_object",
+                "constraints": "Validated habit fact JSON. Only profiles and chains can be tombstoned.",
+            }
+        },
+        "notes": [
+            "Independent LWW per key. Undo is a day fact with done=0. Plans use civil effective dates."
+        ],
+    },
     "time_blocks": {
         "pk_column": "id",
         "pk_format": "uuidv7",
@@ -1321,6 +1340,14 @@ def _build_sync_tables_v2(container: AppContainer) -> dict[str, Any]:
             created_at=ts,
             updated_at=ts,
             updated_by=win,
+        ),
+        SyncRow(
+            table="habit_facts",
+            pk="day:01950000-0000-7000-8000-000000000009:2026-12-20",
+            payload={"body": '{"done":1}'},
+            created_at=ts,
+            updated_at=ts,
+            updated_by=ios,
         ),
         SyncRow(
             table="time_blocks",

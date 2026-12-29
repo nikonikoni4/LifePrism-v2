@@ -17,6 +17,7 @@ _SCOPES = {
     "custom_record_types": "records",
     "custom_records": "records",
     "time_blocks": "time_blocks",
+    "habit_facts": "habits",
 }
 
 

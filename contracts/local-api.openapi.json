@@ -510,6 +510,61 @@
         "title": "CaptureState",
         "type": "object"
       },
+      "Challenge": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "end": {
+            "format": "date",
+            "title": "End",
+            "type": "string"
+          },
+          "goal": {
+            "title": "Goal",
+            "type": "integer"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "paused",
+              "pending",
+              "active"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "streak": {
+            "title": "Streak",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "level",
+          "start",
+          "end",
+          "count",
+          "total",
+          "goal",
+          "streak"
+        ],
+        "title": "Challenge",
+        "type": "object"
+      },
       "ChatPage": {
         "additionalProperties": false,
         "properties": {
@@ -2470,6 +2525,416 @@
         "title": "HTTPValidationError",
         "type": "object"
       },
+      "HabitCard": {
+        "properties": {
+          "challenge": {
+            "$ref": "#/components/schemas/Challenge"
+          },
+          "done": {
+            "title": "Done",
+            "type": "boolean"
+          },
+          "due": {
+            "title": "Due",
+            "type": "boolean"
+          },
+          "eligible": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Eligible",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "lifetime": {
+            "title": "Lifetime",
+            "type": "integer"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/Plan"
+          },
+          "profile": {
+            "$ref": "#/components/schemas/HabitProfile"
+          },
+          "recent": {
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "title": "Recent",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "profile",
+          "revision",
+          "plan",
+          "challenge",
+          "due",
+          "done",
+          "eligible",
+          "recent",
+          "lifetime"
+        ],
+        "title": "HabitCard",
+        "type": "object"
+      },
+      "HabitChain": {
+        "properties": {
+          "anchor": {
+            "title": "Anchor",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reminder": {
+            "title": "Reminder",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "anchor",
+          "reminder",
+          "steps",
+          "revision"
+        ],
+        "title": "HabitChain",
+        "type": "object"
+      },
+      "HabitFields": {
+        "additionalProperties": false,
+        "properties": {
+          "cue": {
+            "maxLength": 200,
+            "title": "Cue",
+            "type": "string"
+          },
+          "icon": {
+            "maxLength": 32,
+            "minLength": 1,
+            "title": "Icon",
+            "type": "string"
+          },
+          "minimum": {
+            "maxLength": 200,
+            "title": "Minimum",
+            "type": "string"
+          },
+          "motivation": {
+            "maxLength": 500,
+            "title": "Motivation",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "icon",
+          "cue",
+          "minimum",
+          "motivation"
+        ],
+        "title": "HabitFields",
+        "type": "object"
+      },
+      "HabitProfile": {
+        "properties": {
+          "cue": {
+            "title": "Cue",
+            "type": "string"
+          },
+          "icon": {
+            "title": "Icon",
+            "type": "string"
+          },
+          "minimum": {
+            "title": "Minimum",
+            "type": "string"
+          },
+          "motivation": {
+            "title": "Motivation",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "icon",
+          "cue",
+          "minimum",
+          "motivation"
+        ],
+        "title": "HabitProfile",
+        "type": "object"
+      },
+      "HabitSnapshot": {
+        "properties": {
+          "cards": {
+            "items": {
+              "$ref": "#/components/schemas/HabitCard"
+            },
+            "title": "Cards",
+            "type": "array"
+          },
+          "chains": {
+            "items": {
+              "$ref": "#/components/schemas/HabitChain"
+            },
+            "title": "Chains",
+            "type": "array"
+          },
+          "heat": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Heat",
+            "type": "object"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "thresholds": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "title": "Thresholds",
+            "type": "array"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "trend": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Trend",
+            "type": "array"
+          },
+          "weeks": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Weeks",
+            "type": "array"
+          },
+          "zone": {
+            "title": "Zone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "revision",
+          "zone",
+          "today",
+          "cards",
+          "chains",
+          "heat",
+          "trend",
+          "weeks",
+          "thresholds"
+        ],
+        "title": "HabitSnapshot",
+        "type": "object"
+      },
+      "HabitWrite": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "save",
+              "check",
+              "undo",
+              "delete",
+              "pause",
+              "resume",
+              "restart",
+              "backfill",
+              "chain",
+              "remove_chain"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "anchor": {
+            "default": "",
+            "maxLength": 100,
+            "title": "Anchor",
+            "type": "string"
+          },
+          "confirmed": {
+            "default": false,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
+          "dates": {
+            "default": [],
+            "items": {
+              "format": "date",
+              "type": "string"
+            },
+            "maxItems": 6,
+            "title": "Dates",
+            "type": "array"
+          },
+          "days": {
+            "default": [],
+            "items": {
+              "maximum": 7.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 7,
+            "title": "Days",
+            "type": "array"
+          },
+          "frequency": {
+            "default": "daily",
+            "enum": [
+              "daily",
+              "workdays",
+              "weekend",
+              "custom"
+            ],
+            "title": "Frequency",
+            "type": "string"
+          },
+          "id": {
+            "default": "",
+            "maxLength": 36,
+            "title": "Id",
+            "type": "string"
+          },
+          "instance_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "level": {
+            "default": 0,
+            "maximum": 4.0,
+            "minimum": 0.0,
+            "title": "Level",
+            "type": "integer"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Name",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HabitFields"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reminder": {
+            "default": "",
+            "pattern": "^(?:|(?:[01]\\d|2[0-3]):[0-5]\\d)$",
+            "title": "Reminder",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "revision": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "title": "Steps",
+            "type": "array"
+          },
+          "today": {
+            "format": "date",
+            "title": "Today",
+            "type": "string"
+          },
+          "zone": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Zone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "instance_id",
+          "zone",
+          "today",
+          "action"
+        ],
+        "title": "HabitWrite",
+        "type": "object"
+      },
       "HealthResponse": {
         "properties": {
           "current_sync_seq": {
@@ -4205,6 +4670,43 @@
           "expires_at"
         ],
         "title": "PairingImage",
+        "type": "object"
+      },
+      "Plan": {
+        "properties": {
+          "days": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "frequency": {
+            "default": "daily",
+            "title": "Frequency",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "start": {
+            "format": "date",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "level",
+          "days",
+          "reason"
+        ],
+        "title": "Plan",
         "type": "object"
       },
       "Probe": {
@@ -7515,6 +8017,89 @@
         "summary": "Save Diary",
         "tags": [
           "diary"
+        ]
+      }
+    },
+    "/api/v1/habits": {
+      "get": {
+        "operationId": "listHabits",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "zone",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Zone",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HabitSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Habits",
+        "tags": [
+          "habits"
+        ]
+      },
+      "post": {
+        "operationId": "applyHabitCommand",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HabitWrite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HabitSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply Habit",
+        "tags": [
+          "habits"
         ]
       }
     },

@@ -50,6 +50,21 @@ final class NavigationTests: XCTestCase {
         expectBrowse(id)
     }
 
+    func testHabits() { checkRoundTrip("habits", marker: "新建习惯") }
+    func testHabitCreateCheckUndo() {
+        open("habits")
+        button("新建习惯").tap()
+        let field = app.textFields["habit.name"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("Walk")
+        button("创建习惯").tap()
+        button("打卡 Walk").tap()
+        XCTAssertTrue(app.staticTexts["全部完成"].waitForExistence(timeout: 5))
+        button("撤销").tap()
+        XCTAssertTrue(button("打卡 Walk").isHittable)
+    }
+
     func testManualRecords() { checkRoundTrip("records-all", marker: "搜索记录") }
     func testImportedRecords() { checkRoundTrip("records-ext", marker: "搜索记录") }
     func testTimeline() { checkRoundTrip("time-timeline", marker: "视图设置") }

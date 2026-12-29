@@ -302,6 +302,7 @@ export interface DataChangeEventDto {
     | 'values'
     | 'commitments'
     | 'records'
+    | 'habits'
     | 'time_blocks';
   dates?: string[];
   ownerType?: string;
@@ -459,6 +460,7 @@ export interface UpdateCommitmentInputDto {
 export interface DesktopBridgeApi {
   home(command: import('./home').HomeCommand): Promise<import('./home').HomeLayout | null>;
   activity: import('./activity').ActivityRequest;
+  habits: import('./habits').HabitsRequest;
   timeBlocks: import('./timeBlocks').TimeBlocksRequest;
   settings: import('./settings').SettingsRequest;
   chat: import('./chat').ChatBridge;

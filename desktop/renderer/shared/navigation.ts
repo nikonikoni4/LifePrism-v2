@@ -2,10 +2,11 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { ComponentType } from 'react';
 import type { DataChangeEventDto } from '@bridge/types';
 
-export type SpaceId = 'home' | 'report' | 'mindspace' | 'records' | 'activity' | 'settings';
+export type SpaceId = 'home' | 'habits' | 'report' | 'mindspace' | 'records' | 'activity' | 'settings';
 
 export type TargetId =
   | 'home.canvas'
+  | 'habits.home'
   | 'report.view'
   | 'mindspace.entry'
   | 'diary.day'
@@ -18,6 +19,7 @@ export type TargetId =
 
 export interface TargetParamsMap {
   'home.canvas': Record<string, never>;
+  'habits.home': Record<string, never>;
   'report.view': {
     period?: 'daily' | 'weekly' | 'monthly';
     date?: string;

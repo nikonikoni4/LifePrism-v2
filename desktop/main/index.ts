@@ -211,7 +211,9 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
-  windowsByWebContentsId.set(win.webContents.id, { window: win, purpose: 'main' });
+  // BrowserWindow.webContents is no longer accessible in the closed event.
+  const webContentsId = win.webContents.id;
+  windowsByWebContentsId.set(webContentsId, { window: win, purpose: 'main' });
 
   win.once('ready-to-show', () => {
     win.show();
@@ -251,7 +253,7 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.on('closed', () => {
-    windowsByWebContentsId.delete(win.webContents.id);
+    windowsByWebContentsId.delete(webContentsId);
     if (mainWindow === win) {
       mainWindow = null;
     }

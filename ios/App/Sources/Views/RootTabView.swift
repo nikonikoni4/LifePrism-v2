@@ -139,6 +139,8 @@ struct RootTabView: View {
             ValuesPlaceholderView(store: store)
         case .commitmentsPlaceholder:
             CommitmentsPlaceholderView(store: store)
+        case .habits:
+            HabitsView(store: store)
         case .records(let external, let day, let typeId):
             RecordsView(store: store, external: external, day: day, initialTypeId: typeId)
         case .timeTimeline(let date):

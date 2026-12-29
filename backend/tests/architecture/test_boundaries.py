@@ -98,6 +98,7 @@ LLM_ALLOWED_PREFIXES = (
 # Tables explicitly scoped to a single local device (never synced across Windows <-> iOS).
 LOCAL_ONLY_TABLES = frozenset(
     {
+        "habit_receipts",
         "schema_migrations",
         "local_meta",
         "sync_peer_cursors",

@@ -64,6 +64,7 @@
     "classification_runs",
     "diary_file_mirror_state",
     "diary_mirror_outbox",
+    "habit_receipts",
     "local_meta",
     "schema_migrations",
     "sync_paired_peers",
@@ -81,6 +82,7 @@
     "custom_records",
     "diary",
     "diary_conflict_copies",
+    "habit_facts",
     "media_attachments",
     "mood_entries",
     "mood_factors",
@@ -135,7 +137,7 @@
       "wire_type": "string"
     }
   },
-  "table_count": 18,
+  "table_count": 19,
   "tables": {
     "activity_categories": {
       "apply_order": 50,
@@ -672,6 +674,28 @@
       },
       "pk_column": "id",
       "pk_format": "cf-<24 lowercase hex>",
+      "preset_seeding": "none",
+      "write_authority": "bidirectional"
+    },
+    "habit_facts": {
+      "apply_order": 53,
+      "blob_partition": null,
+      "local_only_excluded_columns": [],
+      "merge_strategy": "lww",
+      "notes": [
+        "Independent LWW per key. Undo is a day fact with done=0. Plans use civil effective dates."
+      ],
+      "payload_columns": {
+        "body": {
+          "constraints": "Validated habit fact JSON. Only profiles and chains can be tombstoned.",
+          "format": "json_object",
+          "nullable": false,
+          "sqlite_type": "TEXT",
+          "wire_type": "string"
+        }
+      },
+      "pk_column": "id",
+      "pk_format": "zone | profile:<uuid> | chain:<uuid> | (day|plan):<uuid>:YYYY-MM-DD",
       "preset_seeding": "none",
       "write_authority": "bidirectional"
     },

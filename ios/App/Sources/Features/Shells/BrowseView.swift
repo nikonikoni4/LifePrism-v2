@@ -30,6 +30,7 @@ struct BrowseView: View {
                 PortalItem(id: "mood", title: "心情", systemImage: "face.smiling", accent: Color(lpHex: "#d37c55"), badge: "MVP", destination: .mood(mode: .present, initialDay: nil)),
                 PortalItem(id: "values", title: "个人价值场", systemImage: "safari", accent: Color(lpHex: "#538574"), badge: nil, destination: .valuesPlaceholder),
                 PortalItem(id: "commitments", title: "承诺清单", systemImage: "checklist", accent: Color(lpHex: "#538574"), badge: nil, destination: .commitmentsPlaceholder),
+                PortalItem(id: "habits", title: "习惯", systemImage: "checkmark.circle", accent: Color(lpHex: "#378574"), badge: nil, destination: .habits),
             ]),
             PortalSection(id: "records", title: "自定义记录", items: [
                 PortalItem(id: "records-all", title: "全部记录", systemImage: "square.stack.3d.up", accent: Color(lpHex: "#517c9a"), badge: nil, destination: .records()),

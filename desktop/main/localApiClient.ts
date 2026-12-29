@@ -317,6 +317,19 @@ export class LocalApiClient {
     return result.data;
   }
 
+  async habits(cmd: import('@bridge/habits').HabitsCommand) {
+    const conn = this.requireConnection();
+    const result = cmd.kind === 'list'
+      ? await this.requestJson<unknown>(conn, 'GET', '/api/v1/habits?zone=' + encodeURIComponent(cmd.zone), undefined, 15000)
+      : await this.requestJson<unknown>(conn, 'POST', '/api/v1/habits', cmd.data, 15000);
+    this.verifyStillSameConnection(conn);
+    if (result.status !== 200) {
+      const parsed = z.object({ detail: z.string() }).safeParse(result.data);
+      throw new LocalApiError('HABITS_ERROR', parsed.success ? parsed.data.detail : '习惯请求失败', result.status);
+    }
+    return { data: result.data, connectionGen: conn.connectionGen, instanceId: conn.instanceId };
+  }
+
   async timeBlocks(
     cmd: import('@bridge/timeBlocks').TimeBlocksCommand,
   ): Promise<{ data: unknown; connectionGen: number; instanceId: string }> {

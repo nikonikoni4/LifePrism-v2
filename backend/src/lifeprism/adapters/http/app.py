@@ -15,6 +15,7 @@ from lifeprism.adapters.http.routes_activity import router as activity_router
 from lifeprism.adapters.http.routes_chat import router as chat_router
 from lifeprism.adapters.http.routes_commitments import router as commitments_router
 from lifeprism.adapters.http.routes_diary import router as diary_router
+from lifeprism.adapters.http.routes_habits import router as habits_router
 from lifeprism.adapters.http.routes_media import router as media_router
 from lifeprism.adapters.http.routes_mood import router as mood_router
 from lifeprism.adapters.http.routes_records import router as records_router
@@ -238,6 +239,7 @@ def create_http_app(
     app.include_router(records_router)
     app.include_router(sync_admin_router)
     app.include_router(activity_router)
+    app.include_router(habits_router)
     app.include_router(time_blocks_router)
     app.include_router(settings_router)
     app.include_router(chat_router)

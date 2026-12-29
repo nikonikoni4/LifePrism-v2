@@ -1,5 +1,6 @@
 import { buildWidgetRegistry } from '@renderer/shared/widgets';
 import { commitmentsModule } from '@renderer/features/commitments/module';
+import { habitsModule } from '@renderer/features/habits/module';
 import { diaryModule } from '@renderer/features/diary/module';
 import { mediaModule } from '@renderer/features/media/module';
 import { moodModule } from '@renderer/features/mood/module';
@@ -56,6 +57,13 @@ export const DEFAULT_DOCK_ENTRIES: readonly DockEntryDeclaration[] = [
     accentColor: '#0E7490',
   },
   {
+    spaceId: 'habits',
+    label: '习惯',
+    shortDescription: '今日打卡、习惯管理与链条',
+    defaultTarget: { targetId: 'habits.home', params: {} },
+    accentColor: '#107656',
+  },
+  {
     spaceId: 'report',
     label: '回顾',
     shortDescription: '日/周/月跨模块回顾',
@@ -73,6 +81,7 @@ export const DEFAULT_DOCK_ENTRIES: readonly DockEntryDeclaration[] = [
 
 export const REGISTERED_MODULES: readonly ModuleDeclaration[] = [
   homeSpace,
+  habitsModule,
   reportSpace,
   mindspaceSpace,
   diaryModule,
