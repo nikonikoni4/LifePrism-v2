@@ -20,6 +20,8 @@ from lifeprism.infra.config import Settings
 from lifeprism.infra.llm.stream import ChatTurnResult
 from lifeprism.shared import (
     InstanceId,
+    MobileTypeCreationProof,
+    SyncApplyContext,
     SyncRow,
     UtcTimestamp,
     ValidationError,
@@ -114,22 +116,56 @@ def test_sync_tables_v2_golden_vectors_and_windows_only_authority(tmp_path: Path
                 app.sync_store.apply_batch(batch)
             assert exc_info.value.code == fixture["expected_windows_only_error_code"]
 
-        # Verify custom_record_types scoped mobile authority: creating a new manual type
-        # succeeds, while mutating that existing type from mobile rejects with WINDOWS_ONLY_TABLE.
-        type_row = rows_by_table["custom_record_types"]
+        # Legacy Windows-authored non-UUIDv7 type (`type-reading`) is rejected from mobile_client
+        # but restores cleanly under trusted_role="windows_primary".
+        legacy_type_row = rows_by_table["custom_record_types"]
+        with pytest.raises(ValidationError) as exc_info:
+            app.sync_store.apply_batch(
+                SyncChangesBatch(
+                    from_instance_id=peer,
+                    max_seq=1,
+                    tables={"custom_record_types": (legacy_type_row,)},
+                )
+            )
+        assert exc_info.value.code == fixture["expected_windows_only_error_code"]
+
+        restored_legacy = app.sync_store.apply_batch(
+            SyncChangesBatch(
+                from_instance_id=InstanceId("win#000000000001"),
+                max_seq=1,
+                tables={"custom_record_types": (legacy_type_row,)},
+            ),
+            apply_context=SyncApplyContext.for_lan_pull(
+                peer_instance_id=InstanceId("win#000000000001"),
+                trusted_role="windows_primary",
+            ),
+        )
+        assert restored_legacy.mutated == 1
+
+        # Verify custom_record_types scoped mobile authority: creating a new canonical UUIDv7
+        # manual type with a valid creation proof succeeds, while mutating it rejects.
+        mobile_type_row = SyncRow(
+            table=legacy_type_row.table,
+            pk="01950000-0000-7000-8000-000000000901",
+            payload=dict(legacy_type_row.payload),
+            created_at=legacy_type_row.created_at,
+            updated_at=legacy_type_row.updated_at,
+            updated_by=peer,
+        )
         created = app.sync_store.apply_batch(
             SyncChangesBatch(
                 from_instance_id=peer,
                 max_seq=1,
-                tables={"custom_record_types": (type_row,)},
+                tables={"custom_record_types": (mobile_type_row,)},
+                creation_proofs=(MobileTypeCreationProof.for_row(mobile_type_row),),
             )
         )
         assert created.mutated == 1
         mutated_type = SyncRow(
-            table=type_row.table,
-            pk=type_row.pk,
-            payload=dict(type_row.payload, name="非法移动端改名"),
-            created_at=type_row.created_at,
+            table=mobile_type_row.table,
+            pk=mobile_type_row.pk,
+            payload=dict(mobile_type_row.payload, name="非法移动端改名"),
+            created_at=mobile_type_row.created_at,
             updated_at=UtcTimestamp("2099-01-01T00:00:00.000000Z"),
             updated_by=peer,
         )
@@ -139,6 +175,7 @@ def test_sync_tables_v2_golden_vectors_and_windows_only_authority(tmp_path: Path
                     from_instance_id=peer,
                     max_seq=2,
                     tables={"custom_record_types": (mutated_type,)},
+                    creation_proofs=(MobileTypeCreationProof.for_row(mutated_type),),
                 )
             )
         assert exc_info.value.code == fixture["expected_windows_only_error_code"]

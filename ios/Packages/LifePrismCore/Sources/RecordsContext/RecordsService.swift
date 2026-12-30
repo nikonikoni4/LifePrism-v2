@@ -166,6 +166,7 @@ public final class RecordsService: @unchecked Sendable {
                 syncSeq: seq
             )
             try repo.upsertType(saved)
+            _ = try recordMobileTypeCreation(db: db, type: saved)
             return saved
         }
     }

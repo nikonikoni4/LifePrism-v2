@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 
 from lifeprism.contexts.time_blocks.domain import TimeBlock
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter
 from lifeprism.shared import (
     InstanceId,
     SyncRow,
@@ -124,7 +125,7 @@ def _upsert_time_block(conn: sqlite3.Connection, stored: TimeBlock) -> None:
     )
 
 
-class TimeBlockSyncAdapter:
+class TimeBlockSyncAdapter(BaseSqliteSyncTableAdapter):
     @property
     def table_name(self) -> str:
         return "time_blocks"
@@ -173,6 +174,17 @@ class TimeBlockSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _time_block_to_sync_row(_sql_to_time_block(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM time_blocks ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()

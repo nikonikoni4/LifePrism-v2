@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, override
 
 from lifeprism.contexts.activity.application.diagnostics import ClassificationItem, ModelCall
 from lifeprism.contexts.activity.domain.classification import (
@@ -15,18 +15,24 @@ from lifeprism.contexts.activity.domain.classification import (
     clean,
     entry_key,
 )
-from lifeprism.infra.db import Database
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter, Database
 from lifeprism.infra.preferences import ClassificationSettings
 from lifeprism.shared import (
     InstanceId,
+    SyncApplyContext,
+    SyncPublishItem,
+    SyncRole,
     SyncRow,
     TableApplyOutcome,
     ValidationError,
+    canonical_json_value,
     format_utc_us,
     hlc_next,
+    merge_lww_row,
     parse_utc_us,
     require_identifier,
     require_sqlite_non_neg_int,
+    sha256_text,
 )
 
 _DEFAULTS = (
@@ -79,7 +85,14 @@ class ClassificationRepository:
         self.db = db
 
     def tree(self, conn: sqlite3.Connection) -> dict[str, Category]:
-        if not conn.execute("SELECT 1 FROM activity_categories LIMIT 1").fetchone():
+        bootstrap = conn.execute(
+            "SELECT value FROM local_meta WHERE key='bootstrap_state'"
+        ).fetchone()
+        is_restoring = bootstrap is not None and str(bootstrap[0]) == "restoring"
+        if (
+            not is_restoring
+            and not conn.execute("SELECT 1 FROM activity_categories LIMIT 1").fetchone()
+        ):
             now = format_utc_us(self.db.clock.now_utc())
             for key, name, color in _DEFAULTS:
                 parent = "cat-" + key
@@ -89,8 +102,8 @@ class ClassificationRepository:
                 ):
                     conn.execute(
                         """INSERT INTO activity_categories
-                        (id,parent_id,name,color,created_at,updated_at,updated_by,sync_seq)
-                        VALUES (?,?,?,?,?,?,?,?)""",
+                        (id,parent_id,name,color,created_at,updated_at,updated_by,received_from_peer,sync_seq)
+                        VALUES (?,?,?,?,?,?,?,NULL,?)""",
                         (
                             cid,
                             pid,
@@ -101,6 +114,17 @@ class ClassificationRepository:
                             self.db.instance_id,
                             self.db.next_sync_seq(),
                         ),
+                    )
+                    payload_hash = str(
+                        sha256_text(
+                            canonical_json_value({"color": color, "name": title, "parent_id": pid})
+                        )
+                    )
+                    conn.execute(
+                        """INSERT OR REPLACE INTO local_placeholder_seeds
+                        (table_name, pk, initial_updated_at, initial_payload_hash, created_at)
+                        VALUES ('activity_categories', ?, ?, ?, ?)""",
+                        (cid, str(now), payload_hash, str(now)),
                     )
         return {
             r["id"]: Category(r["id"], r["name"], r["parent_id"], r["color"])
@@ -142,11 +166,11 @@ class ClassificationRepository:
         now = hlc_next(self.db.clock.now_utc(), old[0] if old else None)
         conn.execute(
             """INSERT INTO activity_labels
-            (id,category_id,subcategory_id,source,created_at,updated_at,updated_by,sync_seq)
-            VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+            (id,category_id,subcategory_id,source,created_at,updated_at,updated_by,received_from_peer,sync_seq)
+            VALUES (?,?,?,?,?,?,?,NULL,?) ON CONFLICT(id) DO UPDATE SET
             category_id=excluded.category_id, subcategory_id=excluded.subcategory_id,
             source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
-            deleted_at=NULL, sync_seq=excluded.sync_seq
+            deleted_at=NULL, received_from_peer=NULL, sync_seq=excluded.sync_seq
             WHERE activity_labels.source!='manual' OR activity_labels.deleted_at IS NOT NULL OR excluded.source='manual'""",
             (
                 key,
@@ -392,12 +416,119 @@ class ClassificationRepository:
         return failures
 
 
-class ClassificationSyncAdapter:
+def _is_intact_category_placeholder(conn: sqlite3.Connection, local: SyncRow) -> bool:
+    if local.is_deleted:
+        return False
+    marker = conn.execute(
+        """SELECT initial_updated_at, initial_payload_hash
+           FROM local_placeholder_seeds
+           WHERE table_name='activity_categories' AND pk=?""",
+        (local.pk,),
+    ).fetchone()
+    if marker is None:
+        return False
+    if str(local.updated_at) != str(marker["initial_updated_at"]):
+        return False
+    current_hash = str(sha256_text(canonical_json_value(dict(local.payload))))
+    return current_hash == str(marker["initial_payload_hash"])
+
+
+def _read_classification_row(
+    table_name: Literal["activity_categories", "activity_labels"],
+    r: sqlite3.Row,
+) -> SyncRow:
+    fields = (
+        ("parent_id", "name", "color")
+        if table_name == "activity_categories"
+        else ("category_id", "subcategory_id", "source")
+    )
+    return SyncRow(
+        table=table_name,
+        pk=r["id"],
+        payload={k: r[k] for k in fields},
+        created_at=r["created_at"],
+        updated_at=r["updated_at"],
+        updated_by=r["updated_by"],
+        deleted_at=r["deleted_at"],
+        received_from_peer=r["received_from_peer"],
+        sync_seq=r["sync_seq"],
+    )
+
+
+def _upsert_category_preserving_enabled(conn: sqlite3.Connection, row: SyncRow) -> None:
+    conn.execute(
+        """INSERT INTO activity_categories
+        (id, parent_id, name, color, enabled, created_at, updated_at, updated_by, deleted_at, received_from_peer, sync_seq)
+        VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            parent_id = excluded.parent_id,
+            name = excluded.name,
+            color = excluded.color,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at,
+            updated_by = excluded.updated_by,
+            deleted_at = excluded.deleted_at,
+            received_from_peer = excluded.received_from_peer,
+            sync_seq = excluded.sync_seq""",
+        (
+            row.pk,
+            row.payload["parent_id"],
+            row.payload["name"],
+            row.payload["color"],
+            row.created_at,
+            row.updated_at,
+            row.updated_by,
+            row.deleted_at,
+            row.received_from_peer,
+            row.sync_seq,
+        ),
+    )
+
+
+def _upsert_label(conn: sqlite3.Connection, row: SyncRow) -> None:
+    conn.execute(
+        """INSERT INTO activity_labels
+        (id, category_id, subcategory_id, source, created_at, updated_at, updated_by, deleted_at, received_from_peer, sync_seq)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+            category_id = excluded.category_id,
+            subcategory_id = excluded.subcategory_id,
+            source = excluded.source,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at,
+            updated_by = excluded.updated_by,
+            deleted_at = excluded.deleted_at,
+            received_from_peer = excluded.received_from_peer,
+            sync_seq = excluded.sync_seq""",
+        (
+            row.pk,
+            row.payload["category_id"],
+            row.payload["subcategory_id"],
+            row.payload["source"],
+            row.created_at,
+            row.updated_at,
+            row.updated_by,
+            row.deleted_at,
+            row.received_from_peer,
+            row.sync_seq,
+        ),
+    )
+
+
+class ClassificationSyncAdapter(BaseSqliteSyncTableAdapter):
     """Windows publishes labels and taxonomy. Mobile peers cannot edit these tables."""
 
     def __init__(self, table: Literal["activity_categories", "activity_labels"]):
-        self.table_name = table
-        self.apply_order = 50 if table == "activity_categories" else 51
+        self._table_name: Literal["activity_categories", "activity_labels"] = table
+        self._apply_order = 50 if table == "activity_categories" else 51
+
+    @property
+    def table_name(self) -> str:
+        return self._table_name
+
+    @property
+    def apply_order(self) -> int:
+        return self._apply_order
 
     def extract_changes(
         self, conn: sqlite3.Connection, since_seq: int, target_peer_id: InstanceId
@@ -419,14 +550,13 @@ class ClassificationSyncAdapter:
         checked_since = require_sqlite_non_neg_int(since_seq, "since_seq")
         checked_upper = require_sqlite_non_neg_int(upper_seq, "upper_seq")
         checked_peer = require_identifier(target_peer_id, "target_peer_id")
-        if self.table_name == "activity_categories":
+        if self._table_name == "activity_categories":
             sql = (
                 "SELECT * FROM activity_categories "
                 "WHERE sync_seq>? AND sync_seq<=? "
                 "AND (received_from_peer IS NULL OR received_from_peer!=?) "
                 "ORDER BY sync_seq"
             )
-            fields = ("parent_id", "name", "color")
         else:
             sql = (
                 "SELECT * FROM activity_labels "
@@ -434,27 +564,48 @@ class ClassificationSyncAdapter:
                 "AND (received_from_peer IS NULL OR received_from_peer!=?) "
                 "ORDER BY sync_seq"
             )
-            fields = ("category_id", "subcategory_id", "source")
         cursor = conn.execute(sql, (checked_since, checked_upper, checked_peer))
         try:
             for r in cursor:
-                yield SyncRow(
-                    table=self.table_name,
-                    pk=r["id"],
-                    payload={k: r[k] for k in fields},
-                    created_at=r["created_at"],
-                    updated_at=r["updated_at"],
-                    updated_by=r["updated_by"],
-                    deleted_at=r["deleted_at"],
-                    received_from_peer=r["received_from_peer"],
-                    sync_seq=r["sync_seq"],
-                )
+                yield _read_classification_row(self._table_name, r)
         finally:
             cursor.close()
 
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        if self._table_name == "activity_categories":
+            sql = "SELECT * FROM activity_categories ORDER BY id ASC"
+        else:
+            sql = "SELECT * FROM activity_labels ORDER BY id ASC"
+        cursor = conn.execute(sql)
+        try:
+            for r in cursor:
+                yield _read_classification_row(self._table_name, r)
+        finally:
+            cursor.close()
+
+    @override
+    def iter_changes_for_publish(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        since_seq: int,
+        upper_seq: int,
+        target_peer_id: InstanceId,
+        publish_role: SyncRole,
+    ) -> Iterator[SyncPublishItem]:
+        if publish_role == "mobile_client":
+            return
+        for row in self.iter_changes(
+            conn,
+            since_seq=since_seq,
+            upper_seq=upper_seq,
+            target_peer_id=target_peer_id,
+        ):
+            yield SyncPublishItem(row=row)
+
     def validate_row(self, row: SyncRow) -> None:
         p = row.payload
-        if self.table_name == "activity_categories":
+        if self._table_name == "activity_categories":
             if row.table != "activity_categories" or set(p) != {"parent_id", "name", "color"}:
                 raise ValidationError("Invalid activity_categories schema", code="INVALID_SYNC_ROW")
             parent_id, name, color = p["parent_id"], p["name"], p["color"]
@@ -491,4 +642,81 @@ class ClassificationSyncAdapter:
         peer_instance_id: InstanceId,
         next_sync_seq: Callable[[], int],
     ) -> TableApplyOutcome:
-        raise ValidationError("活动分类仅允许在 Windows 修改", code="WINDOWS_ONLY_TABLE")
+        return self.apply_row_with_context(
+            conn,
+            row,
+            context=SyncApplyContext.for_lan_push(
+                peer_instance_id=peer_instance_id,
+                trusted_role="mobile_client",
+            ),
+            next_sync_seq=next_sync_seq,
+        )
+
+    @override
+    def apply_row_with_context(
+        self,
+        conn: sqlite3.Connection,
+        row: SyncRow,
+        *,
+        context: SyncApplyContext,
+        next_sync_seq: Callable[[], int],
+    ) -> TableApplyOutcome:
+        if context.trusted_role != "windows_primary":
+            raise ValidationError("活动分类仅允许在 Windows 修改", code="WINDOWS_ONLY_TABLE")
+        self.validate_row(row)
+        if self._table_name == "activity_categories":
+            raw_local = conn.execute(
+                "SELECT * FROM activity_categories WHERE id=?", (row.pk,)
+            ).fetchone()
+            local = (
+                _read_classification_row("activity_categories", raw_local) if raw_local else None
+            )
+            if (
+                context.restore_mode
+                and local is not None
+                and _is_intact_category_placeholder(conn, local)
+            ):
+                replaced = replace(
+                    row,
+                    received_from_peer=context.channel_peer_id,
+                    sync_seq=next_sync_seq(),
+                )
+                _upsert_category_preserving_enabled(conn, replaced)
+                conn.execute(
+                    "DELETE FROM local_placeholder_seeds WHERE table_name='activity_categories' AND pk=?",
+                    (row.pk,),
+                )
+                conn.execute(
+                    "DELETE FROM sync_publish_outbox WHERE table_name='activity_categories' AND pk=? AND sync_seq<=?",
+                    (row.pk, local.sync_seq),
+                )
+                return TableApplyOutcome(
+                    mutated=1,
+                    generated_local_merges=0,
+                    changed_keys_by_table={"activity_categories": frozenset({row.pk})},
+                )
+            merged, changed = merge_lww_row(local, row, context.channel_peer_id)
+            if not changed:
+                return TableApplyOutcome(mutated=0, generated_local_merges=0)
+            _upsert_category_preserving_enabled(conn, replace(merged, sync_seq=next_sync_seq()))
+            conn.execute(
+                "DELETE FROM local_placeholder_seeds WHERE table_name='activity_categories' AND pk=?",
+                (row.pk,),
+            )
+            return TableApplyOutcome(
+                mutated=1,
+                generated_local_merges=int(merged.received_from_peer is None),
+                changed_keys_by_table={"activity_categories": frozenset({row.pk})},
+            )
+
+        raw_local = conn.execute("SELECT * FROM activity_labels WHERE id=?", (row.pk,)).fetchone()
+        local = _read_classification_row("activity_labels", raw_local) if raw_local else None
+        merged, changed = merge_lww_row(local, row, context.channel_peer_id)
+        if not changed:
+            return TableApplyOutcome(mutated=0, generated_local_merges=0)
+        _upsert_label(conn, replace(merged, sync_seq=next_sync_seq()))
+        return TableApplyOutcome(
+            mutated=1,
+            generated_local_merges=int(merged.received_from_peer is None),
+            changed_keys_by_table={"activity_labels": frozenset({row.pk})},
+        )

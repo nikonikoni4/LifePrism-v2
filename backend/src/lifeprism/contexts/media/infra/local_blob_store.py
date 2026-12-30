@@ -9,7 +9,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from io import BufferedReader, BufferedWriter
 from pathlib import Path
@@ -877,11 +877,167 @@ class LocalBlobStore:
                 )
             part.unlink(missing_ok=True)
 
+    def verify_partial(
+        self,
+        sha256: Sha256Hex,
+        *,
+        expected_total_size: int,
+    ) -> Path | None:
+        """Read-only verification of `.partial/<sha>.part` before acquiring any commit permit.
+
+        Returns the verified `.part` path if `.bin` still needs replacement, or `None` if an
+        intact `.bin` already exists on disk (idempotent fast path).
+        """
+        checked = validate_sha256(str(sha256))
+        try:
+            checked_total = require_sqlite_non_neg_int(expected_total_size, "expected_total_size")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+
+        with self._lock_blob(checked):
+            target = self.path_for(checked)
+            if target.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular blob file but found directory: {target}",
+                    code="BLOB_IS_DIRECTORY",
+                )
+            part = self.partial_path_for(checked)
+            if part.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular partial blob file but found directory: {part}",
+                    code="BLOB_PARTIAL_INVALID",
+                )
+            existing_status, _, _ = self._verify_file_and_build_blocks(
+                target, checked, expected_size=checked_total
+            )
+            if existing_status == "ok":
+                return None
+            if checked_total == 0 and not part.exists():
+                if sha256_bytes(b"") != checked:
+                    raise DataIntegrityError(
+                        f"Blob SHA-256 mismatch for empty payload: expected {checked}",
+                        code="BLOB_HASH_MISMATCH",
+                    )
+                return part
+            try:
+                with part.open("rb") as fp:
+                    st = os.fstat(fp.fileno())
+                    if not stat_mod.S_ISREG(st.st_mode):
+                        raise DataIntegrityError(
+                            f"Expected regular partial blob file: {part}",
+                            code="BLOB_PARTIAL_INVALID",
+                        )
+                    actual_size = int(st.st_size)
+                    actual_digest = hashlib.file_digest(fp, "sha256").hexdigest()
+            except FileNotFoundError:
+                raise DataIntegrityError(
+                    f"Missing partial blob file for {checked}",
+                    code="BLOB_PARTIAL_MISSING",
+                ) from None
+            if actual_size != checked_total:
+                part.unlink(missing_ok=True)
+                raise DataIntegrityError(
+                    f"Partial blob {checked} size {actual_size} != expected {checked_total}",
+                    code="BLOB_SIZE_MISMATCH",
+                )
+            if actual_digest != str(checked):
+                part.unlink(missing_ok=True)
+                raise DataIntegrityError(
+                    f"Partial blob SHA-256 mismatch: expected {checked}, got {actual_digest}",
+                    code="BLOB_HASH_MISMATCH",
+                )
+            return part
+
+    def install_staged_file(
+        self,
+        staged_path: Path,
+        *,
+        expected_sha256: Sha256Hex,
+        expected_size: int,
+        before_replace: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> Sha256Hex:
+        """Verify an external staged plaintext file (non-symlink) and atomically install it."""
+        checked = validate_sha256(str(expected_sha256))
+        try:
+            checked_size = require_sqlite_non_neg_int(expected_size, "expected_size")
+        except ValueError as exc:
+            raise ValidationError(str(exc), code="INVALID_CHUNK_RANGE") from exc
+        if staged_path.is_symlink() or staged_path.is_junction():
+            raise DataIntegrityError(
+                f"Symlink staged file is forbidden: {staged_path}",
+                code="BLOB_SYMLINK_FORBIDDEN",
+            )
+        try:
+            with staged_path.open("rb") as fp:
+                st = os.fstat(fp.fileno())
+                if not stat_mod.S_ISREG(st.st_mode):
+                    raise DataIntegrityError(
+                        f"Expected regular staged file: {staged_path}",
+                        code="BLOB_NOT_REGULAR",
+                    )
+                actual_size = int(st.st_size)
+                actual_digest = hashlib.file_digest(fp, "sha256").hexdigest()
+        except FileNotFoundError:
+            raise DataIntegrityError(
+                f"Missing staged blob file: {staged_path}",
+                code="BLOB_STAGED_MISSING",
+            ) from None
+        if actual_size != checked_size:
+            raise DataIntegrityError(
+                f"Staged blob {checked} size {actual_size} != expected {checked_size}",
+                code="BLOB_SIZE_MISMATCH",
+            )
+        if actual_digest != str(checked):
+            raise DataIntegrityError(
+                f"Staged blob SHA-256 mismatch: expected {checked}, got {actual_digest}",
+                code="BLOB_HASH_MISMATCH",
+            )
+
+        with self._lock_blob(checked):
+            target = self.path_for(checked)
+            if target.is_dir():
+                raise DataIntegrityError(
+                    f"Expected regular blob file but found directory: {target}",
+                    code="BLOB_IS_DIRECTORY",
+                )
+            existing_status, _, _ = self._verify_file_and_build_blocks(
+                target, checked, expected_size=checked_size
+            )
+            if existing_status == "ok":
+                self._cleanup_stale_partial_unlocked(checked)
+                return checked
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.parent / f".{checked}.{uuid.uuid4().hex[:8]}.tmp"
+            try:
+                with staged_path.open("rb") as src, tmp.open("wb") as dst:
+                    while chunk := src.read(262144):
+                        dst.write(chunk)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+                replace_ctx = before_replace() if before_replace is not None else nullcontext()
+                with replace_ctx:
+                    self._run_with_permission_retry(lambda: os.replace(tmp, target))
+            finally:
+                tmp.unlink(missing_ok=True)
+            self._cleanup_stale_partial_unlocked(checked)
+            self._cache_invalidate(checked)
+            self._clear_corruption_log(checked)
+            post_status, _, _ = self._verify_file_and_build_blocks(
+                target, checked, expected_size=checked_size
+            )
+            if post_status != "ok":
+                raise DataIntegrityError(
+                    f"Installed blob {checked} failed post-commit verification",
+                    code="BLOB_CORRUPTED",
+                )
+            return checked
+
     def finalize_partial(
         self,
         sha256: Sha256Hex,
         *,
         expected_total_size: int,
+        commit_permit_factory: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> Sha256Hex:
         """Atomically ensure a verified blob exists at `.bin`, healing corrupt targets from `.part`.
 
@@ -931,7 +1087,11 @@ class LocalBlobStore:
                         f"Blob SHA-256 mismatch for empty payload: expected {checked}",
                         code="BLOB_HASH_MISMATCH",
                     )
-                self._write_atomic_bytes_unlocked(target, b"", checked)
+                replace_ctx = (
+                    commit_permit_factory() if commit_permit_factory is not None else nullcontext()
+                )
+                with replace_ctx:
+                    self._write_atomic_bytes_unlocked(target, b"", checked)
                 post_status, _, _ = self._verify_file_and_build_blocks(
                     target,
                     checked,
@@ -987,7 +1147,11 @@ class LocalBlobStore:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Keep verified `.part` intact if os.replace fails due to transient file lock so
             # the next finalize attempt can retry without re-uploading all chunks.
-            self._run_with_permission_retry(lambda: os.replace(part, target))
+            replace_ctx = (
+                commit_permit_factory() if commit_permit_factory is not None else nullcontext()
+            )
+            with replace_ctx:
+                self._run_with_permission_retry(lambda: os.replace(part, target))
             self._cache_invalidate(checked)
 
             post_status, _, _ = self._verify_file_and_build_blocks(

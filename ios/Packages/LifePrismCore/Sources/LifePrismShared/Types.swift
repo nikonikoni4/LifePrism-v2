@@ -8,8 +8,14 @@ import Glibc
 #endif
 
 public enum SyncProtocolConstants {
-    public static let protocolVersion: Int64 = 2
+    public static let protocolVersion: Int64 = 3
     public static let protocolHeaderName: String = "X-LifePrism-Sync-Protocol"
+    public static let lanSessionHeaderName: String = "X-LifePrism-Sync-Session"
+    public static let lanLeaseGenHeaderName: String = "X-LifePrism-Sync-Lease-Gen"
+    public static let defaultLanSessionTtlSeconds: Double = 60.0
+    public static let minLanSessionTtlSeconds: Double = 5.0
+    public static let maxLanSessionTtlSeconds: Double = 300.0
+    public static let defaultLanSessionHeartbeatIntervalSeconds: Double = 20.0
     public static let mdnsServiceType: String = "_lifeprism-sync._tcp"
     public static let mdnsServiceTypeFQDN: String = "_lifeprism-sync._tcp.local."
     public static let maxSyncRounds: Int = 16
@@ -98,6 +104,23 @@ public func sha256Hex(_ data: Data) -> String {
 
 public func sha256Hex(_ text: String) -> String {
     sha256Hex(Data(text.utf8))
+}
+
+public func streamingSha256Hex(fileURL: URL) throws -> String {
+    let fh = try FileHandle(forReadingFrom: fileURL)
+    defer { try? fh.close() }
+    var hasher = SHA256()
+    while let chunk = try fh.read(upToCount: 262_144), !chunk.isEmpty {
+        hasher.update(data: chunk)
+    }
+    let digest = hasher.finalize()
+    var out = String()
+    out.reserveCapacity(64)
+    for byte in digest {
+        out.append(hexChar(byte >> 4))
+        out.append(hexChar(byte & 0x0F))
+    }
+    return out
 }
 
 @inline(__always)

@@ -66,6 +66,7 @@ def test_offline_duplicate_names_allow_metadata_changes_but_not_new_collisions(
     tmp_path: Path,
 ) -> None:
     from lifeprism.contexts.sync.domain import SyncChangesBatch
+    from lifeprism.shared import MobileTypeCreationProof
 
     with (
         AppContainer.build(Settings.for_testing(tmp_path)) as app,
@@ -78,7 +79,10 @@ def test_offline_duplicate_names_allow_metadata_changes_but_not_new_collisions(
         remote = replace(local, pk="01950000-0000-7000-8000-000000000103", updated_by=peer)
         app.sync_store.apply_batch(
             SyncChangesBatch(
-                from_instance_id=peer, max_seq=remote.sync_seq, tables={remote.table: (remote,)}
+                from_instance_id=peer,
+                max_seq=remote.sync_seq,
+                tables={remote.table: (remote,)},
+                creation_proofs=(MobileTypeCreationProof.for_row(remote),),
             )
         )
         types = ROOT + "/types"
@@ -590,6 +594,7 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
     tmp_path: Path,
 ) -> None:
     from lifeprism.contexts.sync.domain import SyncChangesBatch
+    from lifeprism.shared import MobileTypeCreationProof
 
     peer = InstanceId("ios#0123456789ab")
     ts = UtcTimestamp("2026-12-20T08:00:00.000000Z")
@@ -619,6 +624,7 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
             updated_at=ts,
             updated_by=peer,
         )
+        type_proof = MobileTypeCreationProof.for_row(type_row)
         entry_row = SyncRow(
             table="custom_records",
             pk="01950000-0000-7000-8000-000000000102",
@@ -634,7 +640,7 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
             updated_at=ts,
             updated_by=peer,
         )
-        # Same batch carries both newly created mobile type (apply_order=47) and entry (48).
+        # Same batch carries both newly created mobile type (apply_order=47) + proof and entry (48).
         batch = SyncChangesBatch(
             from_instance_id=peer,
             max_seq=2,
@@ -642,6 +648,7 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
                 "custom_record_types": (type_row,),
                 "custom_records": (entry_row,),
             },
+            creation_proofs=(type_proof,),
         )
         res = app.sync_store.apply_batch(batch)
         assert res.mutated == 2
@@ -663,13 +670,16 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
         )
         dup_res = app.sync_store.apply_batch(
             SyncChangesBatch(
-                from_instance_id=peer, max_seq=3, tables={"custom_record_types": (dup_name_row,)}
+                from_instance_id=peer,
+                max_seq=3,
+                tables={"custom_record_types": (dup_name_row,)},
+                creation_proofs=(MobileTypeCreationProof.for_row(dup_name_row),),
             )
         )
         assert dup_res.mutated == 1
         assert [r.pk for r in app.records_service.types(seed_defaults=False)].count(starter.pk) == 1
 
-        # Mobile CANNOT mutate or delete an already-existing type (even one it created earlier).
+        # Mobile CANNOT mutate or delete an already-existing type (even with a newly forged proof).
         for bad_existing in (
             replace(
                 type_row,
@@ -688,6 +698,7 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
                         from_instance_id=peer,
                         max_seq=4,
                         tables={"custom_record_types": (bad_existing,)},
+                        creation_proofs=(MobileTypeCreationProof.for_row(bad_existing),),
                     )
                 )
             assert exc_info.value.code == "WINDOWS_ONLY_TABLE"
@@ -748,11 +759,13 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
                         from_instance_id=peer,
                         max_seq=5,
                         tables={"custom_record_types": (bad_row,)},
+                        creation_proofs=(MobileTypeCreationProof.for_row(bad_row),),
                     )
                 )
             assert exc_info.value.code == "WINDOWS_ONLY_TABLE"
 
-        # Windows can edit the mobile-created type to append new fields; stale mobile echo is a no-op.
+        # Windows can edit the mobile-created type to append new fields; exact original creation
+        # replay with original proof is an idempotent no-op (mutated == 0).
         updated_win = app.records_service.save_type(
             ios_type_id,
             replace(
@@ -771,7 +784,10 @@ def test_mobile_can_create_manual_type_with_fields_but_cannot_mutate_existing(
         assert updated_win.sync_seq > stored_type.sync_seq
         stale_res = app.sync_store.apply_batch(
             SyncChangesBatch(
-                from_instance_id=peer, max_seq=6, tables={"custom_record_types": (type_row,)}
+                from_instance_id=peer,
+                max_seq=6,
+                tables={"custom_record_types": (type_row,)},
+                creation_proofs=(type_proof,),
             )
         )
         assert stale_res.mutated == 0

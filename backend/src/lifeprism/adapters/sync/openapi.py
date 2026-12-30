@@ -53,6 +53,16 @@ _UTC_FIELD_METADATA: dict[tuple[str, str], dict[str, str]] = {
         "x-timezone": "UTC",
         "description": "Nullable canonical 27-char HLC UTC tombstone timestamp.",
     },
+    ("RecordTypeDependencyHintWire", "type_updated_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Canonical 27-char UTC updated_at of the sender's parent record type.",
+    },
+    ("RecordTypeDependencyHintWire", "type_deleted_at"): {
+        "format": "date-time",
+        "x-timezone": "UTC",
+        "description": "Nullable canonical 27-char UTC deleted_at of the sender's parent record type.",
+    },
     ("SyncRequestOffer", "requested_at"): {
         "format": "date-time",
         "x-timezone": "UTC",
@@ -139,6 +149,7 @@ def _build_transport_extension() -> dict[str, object]:
             "max_missing_blobs_batch": MAX_MISSING_BLOBS_BATCH,
             "route_body_limits_bytes": {
                 "POST /sync/v1/pair/claim": 4 * 1024,
+                "POST /sync/v1/device-profile": 4 * 1024,
                 "POST /sync/v1/provider-transfers/claim": 4 * 1024,
                 "POST /sync/v1/provider-transfers/decline": 4 * 1024,
                 "POST /sync/v1/provider-transfers/confirm": 4 * 1024,
@@ -170,6 +181,7 @@ def _build_transport_extension() -> dict[str, object]:
                 "UNREFERENCED_BLOB",
                 "BLOB_OFFSET_OUT_OF_RANGE",
                 "BLOB_CHUNK_EMPTY",
+                "IMMUTABLE_FIELD_VIOLATION",
                 "WINDOWS_ONLY_TABLE",
                 "VALIDATION_ERROR",
             ],
@@ -221,7 +233,7 @@ def _enrich_sync_openapi(schema: dict[str, Any]) -> None:
     if pull_op:
         responses = cast(dict[str, Any], pull_op.setdefault("responses", {}))
         responses["200"] = {
-            "description": "Bounded k-way Sync v2 changes page ordered by global sync_seq ASC.",
+            "description": "Bounded k-way Sync v3 changes page ordered by global sync_seq ASC.",
             "headers": {
                 "Cache-Control": {"schema": {"type": "string", "const": "no-store"}},
             },

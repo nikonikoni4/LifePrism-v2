@@ -99,10 +99,31 @@ let package = Package(
             dependencies: ["LifePrismShared", "LifePrismInfra"]
         ),
 
-        // MARK: - Outbound / Platform Adapters (TLS, Bonjour, Keychain, BYOK LLM, Audio)
+        // MARK: - Audited Upstream PHC Argon2 C99 Reference Implementation (LifePrismAdapters-only)
+        .target(
+            name: "CArgon2",
+            dependencies: [],
+            exclude: ["LICENSE", "UPSTREAM.md"],
+            sources: [
+                "src/argon2.c",
+                "src/core.c",
+                "src/encoding.c",
+                "src/ref.c",
+                "src/thread.c",
+                "src/blake2/blake2b.c",
+            ],
+            publicHeadersPath: "include",
+            cSettings: [
+                .headerSearchPath("include"),
+                .headerSearchPath("src"),
+            ]
+        ),
+
+        // MARK: - Outbound / Platform Adapters (TLS, Bonjour, Keychain, BYOK LLM, Audio, S3 E2EE)
         .target(
             name: "LifePrismAdapters",
-            dependencies: ["LifePrismShared", "LifePrismInfra", "SyncContext"]
+            dependencies: ["LifePrismShared", "LifePrismInfra", "SyncContext", "CArgon2"],
+            linkerSettings: [.linkedLibrary("z")]
         ),
 
         // MARK: - Single Composition Root

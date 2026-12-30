@@ -4,6 +4,8 @@ import logging
 import re
 import threading
 from collections import deque
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Annotated
 
@@ -18,6 +20,12 @@ from lifeprism.adapters.sync.wire import (
     BlobChunkAckResponse,
     BlobFinalizeResponse,
     BlobUploadOffsetResponse,
+    DeviceProfileExchangeRequest,
+    DeviceProfileExchangeResponse,
+    LanSessionAcquireRequest,
+    LanSessionLeaseResponse,
+    LanSessionRefRequest,
+    LanSessionReleaseResponse,
     MissingBlobsRequest,
     MissingBlobsResponse,
     PairClaimRequest,
@@ -35,8 +43,10 @@ from lifeprism.contexts.sync.domain import (
     MAX_CHANGES_PAGE_BYTES,
     MAX_CHANGES_PAYLOAD_BYTES,
     MIN_CHANGES_PAGE_BYTES,
+    SYNC_LEASE_GEN_HEADER,
     SYNC_PROTOCOL_HEADER,
     SYNC_PROTOCOL_VERSION,
+    SYNC_SESSION_HEADER,
     PairedPeer,
 )
 from lifeprism.infra.provider_transfer import (
@@ -150,6 +160,8 @@ class _SyncBodyLimitMiddleware:
             return None
         if (
             path == "/sync/v1/pair/claim"
+            or path == "/sync/v1/device-profile"
+            or path.startswith("/sync/v1/sessions/")
             or path.startswith("/sync/v1/provider-transfers/")
             or path.startswith("/sync/v1/sync-requests/")
         ):
@@ -269,6 +281,7 @@ def _require_paired_peer(
             headers=auth_headers,
         )
     request.state.sync_device = peer.display_name
+    request.state.sync_device_id = str(peer.peer_instance_id)
     remote_ip = request.client.host if request.client is not None else None
     activity_kind = (
         "hello"
@@ -313,6 +326,46 @@ def _require_sync_protocol_header(
 ProtocolHeaderDep = Annotated[None, Depends(_require_sync_protocol_header)]
 
 
+def _parse_lan_session_headers(
+    session_id_hdr: str | None,
+    lease_gen_hdr: str | None,
+) -> tuple[str, int] | None:
+    if session_id_hdr is None and lease_gen_hdr is None:
+        return None
+    if not session_id_hdr or not lease_gen_hdr:
+        raise _SyncHttpError(
+            400,
+            f"Both {SYNC_SESSION_HEADER} and {SYNC_LEASE_GEN_HEADER} headers must be provided together",
+            code="INVALID_LAN_SESSION_HEADER",
+        )
+    sid = session_id_hdr.strip()
+    raw_gen = lease_gen_hdr.strip()
+    if not sid or not raw_gen.isdigit() or int(raw_gen) < 1:
+        raise _SyncHttpError(
+            400,
+            f"Malformed {SYNC_SESSION_HEADER} or {SYNC_LEASE_GEN_HEADER} header",
+            code="INVALID_LAN_SESSION_HEADER",
+        )
+    return sid, int(raw_gen)
+
+
+@contextmanager
+def _lan_route_guard(
+    container: AppContainer,
+    peer: PairedPeer,
+    session_id_hdr: str | None,
+    lease_gen_hdr: str | None,
+) -> Generator[tuple[str, int] | None]:
+    parsed = _parse_lan_session_headers(session_id_hdr, lease_gen_hdr)
+    if parsed is not None:
+        sid, gen = parsed
+        with container.sync_coordinator.lan_operation(sid, peer.peer_instance_id, gen):
+            yield parsed
+    else:
+        with container.sync_coordinator.legacy_lan_operation():
+            yield None
+
+
 class _SyncHistoryMiddleware:
     """Track authenticated change requests, never tokens, query strings or payloads."""
 
@@ -335,7 +388,9 @@ class _SyncHistoryMiddleware:
         try:
             await self.app(scope, receive, observe)
         finally:
-            device = scope.get("state", {}).get("sync_device")
+            state = scope.get("state", {})
+            device = state.get("sync_device")
+            device_id = state.get("sync_device_id")
             if device:
                 try:
                     await run_in_threadpool(
@@ -343,6 +398,8 @@ class _SyncHistoryMiddleware:
                         device,
                         "pull" if scope["method"] == "GET" else "push",
                         status,
+                        device_id=str(device_id) if isinstance(device_id, str) else None,
+                        channel="lan",
                     )
                 except Exception:
                     logging.getLogger(__name__).warning("Unable to update sync history")
@@ -461,7 +518,33 @@ def create_sync_app(
             if exc.code == "INVALID_PAIRING_CODE":
                 pair_limiter.record_failure()
             raise
+        app_container.device_identity.record_paired_peer(
+            claimed.peer,
+            platform="ios" if str(claimed.peer.peer_instance_id).startswith("ios#") else "unknown",
+        )
         return PairClaimResponse.from_domain(claimed)
+
+    @app.post("/sync/v1/device-profile", response_model=DeviceProfileExchangeResponse)
+    def exchange_device_profile(
+        body: DeviceProfileExchangeRequest,
+        response: Response,
+        peer: AuthPeerDep,
+        app_container: ContainerDep,
+    ) -> DeviceProfileExchangeResponse:
+        response.headers["Cache-Control"] = "no-store"
+        if body.instance_id != str(peer.peer_instance_id):
+            raise _SyncHttpError(
+                403,
+                "instance_id does not match the paired device bound to this token",
+                code="PEER_INSTANCE_MISMATCH",
+            )
+        profile = app_container.device_identity.record_lan_peer_profile(
+            peer,
+            reported_instance_id=body.instance_id,
+            device_name=body.device_name,
+            platform=body.platform,
+        )
+        return DeviceProfileExchangeResponse.from_domain(profile)
 
     @app.get("/sync/v1/provider-transfers/pending")
     def pending_provider_transfer(
@@ -493,6 +576,52 @@ def create_sync_app(
         app_container: ContainerDep,
     ) -> SyncHelloWire:
         return hello_to_wire(app_container.sync_engine.hello())
+
+    @app.post("/sync/v1/sessions/acquire", response_model=LanSessionLeaseResponse)
+    def acquire_lan_session(
+        response: Response,
+        peer: AuthPeerDep,
+        app_container: ContainerDep,
+        body: LanSessionAcquireRequest | None = None,
+    ) -> LanSessionLeaseResponse:
+        response.headers["Cache-Control"] = "no-store"
+        ttl = float(body.ttl_seconds) if body is not None else 60.0
+        lease = app_container.sync_coordinator.acquire_lan_session(
+            peer.peer_instance_id,
+            ttl_seconds=ttl,
+        )
+        return LanSessionLeaseResponse.from_domain(lease)
+
+    @app.post("/sync/v1/sessions/heartbeat", response_model=LanSessionLeaseResponse)
+    def heartbeat_lan_session(
+        response: Response,
+        peer: AuthPeerDep,
+        body: LanSessionRefRequest,
+        app_container: ContainerDep,
+    ) -> LanSessionLeaseResponse:
+        response.headers["Cache-Control"] = "no-store"
+        lease = app_container.sync_coordinator.heartbeat_lan_session(
+            body.session_id,
+            peer.peer_instance_id,
+            body.lease_generation,
+            ttl_seconds=float(body.ttl_seconds) if body.ttl_seconds is not None else None,
+        )
+        return LanSessionLeaseResponse.from_domain(lease)
+
+    @app.post("/sync/v1/sessions/release", response_model=LanSessionReleaseResponse)
+    def release_lan_session(
+        response: Response,
+        peer: AuthPeerDep,
+        body: LanSessionRefRequest,
+        app_container: ContainerDep,
+    ) -> LanSessionReleaseResponse:
+        response.headers["Cache-Control"] = "no-store"
+        app_container.sync_coordinator.release_lan_session(
+            body.session_id,
+            peer.peer_instance_id,
+            body.lease_generation,
+        )
+        return LanSessionReleaseResponse(released=True)
 
     @app.get("/sync/v1/sync-requests/wait", response_model=SyncRequestWaitResponse)
     async def wait_sync_request(
@@ -550,6 +679,10 @@ def create_sync_app(
         since_seq: Annotated[int, Query()],
         upper_seq: Annotated[int | None, Query()] = None,
         max_bytes: Annotated[int | None, Query()] = None,
+        x_lifeprism_sync_session: Annotated[str | None, Header(alias=SYNC_SESSION_HEADER)] = None,
+        x_lifeprism_sync_lease_gen: Annotated[
+            str | None, Header(alias=SYNC_LEASE_GEN_HEADER)
+        ] = None,
     ) -> Response:
         if client_instance_id != str(peer.peer_instance_id):
             raise _SyncHttpError(
@@ -568,12 +701,15 @@ def create_sync_app(
                 MIN_CHANGES_PAGE_BYTES,
                 min(max_bytes, MAX_CHANGES_PAGE_BYTES),
             )
-        page = app_container.sync_engine.handle_pull(
-            InstanceId(client_instance_id),
-            since_seq,
-            upper_seq=upper_seq,
-            max_bytes=clamped_max_bytes,
-        )
+        with _lan_route_guard(
+            app_container, peer, x_lifeprism_sync_session, x_lifeprism_sync_lease_gen
+        ):
+            page = app_container.sync_engine.handle_pull(
+                InstanceId(client_instance_id),
+                since_seq,
+                upper_seq=upper_seq,
+                max_bytes=clamped_max_bytes,
+            )
         remote_ip = request.client.host if request.client is not None else None
         app_container.pairing_service.record_peer_activity(
             peer.peer_id,
@@ -600,6 +736,10 @@ def create_sync_app(
         _proto: ProtocolHeaderDep,
         body: SyncChangesBatchWire,
         app_container: ContainerDep,
+        x_lifeprism_sync_session: Annotated[str | None, Header(alias=SYNC_SESSION_HEADER)] = None,
+        x_lifeprism_sync_lease_gen: Annotated[
+            str | None, Header(alias=SYNC_LEASE_GEN_HEADER)
+        ] = None,
     ) -> PushAckWire:
         if body.from_instance_id != str(peer.peer_instance_id):
             raise _SyncHttpError(
@@ -608,7 +748,21 @@ def create_sync_app(
                 code="PEER_INSTANCE_MISMATCH",
             )
         batch = wire_to_batch(body)
-        ack = app_container.sync_engine.handle_push(batch)
+        with _lan_route_guard(
+            app_container, peer, x_lifeprism_sync_session, x_lifeprism_sync_lease_gen
+        ) as lease:
+            before_commit = (
+                (
+                    lambda sid=lease[0], gen=lease[1]: (
+                        app_container.sync_coordinator.lan_commit_permit(
+                            sid, peer.peer_instance_id, gen
+                        )
+                    )
+                )
+                if lease is not None
+                else None
+            )
+            ack = app_container.sync_engine.handle_push(batch, before_commit=before_commit)
         remote_ip = request.client.host if request.client is not None else None
         app_container.pairing_service.record_peer_activity(
             peer.peer_id,
@@ -628,8 +782,17 @@ def create_sync_app(
         peer: AuthPeerDep,
         body: MissingBlobsRequest,
         app_container: ContainerDep,
+        x_lifeprism_sync_session: Annotated[str | None, Header(alias=SYNC_SESSION_HEADER)] = None,
+        x_lifeprism_sync_lease_gen: Annotated[
+            str | None, Header(alias=SYNC_LEASE_GEN_HEADER)
+        ] = None,
     ) -> MissingBlobsResponse:
-        missing = app_container.sync_engine.missing_blobs([Sha256Hex(s) for s in body.sha256_list])
+        with _lan_route_guard(
+            app_container, peer, x_lifeprism_sync_session, x_lifeprism_sync_lease_gen
+        ):
+            missing = app_container.sync_engine.missing_blobs(
+                [Sha256Hex(s) for s in body.sha256_list]
+            )
         app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return MissingBlobsResponse(missing=[str(s) for s in missing])
 
@@ -640,12 +803,19 @@ def create_sync_app(
         app_container: ContainerDep,
         offset: Annotated[int, Query()],
         length: Annotated[int, Query()],
+        x_lifeprism_sync_session: Annotated[str | None, Header(alias=SYNC_SESSION_HEADER)] = None,
+        x_lifeprism_sync_lease_gen: Annotated[
+            str | None, Header(alias=SYNC_LEASE_GEN_HEADER)
+        ] = None,
     ) -> Response:
-        chunk = app_container.sync_engine.read_blob_chunk(
-            Sha256Hex(sha256),
-            offset=offset,
-            length=length,
-        )
+        with _lan_route_guard(
+            app_container, peer, x_lifeprism_sync_session, x_lifeprism_sync_lease_gen
+        ):
+            chunk = app_container.sync_engine.read_blob_chunk(
+                Sha256Hex(sha256),
+                offset=offset,
+                length=length,
+            )
         if chunk is None:
             raise NotFoundError(f"Sync blob not found or inactive: {sha256}", code="BLOB_NOT_FOUND")
         app_container.sync_requests.observe_blob_activity(peer.peer_id)
@@ -666,8 +836,15 @@ def create_sync_app(
         sha256: str,
         peer: AuthPeerDep,
         app_container: ContainerDep,
+        x_lifeprism_sync_session: Annotated[str | None, Header(alias=SYNC_SESSION_HEADER)] = None,
+        x_lifeprism_sync_lease_gen: Annotated[
+            str | None, Header(alias=SYNC_LEASE_GEN_HEADER)
+        ] = None,
     ) -> BlobUploadOffsetResponse:
-        offset = app_container.sync_engine.blob_upload_offset(Sha256Hex(sha256))
+        with _lan_route_guard(
+            app_container, peer, x_lifeprism_sync_session, x_lifeprism_sync_lease_gen
+        ):
+            offset = app_container.sync_engine.blob_upload_offset(Sha256Hex(sha256))
         app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return BlobUploadOffsetResponse(sha256=sha256, offset=offset)
 
@@ -679,6 +856,10 @@ def create_sync_app(
         app_container: ContainerDep,
         offset: Annotated[int, Query()],
         content_length: Annotated[str | None, Header(alias="content-length")] = None,
+        x_lifeprism_sync_session: Annotated[str | None, Header(alias=SYNC_SESSION_HEADER)] = None,
+        x_lifeprism_sync_lease_gen: Annotated[
+            str | None, Header(alias=SYNC_LEASE_GEN_HEADER)
+        ] = None,
     ) -> BlobChunkAckResponse:
         parsed_cl: int | None = None
         if content_length is not None:
@@ -690,31 +871,34 @@ def create_sync_app(
                 )
             parsed_cl = int(raw_cl)
 
-        # Pre-validate sha256, active blob reference, offset, and Content-Length BEFORE reading.
-        await run_in_threadpool(
-            app_container.sync_engine.prepare_blob_chunk_upload,
-            Sha256Hex(sha256),
-            offset=offset,
-            content_length=parsed_cl,
-        )
+        with _lan_route_guard(
+            app_container, peer, x_lifeprism_sync_session, x_lifeprism_sync_lease_gen
+        ):
+            # Pre-validate sha256, active blob reference, offset, and Content-Length BEFORE reading.
+            await run_in_threadpool(
+                app_container.sync_engine.prepare_blob_chunk_upload,
+                Sha256Hex(sha256),
+                offset=offset,
+                content_length=parsed_cl,
+            )
 
-        max_chunk = app_container.sync_engine.max_chunk_bytes
-        buf = bytearray()
-        async for part in request.stream():
-            if not part:
-                continue
-            buf.extend(part)
-            if len(buf) > max_chunk:
-                raise ValidationError(
-                    f"Uploaded chunk exceeds limit {max_chunk} bytes",
-                    code="BLOB_CHUNK_TOO_LARGE",
-                )
-        next_offset = await run_in_threadpool(
-            app_container.sync_engine.store_blob_chunk,
-            Sha256Hex(sha256),
-            offset=offset,
-            data=buf,
-        )
+            max_chunk = app_container.sync_engine.max_chunk_bytes
+            buf = bytearray()
+            async for part in request.stream():
+                if not part:
+                    continue
+                buf.extend(part)
+                if len(buf) > max_chunk:
+                    raise ValidationError(
+                        f"Uploaded chunk exceeds limit {max_chunk} bytes",
+                        code="BLOB_CHUNK_TOO_LARGE",
+                    )
+            next_offset = await run_in_threadpool(
+                app_container.sync_engine.store_blob_chunk,
+                Sha256Hex(sha256),
+                offset=offset,
+                data=buf,
+            )
         app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return BlobChunkAckResponse(sha256=sha256, next_offset=next_offset)
 
@@ -723,8 +907,29 @@ def create_sync_app(
         sha256: str,
         peer: AuthPeerDep,
         app_container: ContainerDep,
+        x_lifeprism_sync_session: Annotated[str | None, Header(alias=SYNC_SESSION_HEADER)] = None,
+        x_lifeprism_sync_lease_gen: Annotated[
+            str | None, Header(alias=SYNC_LEASE_GEN_HEADER)
+        ] = None,
     ) -> BlobFinalizeResponse:
-        committed = app_container.sync_engine.finalize_blob_upload(Sha256Hex(sha256))
+        with _lan_route_guard(
+            app_container, peer, x_lifeprism_sync_session, x_lifeprism_sync_lease_gen
+        ) as lease:
+            commit_permit_factory = (
+                (
+                    lambda sid=lease[0], gen=lease[1]: (
+                        app_container.sync_coordinator.lan_commit_permit(
+                            sid, peer.peer_instance_id, gen
+                        )
+                    )
+                )
+                if lease is not None
+                else None
+            )
+            committed = app_container.sync_engine.finalize_blob_upload(
+                Sha256Hex(sha256),
+                commit_permit_factory=commit_permit_factory,
+            )
         app_container.sync_requests.observe_blob_activity(peer.peer_id)
         return BlobFinalizeResponse(sha256=str(committed), committed=True)
 

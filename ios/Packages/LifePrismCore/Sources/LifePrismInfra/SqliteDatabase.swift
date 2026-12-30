@@ -70,11 +70,11 @@ public final class SqliteStatement {
 /// Streaming single-row SQLite cursor used inside `inRead`/`inTransaction` for bounded-memory pagination.
 /// Callers MUST invoke `close()` (e.g. via `defer`) before the enclosing snapshot closes.
 public final class SqliteQueryCursor<T> {
-    private let db: SqliteDatabase
+    private let db: SqliteDatabase?
     private var stmt: OpaquePointer?
-    private let handle: OpaquePointer
-    private let wrapper: SqliteStatement
-    private let map: (SqliteStatement) throws -> T
+    private let handle: OpaquePointer?
+    private let wrapper: SqliteStatement?
+    private let map: ((SqliteStatement) throws -> T)?
 
     fileprivate init(
         db: SqliteDatabase,
@@ -89,12 +89,37 @@ public final class SqliteQueryCursor<T> {
         self.map = map
     }
 
+    private init() {
+        self.db = nil
+        self.stmt = nil
+        self.handle = nil
+        self.wrapper = nil
+        self.map = nil
+    }
+
+    public static func empty() -> SqliteQueryCursor<T> {
+        SqliteQueryCursor<T>()
+    }
+
+    public func mapValues<U>(_ transform: @escaping (T) throws -> U) -> SqliteQueryCursor<U> {
+        guard let db = self.db, let stmt = self.stmt, let handle = self.handle, let innerMap = self.map else {
+            return SqliteQueryCursor<U>.empty()
+        }
+        self.stmt = nil
+        return SqliteQueryCursor<U>(db: db, stmt: stmt, handle: handle) { s in
+            try transform(try innerMap(s))
+        }
+    }
+
     deinit {
         close()
     }
 
     public func next() throws -> T? {
-        try db.withLock {
+        guard let db = self.db, let handle = self.handle, let wrapper = self.wrapper, let map = self.map else {
+            return nil
+        }
+        return try db.withLock {
             guard let prepared = stmt else { return nil }
             guard !db.isClosed else {
                 closeUnlocked()
@@ -115,6 +140,7 @@ public final class SqliteQueryCursor<T> {
     }
 
     public func close() {
+        guard let db = self.db else { return }
         db.withLock {
             closeUnlocked()
         }
@@ -122,7 +148,7 @@ public final class SqliteQueryCursor<T> {
 
     private func closeUnlocked() {
         guard let prepared = stmt else { return }
-        wrapper.invalidate()
+        wrapper?.invalidate()
         sqlite3_finalize(prepared)
         stmt = nil
     }
@@ -139,6 +165,35 @@ public final class SqliteDatabase: @unchecked Sendable {
     private var txDepth: Int = 0
     private var readDepth: Int = 0
     private var closed: Bool = false
+    private let isReadOnlySnapshotHandle: Bool
+    private var beforeCommitSyncSeqHooks: [@Sendable (SqliteDatabase, Int64, Int64) throws -> Void] = []
+    private var suppressSyncSeqHooksDepth: Int = 0
+    private var txSeqStart: Int64? = nil
+    private var txSeqEnd: Int64? = nil
+
+    private init(readOnlyPath: String, instanceId: String, clock: any SyncClock) throws {
+        self.path = readOnlyPath
+        self.clock = clock
+        self.instanceId = instanceId
+        self.isReadOnlySnapshotHandle = true
+
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(readOnlyPath, &handle, flags, nil)
+        guard rc == SQLITE_OK, let opened = handle else {
+            let msg = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open_v2(ro) failed (\(rc))"
+            if let handle = handle { sqlite3_close(handle) }
+            throw SyncCoreError.storage(detail: msg)
+        }
+        self.db = opened
+        do {
+            try execRaw("PRAGMA busy_timeout = 5000;")
+            try execRaw("PRAGMA query_only = ON;")
+        } catch {
+            close()
+            throw error
+        }
+    }
 
     public init(
         path: String,
@@ -152,6 +207,7 @@ public final class SqliteDatabase: @unchecked Sendable {
         let checkedPrefix = try requireAsciiDevicePrefix(devicePrefix)
         self.path = trimmed
         self.clock = clock
+        self.isReadOnlySnapshotHandle = false
 
         if trimmed != ":memory:" {
             let parentURL = URL(fileURLWithPath: trimmed).deletingLastPathComponent()
@@ -180,6 +236,129 @@ public final class SqliteDatabase: @unchecked Sendable {
 
     deinit {
         close()
+    }
+
+    public static func openReadOnly(
+        path: String,
+        instanceId: String = "readonly#snapshot",
+        clock: any SyncClock = SystemSyncClock()
+    ) throws -> SqliteDatabase {
+        try SqliteDatabase(readOnlyPath: path, instanceId: instanceId, clock: clock)
+    }
+
+    public func reopen() throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isReadOnlySnapshotHandle else {
+            throw SyncCoreError.storage(detail: "Cannot reopen a read-only snapshot handle")
+        }
+        guard txDepth == 0 && readDepth == 0 else {
+            throw SyncCoreError.storage(detail: "Cannot reopen database while transaction or read scope is active")
+        }
+        guard path != ":memory:" else {
+            throw SyncCoreError.storage(detail: "Cannot reopen an in-memory database")
+        }
+        if !closed, let handle = db {
+            sqlite3_close_v2(handle)
+        }
+        db = nil
+        closed = true
+
+        var handle: OpaquePointer?
+        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        let rc = sqlite3_open_v2(path, &handle, flags, nil)
+        guard rc == SQLITE_OK, let opened = handle else {
+            let msg = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open_v2(reopen) failed (\(rc))"
+            if let handle = handle { sqlite3_close(handle) }
+            throw SyncCoreError.storage(detail: msg)
+        }
+        self.db = opened
+        self.closed = false
+        try configurePragmas()
+        if let reloaded: String = try inRead({ try getMeta("instance_id") }) {
+            self.instanceId = reloaded
+        }
+    }
+
+    /// Lock-free SQLite Online Backup copy (using an independent read-only connection on file DBs).
+    public func backupToFile(
+        destinationURL: URL,
+        pagesPerStep: Int32 = 128,
+        timeoutSeconds: TimeInterval = 30.0
+    ) throws {
+        let fm = FileManager.default
+        let dstURL = destinationURL.standardizedFileURL
+        try fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: dstURL.path) {
+            try fm.removeItem(at: dstURL)
+        }
+
+        var dstHandle: OpaquePointer?
+        let openDstRc = sqlite3_open_v2(
+            dstURL.path,
+            &dstHandle,
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX,
+            nil
+        )
+        guard openDstRc == SQLITE_OK, let dst = dstHandle else {
+            if let dstHandle { sqlite3_close(dstHandle) }
+            throw SyncCoreError.storage(detail: "Failed opening backup destination SQLite file")
+        }
+        defer { sqlite3_close_v2(dst) }
+
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        if path == ":memory:" {
+            try withLock {
+                guard txDepth == 0 else {
+                    throw SyncCoreError.conflict(
+                        code: "SNAPSHOT_BUSY_ACTIVE_TX",
+                        detail: "Cannot run online backup of :memory: DB during active write transaction"
+                    )
+                }
+                let src = try requireOpenHandle()
+                try Self.runSqliteBackup(src: src, dst: dst, pagesPerStep: pagesPerStep, deadline: deadline)
+            }
+            return
+        }
+
+        var srcHandle: OpaquePointer?
+        let openSrcRc = sqlite3_open_v2(path, &srcHandle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+        guard openSrcRc == SQLITE_OK, let src = srcHandle else {
+            if let srcHandle { sqlite3_close(srcHandle) }
+            throw SyncCoreError.storage(detail: "Failed opening read-only source connection for online backup")
+        }
+        defer { sqlite3_close_v2(src) }
+        sqlite3_busy_timeout(src, 5000)
+        try Self.runSqliteBackup(src: src, dst: dst, pagesPerStep: pagesPerStep, deadline: deadline)
+    }
+
+    private static func runSqliteBackup(
+        src: OpaquePointer,
+        dst: OpaquePointer,
+        pagesPerStep: Int32,
+        deadline: Date
+    ) throws {
+        guard let backup = sqlite3_backup_init(dst, "main", src, "main") else {
+            let msg = String(cString: sqlite3_errmsg(dst))
+            throw SyncCoreError.storage(detail: "sqlite3_backup_init failed: \(msg)")
+        }
+        defer { _ = sqlite3_backup_finish(backup) }
+        while true {
+            if Date() > deadline {
+                throw SyncCoreError.conflict(code: "SNAPSHOT_BACKUP_TIMEOUT", detail: "SQLite online backup timed out")
+            }
+            let rc = sqlite3_backup_step(backup, pagesPerStep)
+            if rc == SQLITE_DONE {
+                break
+            } else if rc == SQLITE_OK || rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
+                if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+            } else {
+                let msg = String(cString: sqlite3_errmsg(dst))
+                throw SyncCoreError.storage(detail: "sqlite3_backup_step failed (\(rc)): \(msg)")
+            }
+        }
     }
 
     public func close() {
@@ -353,9 +532,52 @@ public final class SqliteDatabase: @unchecked Sendable {
         return try body()
     }
 
-    public func inTransaction<T>(_ body: () throws -> T) throws -> T {
+    public func registerBeforeCommitSyncSeqHook(
+        _ hook: @escaping @Sendable (SqliteDatabase, Int64, Int64) throws -> Void
+    ) {
         lock.lock()
         defer { lock.unlock() }
+        beforeCommitSyncSeqHooks.append(hook)
+    }
+
+    public func suppressSyncSeqOutboxHook<T>(_ body: () throws -> T) rethrows -> T {
+        lock.lock()
+        suppressSyncSeqHooksDepth += 1
+        lock.unlock()
+        defer {
+            lock.lock()
+            suppressSyncSeqHooksDepth -= 1
+            lock.unlock()
+        }
+        return try body()
+    }
+
+    /// Execute a read-only snapshot on an independent SQLITE_OPEN_READONLY WAL connection so
+    /// slow WAL encryption never blocks live writers on `self.lock` (`:memory:` falls back to `inRead`).
+    public func withReadOnlySnapshot<T>(_ body: (SqliteDatabase) throws -> T) throws -> T {
+        if path == ":memory:" || isReadOnlySnapshotHandle {
+            return try inRead {
+                try body(self)
+            }
+        }
+        let roDb = try SqliteDatabase(readOnlyPath: path, instanceId: instanceId, clock: clock)
+        defer { roDb.close() }
+        return try roDb.inRead {
+            // Pin WAL MVCC read snapshot immediately via a minimal read.
+            _ = try roDb.getMeta("current_sync_seq")
+            return try body(roDb)
+        }
+    }
+
+    public func inTransaction<T>(
+        beforeCommit: (() throws -> (() -> Void))? = nil,
+        _ body: () throws -> T
+    ) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isReadOnlySnapshotHandle else {
+            throw SyncCoreError.storage(detail: "Cannot start inTransaction() on a read-only snapshot handle")
+        }
         guard readDepth == 0 else {
             throw SyncCoreError.storage(detail: "Cannot start inTransaction() inside inRead()")
         }
@@ -379,10 +601,34 @@ public final class SqliteDatabase: @unchecked Sendable {
 
         try execRaw("BEGIN IMMEDIATE;")
         txDepth = 1
-        defer { txDepth = 0 }
+        txSeqStart = nil
+        txSeqEnd = nil
+        defer {
+            txDepth = 0
+            txSeqStart = nil
+            txSeqEnd = nil
+        }
         do {
             let result = try body()
-            try execRaw("COMMIT;")
+            if !beforeCommitSyncSeqHooks.isEmpty,
+               suppressSyncSeqHooksDepth == 0,
+               let startSeq = txSeqStart,
+               let endSeq = txSeqEnd,
+               endSeq >= startSeq
+            {
+                let prevSeq = startSeq - 1
+                let hooks = beforeCommitSyncSeqHooks
+                for hook in hooks {
+                    try hook(self, prevSeq, endSeq)
+                }
+            }
+            if let permitFactory = beforeCommit {
+                let releasePermit = try permitFactory()
+                defer { releasePermit() }
+                try execRaw("COMMIT;")
+            } else {
+                try execRaw("COMMIT;")
+            }
             return result
         } catch {
             try? execRaw("ROLLBACK;")
@@ -409,6 +655,12 @@ public final class SqliteDatabase: @unchecked Sendable {
             "INSERT OR REPLACE INTO local_meta(key, value) VALUES ('current_sync_seq', ?)",
             params: [.text(String(nextVal))]
         )
+        if suppressSyncSeqHooksDepth == 0 {
+            if txSeqStart == nil {
+                txSeqStart = nextVal
+            }
+            txSeqEnd = nextVal
+        }
         return nextVal
     }
 

@@ -97,7 +97,7 @@ def test_peer_live_activity_tracks_unthrottled_hello_sync_and_clears_on_revoke(
             pull_resp = sync_client.get(
                 "/sync/v1/changes",
                 params={"client_instance_id": "ios#peerlive0001", "since_seq": 0},
-                headers={**headers, "X-LifePrism-Sync-Protocol": "2"},
+                headers={**headers, "X-LifePrism-Sync-Protocol": "3"},
             )
             assert pull_resp.status_code == 200
 

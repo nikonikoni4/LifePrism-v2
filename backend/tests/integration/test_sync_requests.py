@@ -50,7 +50,7 @@ def _pair(host: AppContainer, lan: TestClient, instance: str) -> dict[str, str]:
     assert response.status_code == 201
     return {
         "Authorization": "Bearer " + response.json()["bearer_token"],
-        "X-LifePrism-Sync-Protocol": "2",
+        "X-LifePrism-Sync-Protocol": "3",
     }
 
 
@@ -423,7 +423,7 @@ def test_sync_request_cancel_expiry_legacy_fallback_and_close(tmp_path: Path) ->
             token = claim.json()["bearer_token"]
             sync_headers = {
                 "Authorization": f"Bearer {token}",
-                "X-LifePrism-Sync-Protocol": "2",
+                "X-LifePrism-Sync-Protocol": "3",
             }
             admin_headers = {"X-LifePrism-Token": admin_token}
 

@@ -24,10 +24,15 @@ from lifeprism.contexts.media.domain import MediaAttachment, MediaKind
 from lifeprism.contexts.mood.domain import MoodEntry, MoodFactor, MoodWord
 from lifeprism.contexts.sync.application import PeerLiveActivity
 from lifeprism.contexts.sync.domain import (
+    MAX_DEVICE_NAME_LENGTH,
     MDNS_SERVICE_TYPE,
     SYNC_PROTOCOL_VERSION,
+    DevicePlatform,
+    KnownDevice,
+    LocalDeviceProfile,
     PairedPeer,
     PairingChallenge,
+    format_device_label,
 )
 from lifeprism.shared import ExpectedVersion, InstanceId, ResourceState
 
@@ -238,6 +243,7 @@ class DiaryConflictResponse(BaseModel):
     content_md: str
     content_hash: str
     source_device: str
+    source_device_label: str | None = None
     source_updated_at: CanonicalUtcField
     resolved_at: CanonicalUtcField | None
     is_resolved: bool
@@ -245,13 +251,19 @@ class DiaryConflictResponse(BaseModel):
     updated_at: CanonicalUtcField
 
     @classmethod
-    def from_entity(cls, conflict: DiaryConflictCopy) -> DiaryConflictResponse:
+    def from_entity(
+        cls,
+        conflict: DiaryConflictCopy,
+        *,
+        source_device_label: str | None = None,
+    ) -> DiaryConflictResponse:
         return cls(
             id=conflict.id,
             diary_date=str(conflict.diary_date),
             content_md=conflict.content_md,
             content_hash=conflict.content_hash,
             source_device=str(conflict.source_device),
+            source_device_label=source_device_label,
             source_updated_at=str(conflict.source_updated_at),
             resolved_at=str(conflict.resolved_at) if conflict.resolved_at is not None else None,
             is_resolved=conflict.is_resolved,
@@ -465,6 +477,61 @@ class MoodLexiconReorderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ordered_ids: list[StrictStr]
+
+
+class KnownDeviceResponse(BaseModel):
+    scope: str
+    instance_id: str
+    display_name: str
+    resolved_label: str
+    platform: DevicePlatform
+    last_seen_at: CanonicalUtcField | None
+    updated_at: CanonicalUtcField
+
+    @classmethod
+    def from_domain(
+        cls,
+        device: KnownDevice,
+        *,
+        all_devices: list[KnownDevice],
+    ) -> KnownDeviceResponse:
+        return cls(
+            scope=device.scope,
+            instance_id=str(device.instance_id),
+            display_name=device.display_name,
+            resolved_label=format_device_label(str(device.instance_id), all_devices),
+            platform=device.platform,
+            last_seen_at=str(device.last_seen_at) if device.last_seen_at is not None else None,
+            updated_at=str(device.updated_at),
+        )
+
+
+class DeviceIdentityResponse(BaseModel):
+    instance_id: str
+    device_name: str
+    platform: DevicePlatform
+    known_devices: list[KnownDeviceResponse]
+
+    @classmethod
+    def from_domain(
+        cls,
+        profile: LocalDeviceProfile,
+        known_devices: list[KnownDevice],
+    ) -> DeviceIdentityResponse:
+        return cls(
+            instance_id=str(profile.instance_id),
+            device_name=profile.device_name,
+            platform=profile.platform,
+            known_devices=[
+                KnownDeviceResponse.from_domain(d, all_devices=known_devices) for d in known_devices
+            ],
+        )
+
+
+class UpdateDeviceNameRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    device_name: StrictStr = Field(min_length=1, max_length=MAX_DEVICE_NAME_LENGTH)
 
 
 class PairingChallengeCreateRequest(BaseModel):

@@ -8,6 +8,7 @@ from typing import Any, TypeGuard, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter
 from lifeprism.shared import (
     InstanceId,
     SyncRow,
@@ -119,7 +120,7 @@ def upsert(conn: sqlite3.Connection, r: SyncRow) -> None:
     )
 
 
-class HabitSyncAdapter:
+class HabitSyncAdapter(BaseSqliteSyncTableAdapter):
     table_name = "habit_facts"
     apply_order = 53
 
@@ -154,6 +155,14 @@ class HabitSyncAdapter:
             AND (received_from_peer IS NULL OR received_from_peer!=?) ORDER BY sync_seq""",
             (since_seq, upper_seq, target_peer_id),
         )
+        try:
+            for r in cur:
+                yield read_row(r)
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM habit_facts ORDER BY id ASC")
         try:
             for r in cur:
                 yield read_row(r)

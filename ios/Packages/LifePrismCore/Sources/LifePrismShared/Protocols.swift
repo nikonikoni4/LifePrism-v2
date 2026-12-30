@@ -44,11 +44,24 @@ public struct BatchApplyResult: Sendable, Equatable {
     public let mutated: Int
     public let generatedLocalMerges: Int
     public let localSyncSeq: Int64
+    public let deferredCount: Int
+    public let quarantinedCount: Int
+    public let changedKeysByTable: [String: Set<String>]
 
-    public init(mutated: Int, generatedLocalMerges: Int, localSyncSeq: Int64) {
+    public init(
+        mutated: Int,
+        generatedLocalMerges: Int,
+        localSyncSeq: Int64,
+        deferredCount: Int = 0,
+        quarantinedCount: Int = 0,
+        changedKeysByTable: [String: Set<String>] = [:]
+    ) {
         self.mutated = mutated
         self.generatedLocalMerges = generatedLocalMerges
         self.localSyncSeq = localSyncSeq
+        self.deferredCount = deferredCount
+        self.quarantinedCount = quarantinedCount
+        self.changedKeysByTable = changedKeysByTable
     }
 }
 

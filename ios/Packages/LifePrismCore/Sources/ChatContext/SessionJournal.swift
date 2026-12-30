@@ -1,6 +1,7 @@
 #if canImport(CoreFoundation)
 import CoreFoundation
 #endif
+import CryptoKit
 import Foundation
 import LifePrismShared
 
@@ -144,58 +145,14 @@ private func exactInt(_ raw: Any?) throws -> Int {
 /// Bidirectional myagent JSONL v1 parser & writer matching Windows `contexts/chat/infra/projection.py`
 /// and `contracts/sync-schema.v2.json#chat_session_jsonl_v1` byte-for-byte.
 public enum SessionJournal {
-    public static func parseProjection(bytes: Data, requireNonEmptyRuns: Bool = true) throws -> ChatSessionProjection {
-        try parseProjection(bytes: bytes, requireNonEmptyRuns: requireNonEmptyRuns, transcript: nil)
-    }
+    public static let defaultMaxLineBytes: Int = 16 * 1024 * 1024
 
-    static func parseProjection(bytes: Data, requireNonEmptyRuns: Bool = true,
-                                transcript: ChatTranscript?) throws -> ChatSessionProjection {
-        guard !bytes.isEmpty, bytes.last == 0x0A else {
-            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Session JSONL must end with LF (0x0A)")
-        }
-        var lines: [Data] = []
-        var cursor = bytes.startIndex
-        while cursor < bytes.endIndex {
-            guard let nl = bytes[cursor...].firstIndex(of: 0x0A) else {
-                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unterminated JSONL line")
-            }
-            lines.append(Data(bytes[cursor..<nl]))
-            cursor = bytes.index(after: nl)
-        }
-        guard !lines.isEmpty else {
-            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Empty session JSONL")
-        }
-
-        let metaObj = try parseJSONObject(lines[0])
-        guard (metaObj["type"] as? String) == "meta_data",
-              (try? exactInt(metaObj["format_version"])) == 1
-        else {
-            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Invalid meta_data header or format_version")
-        }
-
-        let extra = metaObj["extra"] as? [String: Any] ?? [:]
-        let lp = extra["lifeprism"] as? [String: Any] ?? [:]
-        if let verRaw = lp["version"] {
-            guard (try? exactInt(verRaw)) == 1 else {
-                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unsupported extra.lifeprism.version")
-            }
-        }
-        let sid = (lp["session_id"] as? String) ?? defaultChatSessionId
-        if !utf8Equal(sid, defaultChatSessionId) {
-            _ = try validateCanonicalLowercaseUUID(sid, code: "INVALID_SESSION_JSONL")
-        }
-        guard let rawTraceId = metaObj["session_id"] as? String else {
-            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Missing meta_data.session_id")
-        }
-        let traceId = try validateCanonicalLowercaseUUID(rawTraceId, code: "INVALID_SESSION_JSONL")
-        guard let name = metaObj["name"] as? String else {
-            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Missing meta_data.name")
-        }
-        let createdAt = (metaObj["created_at"] as? String) ?? SyncProtocolConstants.seedTimestamp
-        let updatedAt = (metaObj["updated_at"] as? String) ?? createdAt
-        _ = try parseUtcMicros(createdAt)
-        _ = try parseUtcMicros(updatedAt)
-
+    private struct ProjectionState {
+        var sessionId: String = defaultChatSessionId
+        var traceId: String = ""
+        var name: String = ""
+        var createdAt: String = SyncProtocolConstants.seedTimestamp
+        var updatedAt: String = SyncProtocolConstants.seedTimestamp
         var expectedSeq: Int64 = 1
         var seenRunIds = Set<String>()
         var runs: [ChatProjectedRun] = []
@@ -203,8 +160,46 @@ public enum SessionJournal {
         var prompt = ""
         var answer = ""
 
-        for lineIndex in 1..<lines.count {
-            let row = try parseJSONObject(lines[lineIndex])
+        mutating func consumeHeader(_ line: Data) throws {
+            let metaObj = try SessionJournal.parseJSONObject(line)
+            guard (metaObj["type"] as? String) == "meta_data",
+                  (try? exactInt(metaObj["format_version"])) == 1
+            else {
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Invalid meta_data header or format_version")
+            }
+
+            let extra = metaObj["extra"] as? [String: Any] ?? [:]
+            let lp = extra["lifeprism"] as? [String: Any] ?? [:]
+            if let verRaw = lp["version"] {
+                guard (try? exactInt(verRaw)) == 1 else {
+                    throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unsupported extra.lifeprism.version")
+                }
+            }
+            let sid = (lp["session_id"] as? String) ?? defaultChatSessionId
+            if !utf8Equal(sid, defaultChatSessionId) {
+                _ = try validateCanonicalLowercaseUUID(sid, code: "INVALID_SESSION_JSONL")
+            }
+            guard let rawTraceId = metaObj["session_id"] as? String else {
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Missing meta_data.session_id")
+            }
+            let validTrace = try validateCanonicalLowercaseUUID(rawTraceId, code: "INVALID_SESSION_JSONL")
+            guard let rawName = metaObj["name"] as? String else {
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Missing meta_data.name")
+            }
+            let cat = (metaObj["created_at"] as? String) ?? SyncProtocolConstants.seedTimestamp
+            let uat = (metaObj["updated_at"] as? String) ?? cat
+            _ = try parseUtcMicros(cat)
+            _ = try parseUtcMicros(uat)
+
+            self.sessionId = sid
+            self.traceId = validTrace
+            self.name = rawName
+            self.createdAt = cat
+            self.updatedAt = uat
+        }
+
+        mutating func consumeEvent(_ line: Data, lineNumber: Int, transcript: ChatTranscript?) throws {
+            let row = try SessionJournal.parseJSONObject(line)
             guard let kind = row["type"] as? String,
                   allowedChatEventTypes.contains(kind),
                   let data = row["data"] as? [String: Any],
@@ -212,7 +207,7 @@ public enum SessionJournal {
                   seq == expectedSeq,
                   let ts = row["timestamp"] as? String
             else {
-                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Malformed event line #\(lineIndex + 1)")
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Malformed event line #\(lineNumber)")
             }
             _ = try parseUtcMicros(ts)
 
@@ -244,11 +239,11 @@ public enum SessionJournal {
                 guard activeStart == nil else {
                     throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Compaction event inside open turn")
                 }
-                continue
+                return
             }
 
             guard let turnNum = try exactInt64(row["turn"]), turnNum == Int64(runs.count + 1) else {
-                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unexpected turn index at line #\(lineIndex + 1)")
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unexpected turn index at line #\(lineNumber)")
             }
 
             if kind == "turn/start" {
@@ -258,7 +253,7 @@ public enum SessionJournal {
                 activeStart = row
                 prompt = ""
                 answer = ""
-                continue
+                return
             }
 
             guard let startRow = activeStart else {
@@ -400,30 +395,221 @@ public enum SessionJournal {
             }
         }
 
-        guard activeStart == nil else {
-            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unclosed turn in session JSONL")
-        }
-        if requireNonEmptyRuns {
-            guard !runs.isEmpty else {
-                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Session JSONL must contain at least one completed/closed turn")
+        func finish(requireNonEmptyRuns: Bool, rawEventBody: Data) throws -> ChatSessionProjection {
+            guard activeStart == nil else {
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unclosed turn in session JSONL")
             }
+            if requireNonEmptyRuns {
+                guard !runs.isEmpty else {
+                    throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Session JSONL must contain at least one completed/closed turn")
+                }
+            }
+            return ChatSessionProjection(
+                sessionId: sessionId,
+                traceId: traceId,
+                name: name,
+                createdAt: createdAt,
+                updatedAt: updatedAt,
+                runs: runs,
+                nextSeq: expectedSeq,
+                rawEventBody: rawEventBody
+            )
+        }
+    }
+
+    public static func parseProjection(bytes: Data, requireNonEmptyRuns: Bool = true) throws -> ChatSessionProjection {
+        try parseProjection(bytes: bytes, requireNonEmptyRuns: requireNonEmptyRuns, transcript: nil)
+    }
+
+    static func parseProjection(bytes: Data, requireNonEmptyRuns: Bool = true,
+                                transcript: ChatTranscript?) throws -> ChatSessionProjection {
+        guard !bytes.isEmpty, bytes.last == 0x0A else {
+            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Session JSONL must end with LF (0x0A)")
+        }
+        var lines: [Data] = []
+        var cursor = bytes.startIndex
+        while cursor < bytes.endIndex {
+            guard let nl = bytes[cursor...].firstIndex(of: 0x0A) else {
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unterminated JSONL line")
+            }
+            lines.append(Data(bytes[cursor..<nl]))
+            cursor = bytes.index(after: nl)
+        }
+        guard !lines.isEmpty else {
+            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Empty session JSONL")
+        }
+
+        var state = ProjectionState()
+        try state.consumeHeader(lines[0])
+        for lineIndex in 1..<lines.count {
+            try state.consumeEvent(lines[lineIndex], lineNumber: lineIndex + 1, transcript: transcript)
         }
 
         // Preserve lines 2..N verbatim so appending preserves byte-for-byte prefix for `_extends`.
         let firstNewline = bytes.firstIndex(of: 0x0A)!
         let bodyStart = bytes.index(after: firstNewline)
         let rawBody = bodyStart < bytes.endIndex ? Data(bytes[bodyStart...]) : Data()
+        return try state.finish(requireNonEmptyRuns: requireNonEmptyRuns, rawEventBody: rawBody)
+    }
 
-        return ChatSessionProjection(
-            sessionId: sid,
-            traceId: traceId,
-            name: name,
-            createdAt: createdAt,
-            updatedAt: updatedAt,
-            runs: runs,
-            nextSeq: expectedSeq,
-            rawEventBody: rawBody
-        )
+    /// Streaming line-by-line JSONL projection parser avoiding whole-file RAM spikes on iOS.
+    public static func parseProjection(
+        fileURL: URL,
+        maxLineBytes: Int = defaultMaxLineBytes,
+        requireNonEmptyRuns: Bool = true
+    ) throws -> ChatSessionProjection {
+        let fh: FileHandle
+        do {
+            fh = try FileHandle(forReadingFrom: fileURL)
+        } catch {
+            throw SyncCoreError.storage(detail: "Failed opening session JSONL: \(error)")
+        }
+        defer { try? fh.close() }
+
+        var state = ProjectionState()
+        var pending = Data()
+        var lineCount = 0
+        var sawAnyBytes = false
+        let chunkSize = 262_144
+
+        while true {
+            let chunk: Data?
+            do {
+                chunk = try fh.read(upToCount: chunkSize)
+            } catch {
+                throw SyncCoreError.storage(detail: "Failed reading session JSONL: \(error)")
+            }
+            guard let slice = chunk, !slice.isEmpty else { break }
+            sawAnyBytes = true
+            pending.append(slice)
+
+            var scanStart = pending.startIndex
+            while let nl = pending[scanStart...].firstIndex(of: 0x0A) {
+                let lineLen = pending.distance(from: scanStart, to: nl)
+                guard lineLen <= maxLineBytes else {
+                    throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "JSONL line exceeds maxLineBytes (\(maxLineBytes))")
+                }
+                let lineData = Data(pending[scanStart..<nl])
+                lineCount += 1
+                if lineCount == 1 {
+                    try state.consumeHeader(lineData)
+                } else {
+                    try state.consumeEvent(lineData, lineNumber: lineCount, transcript: nil)
+                }
+                scanStart = pending.index(after: nl)
+            }
+            if scanStart > pending.startIndex {
+                pending.removeSubrange(pending.startIndex..<scanStart)
+            }
+            if pending.count > maxLineBytes {
+                throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Unterminated JSONL line exceeds maxLineBytes (\(maxLineBytes))")
+            }
+        }
+
+        guard sawAnyBytes, lineCount >= 1 else {
+            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Empty session JSONL")
+        }
+        guard pending.isEmpty else {
+            throw SyncCoreError.validation(code: "INVALID_SESSION_JSONL", detail: "Session JSONL must end with LF (0x0A)")
+        }
+        return try state.finish(requireNonEmptyRuns: requireNonEmptyRuns, rawEventBody: Data())
+    }
+
+    /// Streaming check returning `true` when `newURL` strictly extends `oldURL` across lines 2..N.
+    public static func extends(oldURL: URL, newURL: URL) throws -> Bool {
+        let oldFh = try FileHandle(forReadingFrom: oldURL)
+        defer { try? oldFh.close() }
+        let newFh = try FileHandle(forReadingFrom: newURL)
+        defer { try? newFh.close() }
+
+        guard let oldOffset = try findFirstLineEnd(in: oldFh),
+              let newOffset = try findFirstLineEnd(in: newFh)
+        else { return false }
+        try oldFh.seek(toOffset: oldOffset)
+        try newFh.seek(toOffset: newOffset)
+
+        let chunkSize = 262_144
+        while true {
+            guard let oldChunk = try oldFh.read(upToCount: chunkSize), !oldChunk.isEmpty else {
+                return true
+            }
+            var collected = Data()
+            collected.reserveCapacity(oldChunk.count)
+            while collected.count < oldChunk.count {
+                guard let part = try newFh.read(upToCount: oldChunk.count - collected.count), !part.isEmpty else {
+                    return false
+                }
+                collected.append(part)
+            }
+            if collected != oldChunk {
+                return false
+            }
+        }
+    }
+
+    private static func findFirstLineEnd(in fh: FileHandle) throws -> UInt64? {
+        var offset: UInt64 = 0
+        while true {
+            guard let chunk = try fh.read(upToCount: 65_536), !chunk.isEmpty else {
+                return nil
+            }
+            if let nl = chunk.firstIndex(of: 0x0A) {
+                return offset + UInt64(chunk.distance(from: chunk.startIndex, to: nl)) + 1
+            }
+            offset += UInt64(chunk.count)
+        }
+    }
+
+    /// Streaming SHA-256 hex digest of a file without loading it into memory.
+    public static func sha256Hex(fileURL: URL) throws -> String {
+        let fh = try FileHandle(forReadingFrom: fileURL)
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        while let chunk = try fh.read(upToCount: 262_144), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Streaming atomic file copy with optional post-copy SHA-256 verification.
+    public static func copyAtomically(from sourceURL: URL, to targetURL: URL, expectedSha256: String? = nil) throws {
+        let fm = FileManager.default
+        let dir = targetURL.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(".\(UUID().uuidString).tmp", isDirectory: false)
+        do {
+            guard fm.createFile(atPath: tmp.path, contents: nil) else {
+                throw SyncCoreError.storage(detail: "Failed creating temp file for session copy")
+            }
+            let src = try FileHandle(forReadingFrom: sourceURL)
+            defer { try? src.close() }
+            let dst = try FileHandle(forWritingTo: tmp)
+            defer { try? dst.close() }
+            var hasher = SHA256()
+            while let chunk = try src.read(upToCount: 262_144), !chunk.isEmpty {
+                try dst.write(contentsOf: chunk)
+                hasher.update(data: chunk)
+            }
+            try dst.synchronize()
+            try dst.close()
+            if let exp = expectedSha256 {
+                let actual = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+                guard utf8Equal(actual, exp) else {
+                    throw SyncCoreError.validation(code: "INVALID_SESSION_SNAPSHOT", detail: "Session file changed during copy")
+                }
+            }
+            if fm.fileExists(atPath: targetURL.path) {
+                _ = try fm.replaceItemAt(targetURL, withItemAt: tmp)
+            } else {
+                try fm.moveItem(at: tmp, to: targetURL)
+            }
+        } catch let err as SyncCoreError {
+            try? fm.removeItem(at: tmp)
+            throw err
+        } catch {
+            try? fm.removeItem(at: tmp)
+            throw SyncCoreError.storage(detail: "Failed copying session file: \(error)")
+        }
     }
 
     /// Append a portable turn, with optional intermediate tool exchanges,

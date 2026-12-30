@@ -11,6 +11,7 @@ from lifeprism.contexts.values.domain import (
     ValueFilament,
     ValueScenario,
 )
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter
 from lifeprism.shared import (
     InstanceId,
     SyncRow,
@@ -213,7 +214,7 @@ def _upsert_value(conn: sqlite3.Connection, stored: CoreValue) -> None:
     )
 
 
-class CoreValueSyncAdapter:
+class CoreValueSyncAdapter(BaseSqliteSyncTableAdapter):
     @property
     def table_name(self) -> str:
         return "core_values"
@@ -262,6 +263,17 @@ class CoreValueSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _value_to_sync_row(_sql_to_value(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM core_values ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()
@@ -415,7 +427,7 @@ def _upsert_scenario(conn: sqlite3.Connection, stored: ValueScenario) -> None:
     )
 
 
-class ValueScenarioSyncAdapter:
+class ValueScenarioSyncAdapter(BaseSqliteSyncTableAdapter):
     @property
     def table_name(self) -> str:
         return "value_scenarios"
@@ -464,6 +476,17 @@ class ValueScenarioSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _scenario_to_sync_row(_sql_to_scenario(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM value_scenarios ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()
@@ -599,7 +622,7 @@ def _upsert_filament(conn: sqlite3.Connection, stored: ValueFilament) -> None:
     )
 
 
-class ValueFilamentSyncAdapter:
+class ValueFilamentSyncAdapter(BaseSqliteSyncTableAdapter):
     @property
     def table_name(self) -> str:
         return "value_filaments"
@@ -648,6 +671,17 @@ class ValueFilamentSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _filament_to_sync_row(_sql_to_filament(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM value_filaments ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()

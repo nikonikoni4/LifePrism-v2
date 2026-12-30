@@ -159,7 +159,7 @@ public func validatePushAck(
     return ack.requiresRepull || ack.hostCurrentSeq > expectedHostSeq
 }
 
-/// iOS initiator-side bidirectional sync engine aligned 1:1 with Windows `SyncEngine` (Protocol v2).
+/// iOS initiator-side bidirectional sync engine aligned 1:1 with Windows `SyncEngine` (Protocol v3).
 public actor SyncEngine {
     private let store: SqliteSyncStore
     private let maxBlobBytes: Int64
@@ -171,6 +171,8 @@ public actor SyncEngine {
     private let maxPullPagesPerRound: Int
     private let maxPushPagesPerRound: Int
     private let hardPayloadLimitBytes: Int
+    private let localRole: SyncRole
+    private let coordinator: SyncCoordinator?
     private var isRunning: Bool = false
 
     public init(
@@ -183,7 +185,9 @@ public actor SyncEngine {
         pushBatchMaxBytes: Int = SyncProtocolConstants.defaultPushBatchMaxBytes,
         maxPullPagesPerRound: Int = SyncProtocolConstants.maxPullPagesPerRound,
         maxPushPagesPerRound: Int = SyncProtocolConstants.maxPushPagesPerRound,
-        hardPayloadLimitBytes: Int = SyncProtocolConstants.maxChangesPayloadBytes
+        hardPayloadLimitBytes: Int = SyncProtocolConstants.maxChangesPayloadBytes,
+        localRole: SyncRole = .mobileClient,
+        coordinator: SyncCoordinator? = nil
     ) {
         self.store = store
         self.maxBlobBytes = maxBlobBytes
@@ -195,6 +199,8 @@ public actor SyncEngine {
         self.maxPullPagesPerRound = max(maxPullPagesPerRound, 1)
         self.maxPushPagesPerRound = max(maxPushPagesPerRound, 1)
         self.hardPayloadLimitBytes = max(hardPayloadLimitBytes, 1024)
+        self.localRole = localRole
+        self.coordinator = coordinator
     }
 
     public func syncWith(
@@ -202,6 +208,7 @@ public actor SyncEngine {
         expectedPeerInstanceId: String? = nil,
         maxRounds: Int = 3,
         syncBlobs: Bool = true,
+        peerRole: SyncRole = .windowsPrimary,
         onLog: (@Sendable (String) -> Void)? = nil
     ) async throws -> SyncSummary {
         guard !isRunning else {
@@ -219,6 +226,37 @@ public actor SyncEngine {
         isRunning = true
         defer { isRunning = false }
 
+        if let coord = coordinator {
+            let owner = "lan-sync:\(store.instanceId):\(UUIDv7Generator.shared.next())"
+            return try await coord.withLanClientLease(ownerId: owner) { _ in
+                try await self.syncWithChannelAcquired(
+                    transport: transport,
+                    expectedPeerInstanceId: expectedPeerInstanceId,
+                    maxRounds: maxRounds,
+                    syncBlobs: syncBlobs,
+                    peerRole: peerRole,
+                    onLog: onLog
+                )
+            }
+        }
+        return try await syncWithChannelAcquired(
+            transport: transport,
+            expectedPeerInstanceId: expectedPeerInstanceId,
+            maxRounds: maxRounds,
+            syncBlobs: syncBlobs,
+            peerRole: peerRole,
+            onLog: onLog
+        )
+    }
+
+    private func syncWithChannelAcquired(
+        transport: any SyncTransportProtocol,
+        expectedPeerInstanceId: String?,
+        maxRounds: Int,
+        syncBlobs: Bool,
+        peerRole: SyncRole,
+        onLog: (@Sendable (String) -> Void)?
+    ) async throws -> SyncSummary {
         let log = onLog ?? { _ in }
         log("Handshake: GET /sync/v1/hello")
         let peerHello = try await transport.hello()
@@ -266,6 +304,58 @@ public actor SyncEngine {
             )
         }
 
+        let activeSession = try await transport.acquireSession(ttlSeconds: SyncProtocolConstants.defaultLanSessionTtlSeconds)
+        var lastHeartbeatUs = store.db.clock.nowUtcMicros()
+        let heartbeatIntervalUs = Int64(SyncProtocolConstants.defaultLanSessionHeartbeatIntervalSeconds * 1_000_000.0)
+
+        func maybeHeartbeat() async throws {
+            guard let lease = activeSession else { return }
+            let nowUs = store.db.clock.nowUtcMicros()
+            if nowUs - lastHeartbeatUs >= heartbeatIntervalUs {
+                _ = try await transport.heartbeatSession(
+                    sessionId: lease.sessionId,
+                    leaseGeneration: lease.leaseGeneration,
+                    ttlSeconds: lease.ttlSeconds
+                )
+                lastHeartbeatUs = nowUs
+            }
+        }
+
+        do {
+            let summary = try await performSyncRounds(
+                transport: transport,
+                peerHello: peerHello,
+                initialCursor: initialCursor,
+                maxRounds: maxRounds,
+                syncBlobs: syncBlobs,
+                peerRole: peerRole,
+                maybeHeartbeat: maybeHeartbeat,
+                log: log
+            )
+            if let lease = activeSession {
+                try? await transport.releaseSession(sessionId: lease.sessionId, leaseGeneration: lease.leaseGeneration)
+            }
+            return summary
+        } catch {
+            if let lease = activeSession {
+                try? await transport.releaseSession(sessionId: lease.sessionId, leaseGeneration: lease.leaseGeneration)
+            }
+            throw error
+        }
+    }
+
+    private func performSyncRounds(
+        transport: any SyncTransportProtocol,
+        peerHello: SyncHello,
+        initialCursor: SyncCursor,
+        maxRounds: Int,
+        syncBlobs: Bool,
+        peerRole: SyncRole,
+        maybeHeartbeat: () async throws -> Void,
+        log: @Sendable (String) -> Void
+    ) async throws -> SyncSummary {
+        let peerId = peerHello.instanceId
+
         log("Handshake OK: host=\(peerId), tables=\(peerHello.registeredTables.count), host_seq=\(peerHello.currentSyncSeq), cursor=(pull:\(initialCursor.lastPulledSeq), push:\(initialCursor.lastPushedSeq))")
 
         var rounds = 0
@@ -280,6 +370,7 @@ public actor SyncEngine {
         var observedHostSeqFloor: Int64 = peerHello.currentSyncSeq
 
         for _ in 0..<maxRounds {
+            try await maybeHeartbeat()
             rounds += 1
             var roundUpperSeq: Int64? = nil
             var pullFinished = false
@@ -304,7 +395,17 @@ public actor SyncEngine {
                 pullPages += 1
                 pulledRows += pullBatch.rowCount
                 observedHostSeqFloor = page.currentSeq
-                let applyRes = try store.applyBatch(pullBatch, advancePullCursor: true)
+                let pullContext = try SyncApplyContext.forLanPull(
+                    peerInstanceId: peerId,
+                    trustedRole: peerRole,
+                    creationProofs: pullBatch.creationProofs,
+                    dependencyHints: pullBatch.dependencyHints
+                )
+                let applyRes = try store.applyBatch(
+                    pullBatch,
+                    advancePullCursor: true,
+                    applyContext: pullContext
+                )
                 localMutated += applyRes.mutated
                 log("Round \(rounds): pull page #\(pullPages) rows=\(pullBatch.rowCount), max_seq=\(pullBatch.maxSeq)/\(page.upperSeq), has_more=\(page.hasMore), local_mutated=\(applyRes.mutated)")
 
@@ -334,7 +435,8 @@ public actor SyncEngine {
                     upperSeq: localUpperSeq,
                     maxBytes: pushBatchMaxBytes,
                     hardLimitBytes: hardPayloadLimitBytes,
-                    forPush: true
+                    forPush: true,
+                    publishRole: localRole
                 )
                 let pushBatch = pushPage.batch
                 if pushBatch.rowCount == 0 {
@@ -394,6 +496,9 @@ public actor SyncEngine {
         }
 
         let runBlobs = syncBlobs && stopReason != .pullPageLimit && stopReason != .pushPageLimit
+        if runBlobs {
+            try await maybeHeartbeat()
+        }
         let blobSummary = runBlobs ? try await syncBlobsLocked(transport: transport, onLog: log) : BlobSyncSummary()
 
         return SyncSummary(

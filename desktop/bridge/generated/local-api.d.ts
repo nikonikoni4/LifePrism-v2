@@ -951,6 +951,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Sync Device */
+        get: operations["get_sync_device_api_v1_sync_device_get"];
+        /** Update Sync Device */
+        put: operations["update_sync_device_api_v1_sync_device_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/host-info": {
         parameters: {
             query?: never;
@@ -2081,6 +2099,20 @@ export interface components {
             /** Subcategory Id */
             subcategory_id: string | null;
         };
+        /** DeviceIdentityResponse */
+        DeviceIdentityResponse: {
+            /** Device Name */
+            device_name: string;
+            /** Instance Id */
+            instance_id: string;
+            /** Known Devices */
+            known_devices: components["schemas"]["KnownDeviceResponse"][];
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "windows" | "ios" | "unknown";
+        };
         /** DiaryConflictResponse */
         DiaryConflictResponse: {
             /** Content Hash */
@@ -2107,6 +2139,8 @@ export interface components {
             resolved_at: string | null;
             /** Source Device */
             source_device: string;
+            /** Source Device Label */
+            source_device_label?: string | null;
             /**
              * Source Updated At
              * Format: date-time
@@ -2457,6 +2491,30 @@ export interface components {
             sync_revisions?: {
                 [key: string]: number;
             };
+        };
+        /** KnownDeviceResponse */
+        KnownDeviceResponse: {
+            /** Display Name */
+            display_name: string;
+            /** Instance Id */
+            instance_id: string;
+            /** Last Seen At */
+            last_seen_at: string | null;
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "windows" | "ios" | "unknown";
+            /** Resolved Label */
+            resolved_label: string;
+            /** Scope */
+            scope: string;
+            /**
+             * Updated At
+             * Format: date-time
+             * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
+             */
+            updated_at: string;
         };
         /** ManualLabel */
         ManualLabel: {
@@ -3217,8 +3275,18 @@ export interface components {
              * @description Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).
              */
             at: string;
+            /**
+             * Channel
+             * @default lan
+             * @enum {string}
+             */
+            channel: "lan" | "s3";
             /** Device */
             device: string;
+            /** Device Id */
+            device_id?: string | null;
+            /** Device Name Snapshot */
+            device_name_snapshot?: string | null;
             /** Operation */
             operation: string;
             /** Status */
@@ -3476,6 +3544,11 @@ export interface components {
             world_y?: number | null;
             /** World Z */
             world_z?: number | null;
+        };
+        /** UpdateDeviceNameRequest */
+        UpdateDeviceNameRequest: {
+            /** Device Name */
+            device_name: string;
         };
         /** UpdateScenarioRequest */
         UpdateScenarioRequest: {
@@ -5998,6 +6071,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StorageUsage"];
+                };
+            };
+        };
+    };
+    get_sync_device_api_v1_sync_device_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceIdentityResponse"];
+                };
+            };
+        };
+    };
+    update_sync_device_api_v1_sync_device_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateDeviceNameRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeviceIdentityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

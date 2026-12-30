@@ -51,7 +51,7 @@ Windows acts as the **LAN Sync Host** (serving HTTPS `/sync/v1/*` with OpenAPI/S
 
 ### Core Sync Invariants
 
-1. **Strict Table-Set Parity** ([ADR](docs/adr/2026-12-14-同步表集合严格一致.md)): `GET /sync/v1/hello` exchanges sorted `registered_tables` (18 synced tables in v2). Any mismatch fails fast with `409 SYNC_TABLES_MISMATCH`.
+1. **Strict Table-Set Parity** ([ADR](docs/adr/2026-12-14-同步表集合严格一致.md)): `GET /sync/v1/hello` exchanges sorted `registered_tables` (19 synced tables in v2). Any mismatch fails fast with `409 SYNC_TABLES_MISMATCH`.
 2. **Bounded k-Way Pagination & Resume** ([ADR](docs/adr/2026-12-14-双端同步分页与断点恢复协议.md)): Pulls fix a round `upper_seq` and k-way merge all registered tables strictly by global `sync_seq ASC` under soft (8 MiB) / hard (16 MiB) wire ceilings, advancing peer cursors atomically page by page.
 3. **Zero Foreign Keys on Syncable Tables**: Because Sync v2 streams rows strictly by global `sync_seq` across tables, parent updates can carry a higher `sync_seq` than child rows. All syncable tables therefore use **soft references** (enforced by `PRAGMA foreign_key_list` guard in `test_boundaries.py`); physical `FOREIGN KEY` constraints are reserved strictly for local-only tables.
 4. **Canonical Hashing & Conflict Resolution**:
@@ -61,7 +61,7 @@ Windows acts as the **LAN Sync Host** (serving HTTPS `/sync/v1/*` with OpenAPI/S
 5. **Write-Authority Boundaries**:
    - **Windows-only** (`WINDOWS_ONLY_TABLE` on mobile push): `window_activity`, `activity_categories`, `activity_labels`.
    - **Scoped mobile create-only** (`custom_record_types`): iOS may create brand-new active `manual` types (UUIDv7 PK, `pk != 'quick-note'`, optional initial active fields); modifying or deleting any existing type/schema remains Windows-only (`WINDOWS_ONLY_TABLE`).
-   - **Bidirectional**: `diary`, `diary_conflict_copies`, `media_attachments`, `mood_entries`, `mood_words`, `mood_factors`, `core_values`, `value_scenarios`, `value_filaments`, `commitments`, `custom_records` (`manual` source only), `time_blocks`, `chat_session_files`, `agent_documents`.
+   - **Bidirectional**: `diary`, `diary_conflict_copies`, `media_attachments`, `mood_entries`, `mood_words`, `mood_factors`, `core_values`, `value_scenarios`, `value_filaments`, `commitments`, `custom_records` (`manual` source only), `time_blocks`, `habit_facts`, `chat_session_files`, `agent_documents`.
    - **Offline Deleted-Type Tolerance**: If Windows soft-deletes a `custom_record_types` row while iOS offline creates/edits/deletes a `custom_records` entry for it, sync still accepts the entry (validated against the preserved type tombstone) without deadlocking; UI renders it under a read-only deleted-type fallback.
 6. **Deterministic Presets**: `mood_words`, `mood_factors`, `core_values`, `value_scenarios`, and `value_filaments` seed identically on both platforms using `SEED_TIMESTAMP = 2000-01-01T00:00:00.000000Z` and `SEED_ACTOR = seed#000000000000`. Windows-owned starter seeds (`custom_record_types` `quick-note`, `activity_categories`) are never seeded on iOS.
 
@@ -92,10 +92,10 @@ Windows acts as the **LAN Sync Host** (serving HTTPS `/sync/v1/*` with OpenAPI/S
 | --- | --- | --- |
 | `contracts/local-api.openapi.json` | Windows Electron (`desktop/`) | Local `/api/v1/*` OpenAPI spec (checked by `just openapi-check`) |
 | `contracts/sync-api.openapi.json` | Windows ↔ iOS | Static LAN `/sync/v1/*` OpenAPI spec + transport/QR/mDNS metadata |
-| `contracts/sync-schema.v2.json` | Windows ↔ iOS | Authoritative 18-table schema, types, authority, blob routing & validation rules |
+| `contracts/sync-schema.v2.json` | Windows ↔ iOS | Authoritative 19-table schema, types, authority, blob routing & validation rules |
 | `contracts/fixtures/presets_v1.json` | Windows ↔ iOS | Shared deterministic preset rows for offline dual-device cold start |
 | `contracts/fixtures/sync_canonical_v2.json` | Windows ↔ iOS | RFC 8785 JCS, LWW, and Diary DVV golden vectors |
 | `contracts/fixtures/sync_pagination_v2.json` | Windows ↔ iOS | Sync v2 k-way pagination & resume golden vectors |
-| `contracts/fixtures/sync_tables_v2.json` | Windows ↔ iOS | Full 18-table row canonicalization, authority, and edge-case golden vectors |
+| `contracts/fixtures/sync_tables_v2.json` | Windows ↔ iOS | Full 19-table row canonicalization, authority, and edge-case golden vectors |
 | `contracts/fixtures/time_canonical_v1.json` | Windows ↔ iOS | Canonical UTC / local-date / HLC golden vectors |
 | `contracts/fixtures/chat_session_v1.jsonl` | Windows ↔ iOS | Portable `myagent` JSONL v1 conversation fixture |

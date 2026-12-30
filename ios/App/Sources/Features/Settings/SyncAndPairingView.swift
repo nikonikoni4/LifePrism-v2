@@ -37,7 +37,8 @@ struct SyncAndPairingView: View {
                     errorNoticeCard(error)
                 }
 
-                // Fixed 4-module order (conflicts never jump to top inside Settings)
+                // Fixed module order (conflicts never jump to top inside Settings)
+                deviceSection
                 connectionSection
                 syncSection
                 conflictSection
@@ -53,9 +54,12 @@ struct SyncAndPairingView: View {
         .navigationTitle("配对与同步")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            if deviceName.isEmpty { deviceName = UIDevice.current.name }
+            deviceName = store.localDeviceName.isEmpty ? UIDevice.current.name : store.localDeviceName
             Task {
                 await store.refreshNodeCounters()
+                if !store.localDeviceName.isEmpty {
+                    deviceName = store.localDeviceName
+                }
                 await store.probeHostSilentlyIfPaired()
             }
         }
@@ -89,6 +93,68 @@ struct SyncAndPairingView: View {
         }
     }
 
+    // MARK: - 0. 本机设备信息
+
+    private var trimmedDeviceName: String {
+        deviceName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var deviceNameDirty: Bool {
+        !trimmedDeviceName.isEmpty
+            && trimmedDeviceName.unicodeScalars.count <= DeviceNamePolicy.maxLength
+            && !utf8Equal(trimmedDeviceName, store.localDeviceName)
+    }
+
+    private var deviceSection: some View {
+        settingsSection(title: "本机设备信息") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    TextField("本机名称", text: $deviceName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 15))
+                        .foregroundStyle(palette.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .fill(palette.base)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .stroke(palette.line, lineWidth: 0.8)
+                                )
+                        )
+
+                    Button {
+                        dismissKeyboard()
+                        Task {
+                            if await store.renameLocalDevice(deviceName) {
+                                deviceName = store.localDeviceName
+                            }
+                        }
+                    } label: {
+                        Text("保存")
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(deviceNameDirty ? palette.onBrand : palette.mute)
+                            .padding(.horizontal, 16)
+                            .frame(height: 40)
+                            .background(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .fill(deviceNameDirty ? palette.brand : palette.line)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!deviceNameDirty || store.isSyncing)
+                }
+
+                Text("实例标识 \(store.instanceId) · 修改名称不影响配对与同步进度")
+                    .font(.caption2)
+                    .foregroundStyle(palette.mute)
+                    .lineLimit(2)
+            }
+            .padding(16)
+        }
+    }
+
     // MARK: - 1. 同步连接配置（无重复状态点，仅呈现配对关系与维护操作）
 
     private var connectionSection: some View {
@@ -97,11 +163,11 @@ struct SyncAndPairingView: View {
                 HStack(spacing: 12) {
                     iconBadge("desktopcomputer", tint: palette.brand, background: palette.soft)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Windows 电脑")
+                        Text(store.pairedHostDisplayName)
                             .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(palette.ink)
-                        Text(credential.displayName.isEmpty ? "已配对设备" : credential.displayName)
-                            .font(.caption)
+                        Text(credential.hostInstanceId)
+                            .font(.caption2.monospaced())
                             .foregroundStyle(palette.mute)
                             .lineLimit(1)
                     }
@@ -1084,12 +1150,7 @@ private struct SyncConflictResolutionSheet: View {
     }
 
     private func platformLabel(for source: String?, fallback: String) -> String {
-        guard let source else { return fallback }
-        if utf8Equal(source, store.instanceId) { return "手机版本" }
-        if let host = store.pairedCredential?.hostInstanceId, utf8Equal(source, host) {
-            return "电脑版本"
-        }
-        return fallback
+        store.resolveDeviceLabel(for: source, fallback: fallback)
     }
 
     private func submit(choice: DiaryConflictResolutionChoice) async {

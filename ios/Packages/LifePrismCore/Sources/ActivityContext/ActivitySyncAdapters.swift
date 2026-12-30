@@ -5,6 +5,7 @@ import LifePrismShared
 public final class WindowActivitySyncAdapter: SqliteSyncTableAdapterProtocol {
     public let tableName: String = "window_activity"
     public let applyOrder: Int = 49
+    public let outboxPriority: SyncOutboxPriority = .backgroundActivity
 
     public init() {}
 
@@ -27,6 +28,24 @@ public final class WindowActivitySyncAdapter: SqliteSyncTableAdapterProtocol {
         ) { try SqliteActivityRepository.mapWindowActivity($0).toSyncRow() }
     }
 
+    public func openPublishCursor(
+        db: SqliteDatabase,
+        sinceSeq: Int64,
+        upperSeq: Int64,
+        targetPeerId: String,
+        publishRole: SyncRole
+    ) throws -> SqliteQueryCursor<SyncPublishItem> {
+        if publishRole == .mobileClient {
+            return .empty()
+        }
+        return try openChangesCursor(
+            db: db,
+            sinceSeq: sinceSeq,
+            upperSeq: upperSeq,
+            targetPeerId: targetPeerId
+        ).mapValues { SyncPublishItem(row: $0) }
+    }
+
     public func validateRow(_ row: SyncRow) throws {
         _ = try WindowActivity.fromSyncRow(row)
     }
@@ -37,11 +56,34 @@ public final class WindowActivitySyncAdapter: SqliteSyncTableAdapterProtocol {
         peerInstanceId: String,
         nextSyncSeq: () throws -> Int64
     ) throws -> TableApplyOutcome {
+        let ctx = try SyncApplyContext.forLanPull(
+            peerInstanceId: peerInstanceId,
+            trustedRole: .windowsPrimary
+        )
+        return try applyRowWithContext(db: db, row: row, context: ctx, nextSyncSeq: nextSyncSeq)
+    }
+
+    public func applyRowWithContext(
+        db: SqliteDatabase,
+        row: SyncRow,
+        context: SyncApplyContext,
+        nextSyncSeq: () throws -> Int64
+    ) throws -> TableApplyOutcome {
+        guard context.trustedRole == .windowsPrimary else {
+            throw SyncCoreError.validation(
+                code: "WINDOWS_ONLY_TABLE",
+                detail: "窗口活动仅允许在 Windows 修改"
+            )
+        }
         let repo = SqliteActivityRepository(db: db)
         let remote = try WindowActivity.fromSyncRow(row)
         let remoteRow = try remote.toSyncRow()
         let localRow = try repo.fetchWindowActivity(id: remote.id).map { try $0.toSyncRow() }
-        let (mergedRow, changed) = try mergeLwwRow(local: localRow, remote: remoteRow, peerInstanceId: peerInstanceId)
+        let (mergedRow, changed) = try mergeLwwRow(
+            local: localRow,
+            remote: remoteRow,
+            peerInstanceId: context.channelPeerId
+        )
         guard changed else { return TableApplyOutcome() }
         let seq = try nextSyncSeq()
         let saved = try WindowActivity.fromSyncRow(mergedRow).with(syncSeq: seq)
@@ -79,6 +121,24 @@ public final class ActivityCategorySyncAdapter: SqliteSyncTableAdapterProtocol {
         ) { try SqliteActivityRepository.mapCategory($0).toSyncRow() }
     }
 
+    public func openPublishCursor(
+        db: SqliteDatabase,
+        sinceSeq: Int64,
+        upperSeq: Int64,
+        targetPeerId: String,
+        publishRole: SyncRole
+    ) throws -> SqliteQueryCursor<SyncPublishItem> {
+        if publishRole == .mobileClient {
+            return .empty()
+        }
+        return try openChangesCursor(
+            db: db,
+            sinceSeq: sinceSeq,
+            upperSeq: upperSeq,
+            targetPeerId: targetPeerId
+        ).mapValues { SyncPublishItem(row: $0) }
+    }
+
     public func validateRow(_ row: SyncRow) throws {
         _ = try ActivityCategory.fromSyncRow(row)
     }
@@ -89,11 +149,34 @@ public final class ActivityCategorySyncAdapter: SqliteSyncTableAdapterProtocol {
         peerInstanceId: String,
         nextSyncSeq: () throws -> Int64
     ) throws -> TableApplyOutcome {
+        let ctx = try SyncApplyContext.forLanPull(
+            peerInstanceId: peerInstanceId,
+            trustedRole: .windowsPrimary
+        )
+        return try applyRowWithContext(db: db, row: row, context: ctx, nextSyncSeq: nextSyncSeq)
+    }
+
+    public func applyRowWithContext(
+        db: SqliteDatabase,
+        row: SyncRow,
+        context: SyncApplyContext,
+        nextSyncSeq: () throws -> Int64
+    ) throws -> TableApplyOutcome {
+        guard context.trustedRole == .windowsPrimary else {
+            throw SyncCoreError.validation(
+                code: "WINDOWS_ONLY_TABLE",
+                detail: "活动分类仅允许在 Windows 修改"
+            )
+        }
         let repo = SqliteActivityRepository(db: db)
         let remote = try ActivityCategory.fromSyncRow(row)
         let remoteRow = try remote.toSyncRow()
         let localRow = try repo.fetchCategory(id: remote.id).map { try $0.toSyncRow() }
-        let (mergedRow, changed) = try mergeLwwRow(local: localRow, remote: remoteRow, peerInstanceId: peerInstanceId)
+        let (mergedRow, changed) = try mergeLwwRow(
+            local: localRow,
+            remote: remoteRow,
+            peerInstanceId: context.channelPeerId
+        )
         guard changed else { return TableApplyOutcome() }
         let seq = try nextSyncSeq()
         let saved = try ActivityCategory.fromSyncRow(mergedRow).with(syncSeq: seq)
@@ -131,6 +214,24 @@ public final class ActivityLabelSyncAdapter: SqliteSyncTableAdapterProtocol {
         ) { try SqliteActivityRepository.mapLabel($0).toSyncRow() }
     }
 
+    public func openPublishCursor(
+        db: SqliteDatabase,
+        sinceSeq: Int64,
+        upperSeq: Int64,
+        targetPeerId: String,
+        publishRole: SyncRole
+    ) throws -> SqliteQueryCursor<SyncPublishItem> {
+        if publishRole == .mobileClient {
+            return .empty()
+        }
+        return try openChangesCursor(
+            db: db,
+            sinceSeq: sinceSeq,
+            upperSeq: upperSeq,
+            targetPeerId: targetPeerId
+        ).mapValues { SyncPublishItem(row: $0) }
+    }
+
     public func validateRow(_ row: SyncRow) throws {
         _ = try ActivityLabel.fromSyncRow(row)
     }
@@ -141,11 +242,34 @@ public final class ActivityLabelSyncAdapter: SqliteSyncTableAdapterProtocol {
         peerInstanceId: String,
         nextSyncSeq: () throws -> Int64
     ) throws -> TableApplyOutcome {
+        let ctx = try SyncApplyContext.forLanPull(
+            peerInstanceId: peerInstanceId,
+            trustedRole: .windowsPrimary
+        )
+        return try applyRowWithContext(db: db, row: row, context: ctx, nextSyncSeq: nextSyncSeq)
+    }
+
+    public func applyRowWithContext(
+        db: SqliteDatabase,
+        row: SyncRow,
+        context: SyncApplyContext,
+        nextSyncSeq: () throws -> Int64
+    ) throws -> TableApplyOutcome {
+        guard context.trustedRole == .windowsPrimary else {
+            throw SyncCoreError.validation(
+                code: "WINDOWS_ONLY_TABLE",
+                detail: "活动分类仅允许在 Windows 修改"
+            )
+        }
         let repo = SqliteActivityRepository(db: db)
         let remote = try ActivityLabel.fromSyncRow(row)
         let remoteRow = try remote.toSyncRow()
         let localRow = try repo.fetchLabel(id: remote.id).map { try $0.toSyncRow() }
-        let (mergedRow, changed) = try mergeLwwRow(local: localRow, remote: remoteRow, peerInstanceId: peerInstanceId)
+        let (mergedRow, changed) = try mergeLwwRow(
+            local: localRow,
+            remote: remoteRow,
+            peerInstanceId: context.channelPeerId
+        )
         guard changed else { return TableApplyOutcome() }
         let seq = try nextSyncSeq()
         let saved = try ActivityLabel.fromSyncRow(mergedRow).with(syncSeq: seq)

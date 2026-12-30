@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import cast
 
 from lifeprism.contexts.commitments.domain import Commitment, CommitmentStatus
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter
 from lifeprism.shared import (
     InstanceId,
     SyncRow,
@@ -125,7 +126,7 @@ def _upsert_commitment(conn: sqlite3.Connection, stored: Commitment) -> None:
     )
 
 
-class CommitmentSyncAdapter:
+class CommitmentSyncAdapter(BaseSqliteSyncTableAdapter):
     @property
     def table_name(self) -> str:
         return "commitments"
@@ -174,6 +175,17 @@ class CommitmentSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _commitment_to_sync_row(_sql_to_commitment(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM commitments ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()

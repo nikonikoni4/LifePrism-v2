@@ -68,6 +68,8 @@ public struct SyncChangesBatch: Sendable, Equatable {
     public let fromInstanceId: String
     public let maxSeq: Int64
     public let tables: [String: [SyncRow]]
+    public let creationProofs: [MobileTypeCreationProof]
+    public let dependencyHints: [RecordTypeDependencyHint]
     public let encodedWireData: Data?
 
     public var rowCount: Int {
@@ -78,6 +80,8 @@ public struct SyncChangesBatch: Sendable, Equatable {
         fromInstanceId: String,
         maxSeq: Int64,
         tables: [String: [SyncRow]],
+        creationProofs: [MobileTypeCreationProof] = [],
+        dependencyHints: [RecordTypeDependencyHint] = [],
         encodedWireData: Data? = nil
     ) throws {
         self.fromInstanceId = try requireIdentifier(fromInstanceId, label: "from_instance_id")
@@ -108,7 +112,32 @@ public struct SyncChangesBatch: Sendable, Equatable {
                 }
             }
         }
+        var seenProofs = Set<[UInt8]>()
+        for proof in creationProofs {
+            if !seenProofs.insert(Array(proof.typePk.utf8)).inserted {
+                throw SyncCoreError.validation(
+                    code: "INVALID_SYNC_BATCH",
+                    detail: "Duplicate creation_proof type_pk '\(proof.typePk)'"
+                )
+            }
+        }
+        var seenHints = Set<[UInt8]>()
+        for hint in dependencyHints {
+            let hkey = Array("\(hint.table)\u{0000}\(hint.pk)".utf8)
+            if !seenHints.insert(hkey).inserted {
+                throw SyncCoreError.validation(
+                    code: "INVALID_SYNC_BATCH",
+                    detail: "Duplicate dependency_hint for (\(hint.table), \(hint.pk))"
+                )
+            }
+        }
         self.tables = tables
+        self.creationProofs = creationProofs.sorted { utf8LessThan($0.typePk, $1.typePk) }
+        self.dependencyHints = dependencyHints.sorted { lhs, rhs in
+            let tblCmp = utf8Compare(lhs.table, rhs.table)
+            if tblCmp != 0 { return tblCmp < 0 }
+            return utf8LessThan(lhs.pk, rhs.pk)
+        }
         self.encodedWireData = encodedWireData
     }
 
@@ -116,6 +145,8 @@ public struct SyncChangesBatch: Sendable, Equatable {
         utf8Equal(lhs.fromInstanceId, rhs.fromInstanceId)
             && lhs.maxSeq == rhs.maxSeq
             && lhs.tables == rhs.tables
+            && lhs.creationProofs == rhs.creationProofs
+            && lhs.dependencyHints == rhs.dependencyHints
     }
 }
 
@@ -447,12 +478,16 @@ public struct SyncChangesBatchWire: Sendable, Codable {
     public let fromInstanceId: String
     public let maxSeq: Int64
     public let tables: [String: [SyncRowWire]]
+    public let creationProofs: [MobileTypeCreationProof]
+    public let dependencyHints: [RecordTypeDependencyHint]
     public let hasMore: Bool
 
     enum CodingKeys: String, CodingKey {
         case fromInstanceId = "from_instance_id"
         case maxSeq = "max_seq"
         case tables
+        case creationProofs = "creation_proofs"
+        case dependencyHints = "dependency_hints"
         case hasMore = "has_more"
     }
 
@@ -460,6 +495,8 @@ public struct SyncChangesBatchWire: Sendable, Codable {
         self.fromInstanceId = batch.fromInstanceId
         self.maxSeq = batch.maxSeq
         self.tables = batch.tables.mapValues { $0.map { SyncRowWire(from: $0) } }
+        self.creationProofs = batch.creationProofs
+        self.dependencyHints = batch.dependencyHints
         self.hasMore = hasMore
     }
 
@@ -468,6 +505,8 @@ public struct SyncChangesBatchWire: Sendable, Codable {
         self.fromInstanceId = try c.decode(String.self, forKey: .fromInstanceId)
         self.maxSeq = try c.decode(Int64.self, forKey: .maxSeq)
         self.tables = try c.decode([String: [SyncRowWire]].self, forKey: .tables)
+        self.creationProofs = try c.decodeIfPresent([MobileTypeCreationProof].self, forKey: .creationProofs) ?? []
+        self.dependencyHints = try c.decodeIfPresent([RecordTypeDependencyHint].self, forKey: .dependencyHints) ?? []
         self.hasMore = try c.decodeIfPresent(Bool.self, forKey: .hasMore) ?? false
     }
 
@@ -486,7 +525,9 @@ public struct SyncChangesBatchWire: Sendable, Codable {
         return try SyncChangesBatch(
             fromInstanceId: fromInstanceId,
             maxSeq: maxSeq,
-            tables: domainTables
+            tables: domainTables,
+            creationProofs: creationProofs,
+            dependencyHints: dependencyHints
         )
     }
 }
@@ -497,6 +538,8 @@ public struct SyncChangesPageWire: Sendable, Codable {
     public let upperSeq: Int64
     public let currentSeq: Int64
     public let tables: [String: [SyncRowWire]]
+    public let creationProofs: [MobileTypeCreationProof]
+    public let dependencyHints: [RecordTypeDependencyHint]
     public let hasMore: Bool
 
     enum CodingKeys: String, CodingKey {
@@ -505,6 +548,8 @@ public struct SyncChangesPageWire: Sendable, Codable {
         case upperSeq = "upper_seq"
         case currentSeq = "current_seq"
         case tables
+        case creationProofs = "creation_proofs"
+        case dependencyHints = "dependency_hints"
         case hasMore = "has_more"
     }
 
@@ -514,6 +559,8 @@ public struct SyncChangesPageWire: Sendable, Codable {
         self.upperSeq = page.upperSeq
         self.currentSeq = page.currentSeq
         self.tables = page.batch.tables.mapValues { $0.map { SyncRowWire(from: $0) } }
+        self.creationProofs = page.batch.creationProofs
+        self.dependencyHints = page.batch.dependencyHints
         self.hasMore = page.hasMore
     }
 
@@ -524,6 +571,8 @@ public struct SyncChangesPageWire: Sendable, Codable {
         self.upperSeq = try c.decode(Int64.self, forKey: .upperSeq)
         self.currentSeq = try c.decode(Int64.self, forKey: .currentSeq)
         self.tables = try c.decode([String: [SyncRowWire]].self, forKey: .tables)
+        self.creationProofs = try c.decodeIfPresent([MobileTypeCreationProof].self, forKey: .creationProofs) ?? []
+        self.dependencyHints = try c.decodeIfPresent([RecordTypeDependencyHint].self, forKey: .dependencyHints) ?? []
         self.hasMore = try c.decode(Bool.self, forKey: .hasMore)
     }
 
@@ -536,7 +585,9 @@ public struct SyncChangesPageWire: Sendable, Codable {
         let batch = try SyncChangesBatch(
             fromInstanceId: fromInstanceId,
             maxSeq: maxSeq,
-            tables: domainTables
+            tables: domainTables,
+            creationProofs: creationProofs,
+            dependencyHints: dependencyHints
         )
         return try SyncChangesPage(
             batch: batch,
@@ -620,6 +671,83 @@ public struct BlobChunkAckResponseWire: Sendable, Codable {
 public struct BlobFinalizeResponseWire: Sendable, Codable {
     public let sha256: String
     public let committed: Bool
+}
+
+public struct LanSessionAcquireRequestWire: Sendable, Codable {
+    public let ttlSeconds: Double
+
+    enum CodingKeys: String, CodingKey {
+        case ttlSeconds = "ttl_seconds"
+    }
+
+    public init(ttlSeconds: Double = SyncProtocolConstants.defaultLanSessionTtlSeconds) {
+        self.ttlSeconds = ttlSeconds
+    }
+}
+
+public struct LanSessionLeaseResponseWire: Sendable, Codable {
+    public let sessionId: String
+    public let peerInstanceId: String
+    public let leaseGeneration: Int64
+    public let expiresAt: String
+    public let ttlSeconds: Double
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case peerInstanceId = "peer_instance_id"
+        case leaseGeneration = "lease_generation"
+        case expiresAt = "expires_at"
+        case ttlSeconds = "ttl_seconds"
+    }
+
+    public func toDomain() throws -> LanSyncSessionLease {
+        _ = try requireIdentifier(sessionId, label: "session_id")
+        _ = try requireIdentifier(peerInstanceId, label: "peer_instance_id")
+        guard leaseGeneration >= 1 else {
+            throw SyncCoreError.validation(code: "INVALID_SESSION_LEASE", detail: "lease_generation must be >= 1")
+        }
+        _ = try parseUtcMicros(expiresAt)
+        return LanSyncSessionLease(
+            sessionId: sessionId,
+            peerInstanceId: peerInstanceId,
+            leaseGeneration: leaseGeneration,
+            expiresAt: expiresAt,
+            ttlSeconds: ttlSeconds
+        )
+    }
+}
+
+public struct LanSessionHeartbeatRequestWire: Sendable, Codable {
+    public let sessionId: String
+    public let leaseGeneration: Int64
+    public let ttlSeconds: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case leaseGeneration = "lease_generation"
+        case ttlSeconds = "ttl_seconds"
+    }
+
+    public init(sessionId: String, leaseGeneration: Int64, ttlSeconds: Double? = nil) {
+        self.sessionId = sessionId
+        self.leaseGeneration = leaseGeneration
+        self.ttlSeconds = ttlSeconds
+    }
+}
+
+public struct LanSessionReleaseRequestWire: Sendable, Codable {
+    public let sessionId: String
+    public let leaseGeneration: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case leaseGeneration = "lease_generation"
+    }
+
+    public init(sessionId: String, leaseGeneration: Int64) {
+        self.sessionId = sessionId
+        self.leaseGeneration = leaseGeneration
+    }
 }
 
 public struct ErrorEnvelopeWire: Sendable, Codable {

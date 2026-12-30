@@ -384,7 +384,7 @@ final class GoldenFixturesTests: XCTestCase {
 
         let fixture = try loadGoldenFixture(filename: "sync_canonical_v2.json")
         XCTAssertEqual(fixture.schemaVersion, 2)
-        XCTAssertEqual(fixture.protocolVersion, SyncProtocolConstants.protocolVersion)
+        XCTAssertEqual(fixture.protocolVersion, 2)
 
         XCTAssertEqual(v1Fixture.canonicalRowCases.count, fixture.canonicalRowCases.count)
         for (v1Item, v2Item) in zip(v1Fixture.canonicalRowCases, fixture.canonicalRowCases) {
@@ -455,7 +455,7 @@ final class GoldenFixturesTests: XCTestCase {
         let data = try Data(contentsOf: fixturesDirURL().appendingPathComponent("sync_pagination_v2.json"))
         let fixture = try JSONDecoder().decode(PaginationGoldenFixtureFile.self, from: data)
         XCTAssertEqual(fixture.schemaVersion, 1)
-        XCTAssertEqual(fixture.protocolVersion, SyncProtocolConstants.protocolVersion)
+        XCTAssertEqual(fixture.protocolVersion, 2)
 
         let c = fixture.constants
         XCTAssertEqual(c.defaultChangesPageBytes, SyncProtocolConstants.defaultChangesPageBytes)
@@ -514,6 +514,67 @@ final class GoldenFixturesTests: XCTestCase {
                     XCTAssertEqual((err as? SyncCoreError)?.code, item.expectedErrorCode, item.name)
                 }
             }
+        }
+    }
+
+    func testCrossLanguageSyncProtocolV3GoldenFixture() throws {
+        struct ProofCase: Decodable {
+            let name: String
+            let row: FixtureRowSpec
+            let expectedEventDigest: String
+
+            enum CodingKeys: String, CodingKey {
+                case name, row
+                case expectedEventDigest = "expected_event_digest"
+            }
+        }
+        struct HintCase: Decodable {
+            let name: String
+            let localTypeRow: FixtureRowSpec
+            let hint: RecordTypeDependencyHint
+            let expectedReached: Bool
+
+            enum CodingKeys: String, CodingKey {
+                case name, hint
+                case localTypeRow = "local_type_row"
+                case expectedReached = "expected_reached"
+            }
+        }
+        struct ProtocolV3Fixture: Decodable {
+            let schemaVersion: Int
+            let protocolVersion: Int64
+            let mobileTypeCreationProofCase: ProofCase
+            let dependencyHintVersionCases: [HintCase]
+
+            enum CodingKeys: String, CodingKey {
+                case schemaVersion = "schema_version"
+                case protocolVersion = "protocol_version"
+                case mobileTypeCreationProofCase = "mobile_type_creation_proof_case"
+                case dependencyHintVersionCases = "dependency_hint_version_cases"
+            }
+        }
+
+        let data = try Data(contentsOf: fixturesDirURL().appendingPathComponent("sync_protocol_v3.json"))
+        let fixture = try JSONDecoder().decode(ProtocolV3Fixture.self, from: data)
+        XCTAssertEqual(fixture.schemaVersion, 1)
+        XCTAssertEqual(fixture.protocolVersion, 3)
+        XCTAssertEqual(SyncProtocolConstants.protocolVersion, 3)
+
+        let typeRow = try fixture.mobileTypeCreationProofCase.row.toSyncRow()
+        let actualDigest = try computeMobileTypeCreationDigest(typeRow)
+        XCTAssertEqual(actualDigest, fixture.mobileTypeCreationProofCase.expectedEventDigest)
+        let proof = try MobileTypeCreationProof.forRow(typeRow)
+        XCTAssertEqual(proof.typePk, typeRow.pk)
+        XCTAssertEqual(proof.creatorInstanceId, typeRow.updatedBy)
+        XCTAssertEqual(proof.eventDigest, fixture.mobileTypeCreationProofCase.expectedEventDigest)
+
+        for item in fixture.dependencyHintVersionCases {
+            let localType = try item.localTypeRow.toSyncRow()
+            XCTAssertEqual(
+                lwwTypeVersionReached(localTypeRow: localType, hint: item.hint),
+                item.expectedReached,
+                item.name
+            )
         }
     }
 

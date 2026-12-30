@@ -195,7 +195,19 @@ def storage_usage(container: ContainerDep) -> StorageUsage:
 
 @router.get("/history")
 def sync_history(container: ContainerDep) -> SyncHistory:
-    return container.preferences.history()
+    raw = container.preferences.history()
+    if not raw.events:
+        return raw
+    known = container.device_identity.list_known_devices()
+    from lifeprism.contexts.sync.domain import format_device_label
+
+    resolved_events = [
+        ev.model_copy(update={"device": format_device_label(ev.device_id, known)})
+        if ev.device_id is not None
+        else ev
+        for ev in raw.events
+    ]
+    return SyncHistory(events=resolved_events)
 
 
 class PairingImage(LocalModel):

@@ -174,7 +174,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var chatSessions: [ChatSessionSummary] = []
 
     // Lightweight counts for Settings & Placeholder badges
-    @Published private(set) var registeredSyncTableCount: Int = 17
+    @Published private(set) var registeredSyncTableCount: Int = 19
+    @Published private(set) var localDeviceName: String = ""
+    @Published private(set) var knownDevices: [KnownDevice] = []
     @Published private(set) var unresolvedConflictCount: Int = 0
     @Published private(set) var syncConflictReviews: [DiaryConflictReview] = []
 
@@ -402,9 +404,17 @@ final class AppStore: ObservableObject {
                 return
             }
             #endif
-            let appContainer = try AppContainer.makeDefaultProduction()
+            let appContainer = try AppContainer.makeDefaultProduction(
+                defaultDeviceName: UIDevice.current.name
+            )
             self.container = appContainer
             self.registeredSyncTableCount = appContainer.syncStore.registeredTables.count
+            if let profile = try? appContainer.deviceIdentity.getLocalProfile() {
+                self.localDeviceName = profile.deviceName
+            }
+            if let devices = try? appContainer.deviceIdentity.listKnownDevices() {
+                self.knownDevices = devices
+            }
 
             logs.append(
                 "Initialized iOS node: instance_id=\(appContainer.instanceId), tables=\(appContainer.syncStore.registeredTables.count) (iCloud backup excluded)"
@@ -450,6 +460,8 @@ final class AppStore: ObservableObject {
         let syncSeq: Int64
         let conflicts: [DiaryConflictReview]
         let sessions: [ChatSessionSummary]
+        let localDeviceName: String
+        let knownDevices: [KnownDevice]
     }
 
     func refreshNodeCounters() async {
@@ -458,11 +470,21 @@ final class AppStore: ObservableObject {
                 let seq = try c.syncStore.currentSyncSeq()
                 let conflicts = try c.diary.listConflictReviews(includeResolved: false)
                 let sessions = try c.chat.listSessions()
-                return NodeCountersSnapshot(syncSeq: seq, conflicts: conflicts, sessions: sessions)
+                let profile = try c.deviceIdentity.getLocalProfile()
+                let devices = try c.deviceIdentity.listKnownDevices()
+                return NodeCountersSnapshot(
+                    syncSeq: seq,
+                    conflicts: conflicts,
+                    sessions: sessions,
+                    localDeviceName: profile.deviceName,
+                    knownDevices: devices
+                )
             }
             self.currentSyncSeq = result.syncSeq
             self.syncConflictReviews = result.conflicts
             self.unresolvedConflictCount = result.conflicts.count
+            self.localDeviceName = result.localDeviceName
+            self.knownDevices = result.knownDevices
             let previous = chatSessions
             self.chatSessions = result.sessions
             if !result.sessions.contains(where: { $0.id == activeChatSessionID }),
@@ -473,6 +495,103 @@ final class AppStore: ObservableObject {
         } catch {
             logs.append("Refresh counters error: \(error.localizedDescription)")
         }
+    }
+
+    var pairedHostDisplayName: String {
+        guard let hostId = pairedCredential?.hostInstanceId else { return "Windows 电脑" }
+        let resolved = resolveDeviceLabel(for: hostId, fallback: "Windows 电脑")
+        return utf8Equal(resolved, hostId) ? "Windows 电脑" : resolved
+    }
+
+    func resolveDeviceLabel(for sourceInstanceId: String?, fallback: String) -> String {
+        guard let source = sourceInstanceId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !source.isEmpty
+        else { return fallback }
+        let label = DeviceNamePolicy.formatDisplayLabel(for: source, knownDevices: knownDevices)
+        if !utf8Equal(label, source) {
+            return label
+        }
+        if utf8Equal(source, instanceId) {
+            return localDeviceName.isEmpty ? "手机版本" : localDeviceName
+        }
+        if let host = pairedCredential?.hostInstanceId, utf8Equal(source, host) {
+            return "电脑版本"
+        }
+        return source
+    }
+
+    @discardableResult
+    func renameLocalDevice(_ rawName: String) async -> Bool {
+        lastErrorBanner = nil
+        do {
+            let (profile, devices): (LocalDeviceProfile, [KnownDevice]) = try await runOnStorage { c in
+                let updated = try c.deviceIdentity.renameLocalDevice(rawName)
+                let all = try c.deviceIdentity.listKnownDevices()
+                return (updated, all)
+            }
+            self.localDeviceName = profile.deviceName
+            self.knownDevices = devices
+            showToast("已保存本机设备名称")
+            Task { @MainActor [weak self] in
+                await self?.exchangeDeviceProfileIfPaired()
+            }
+            return true
+        } catch {
+            lastErrorBanner = error.localizedDescription
+            return false
+        }
+    }
+
+    private func exchangeDeviceProfileWithHost(
+        using client: HttpSyncClient,
+        expectedHostInstanceId: String
+    ) async {
+        let currentName = localDeviceName.isEmpty ? UIDevice.current.name : localDeviceName
+        let safeName = DeviceNamePolicy.normalizeDefault(currentName, fallback: "iPhone")
+        do {
+            guard let hostProfile = try await client.exchangeDeviceProfile(
+                instanceId: instanceId,
+                deviceName: safeName,
+                platform: .ios
+            ) else {
+                return
+            }
+            guard utf8Equal(hostProfile.instanceId, expectedHostInstanceId) else {
+                logs.append("Ignored device-profile response with mismatched host instance_id")
+                return
+            }
+            let updatedDevices: [KnownDevice] = try await runOnStorage { c in
+                _ = try c.deviceIdentity.upsertKnownDevice(
+                    scope: DeviceNamePolicy.lanScope,
+                    instanceId: hostProfile.instanceId,
+                    displayName: hostProfile.deviceName,
+                    platform: hostProfile.platform
+                )
+                return try c.deviceIdentity.listKnownDevices()
+            }
+            self.knownDevices = updatedDevices
+        } catch {
+            logs.append("Device profile exchange skipped: \(error.localizedDescription)")
+        }
+    }
+
+    func exchangeDeviceProfileIfPaired() async {
+        guard let cred = pairedCredential else { return }
+        if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, instanceId) { return }
+        let targetURL: String
+        if case .connected(_, _, let resolvedUrl) = connectionState {
+            targetURL = resolvedUrl
+        } else {
+            targetURL = cred.baseUrl
+        }
+        guard let client = try? HttpSyncClient(
+            baseURLString: targetURL,
+            pinnedCertFingerprint: cred.pinnedCertFingerprint,
+            bearerToken: cred.bearerToken,
+            timeoutSeconds: 6.0
+        ) else { return }
+        defer { client.close() }
+        await exchangeDeviceProfileWithHost(using: client, expectedHostInstanceId: cred.hostInstanceId)
     }
 
     func resolveSyncConflict(
@@ -848,7 +967,11 @@ final class AppStore: ObservableObject {
         let cleanedFP = certFingerprint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanedCode = pairCode.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanedName = deviceDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let finalName = cleanedName.isEmpty ? UIDevice.current.name : cleanedName
+        let defaultLocal = localDeviceName.isEmpty ? UIDevice.current.name : localDeviceName
+        let finalName = DeviceNamePolicy.normalizeDefault(
+            cleanedName.isEmpty ? defaultLocal : cleanedName,
+            fallback: "iPhone"
+        )
 
         logs.append("Pairing with \(normalizedURL) (fp=\(cleanedFP.prefix(12))...)")
         do {
@@ -883,6 +1006,18 @@ final class AppStore: ObservableObject {
             self.keychainWarning = nil
             self.connectionState = .connected(latencyMs: 1, checkedAt: Date(), resolvedUrl: normalizedURL)
             logs.append("Pairing succeeded! host=\(resp.hostInstanceId), peer_id=\(resp.peerId)")
+            if let profileClient = try? HttpSyncClient(
+                baseURLString: normalizedURL,
+                pinnedCertFingerprint: cleanedFP,
+                bearerToken: resp.bearerToken,
+                timeoutSeconds: 6.0
+            ) {
+                defer { profileClient.close() }
+                await exchangeDeviceProfileWithHost(
+                    using: profileClient,
+                    expectedHostInstanceId: resp.hostInstanceId
+                )
+            }
             restartSyncRequestWatcher()
             showToast("配对成功")
             return true
@@ -924,7 +1059,7 @@ final class AppStore: ObservableObject {
                 baseURLString: targetUrl,
                 certFingerprint: fp,
                 pairCode: parsed.pairCode,
-                deviceDisplayName: deviceDisplayName ?? UIDevice.current.name,
+                deviceDisplayName: deviceDisplayName ?? (localDeviceName.isEmpty ? UIDevice.current.name : localDeviceName),
                 expectedHostInstanceId: parsed.hostInstanceId
             )
         } catch {
@@ -1252,6 +1387,11 @@ final class AppStore: ObservableObject {
                     maxRounds: 4,
                     syncBlobs: true,
                     onLog: { msg in logger.append(msg) }
+                )
+
+                await self.exchangeDeviceProfileWithHost(
+                    using: client,
+                    expectedHostInstanceId: cred.hostInstanceId
                 )
 
                 await self.notifyLocalMutation(blobsChanged: true)

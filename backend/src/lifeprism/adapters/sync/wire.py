@@ -1,18 +1,35 @@
 from __future__ import annotations
 
 import json
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from lifeprism.contexts.sync.domain import (
+    DEFAULT_LAN_SESSION_TTL_SECONDS,
+    MAX_DEVICE_NAME_LENGTH,
+    MAX_LAN_SESSION_TTL_SECONDS,
     MAX_MISSING_BLOBS_BATCH,
+    MIN_LAN_SESSION_TTL_SECONDS,
     ClaimedPairing,
+    DevicePlatform,
+    LanSyncSessionLease,
+    LocalDeviceProfile,
     PushAck,
     SyncChangesBatch,
     SyncChangesPage,
     SyncHello,
 )
-from lifeprism.shared import InstanceId, SyncRow, SyncScalar, UtcTimestamp, ValidationError
+from lifeprism.shared import (
+    InstanceId,
+    MobileTypeCreationProof,
+    RecordTypeDependencyHint,
+    Sha256Hex,
+    SyncRow,
+    SyncScalar,
+    UtcTimestamp,
+    ValidationError,
+)
 
 StrictWireScalar = StrictBool | StrictInt | StrictFloat | StrictStr | None
 
@@ -51,6 +68,52 @@ class PairClaimResponse(BaseModel):
         )
 
 
+class LanSessionAcquireRequest(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    ttl_seconds: StrictFloat | StrictInt = Field(
+        default=DEFAULT_LAN_SESSION_TTL_SECONDS,
+        ge=MIN_LAN_SESSION_TTL_SECONDS,
+        le=MAX_LAN_SESSION_TTL_SECONDS,
+    )
+
+
+class LanSessionRefRequest(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    session_id: StrictStr = Field(min_length=1, max_length=128)
+    lease_generation: StrictInt = Field(ge=1)
+    ttl_seconds: StrictFloat | StrictInt | None = Field(
+        default=None,
+        ge=MIN_LAN_SESSION_TTL_SECONDS,
+        le=MAX_LAN_SESSION_TTL_SECONDS,
+    )
+
+
+class LanSessionLeaseResponse(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    session_id: StrictStr
+    lease_generation: StrictInt
+    expires_at: StrictStr
+    ttl_seconds: StrictFloat
+
+    @classmethod
+    def from_domain(cls, lease: LanSyncSessionLease) -> LanSessionLeaseResponse:
+        return cls(
+            session_id=lease.session_id,
+            lease_generation=lease.lease_generation,
+            expires_at=str(lease.expires_at),
+            ttl_seconds=lease.ttl_seconds,
+        )
+
+
+class LanSessionReleaseResponse(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    released: StrictBool
+
+
 class SyncHelloWire(BaseModel):
     model_config = _STRICT_WIRE_CONFIG
 
@@ -59,6 +122,30 @@ class SyncHelloWire(BaseModel):
     current_sync_seq: StrictInt
     server_time_utc: StrictStr
     registered_tables: list[StrictStr]
+
+
+class DeviceProfileExchangeRequest(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    instance_id: StrictStr = Field(min_length=1, max_length=128)
+    device_name: StrictStr = Field(min_length=1, max_length=MAX_DEVICE_NAME_LENGTH)
+    platform: Literal["windows", "ios", "unknown"] = "ios"
+
+
+class DeviceProfileExchangeResponse(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    instance_id: StrictStr
+    device_name: StrictStr
+    platform: DevicePlatform
+
+    @classmethod
+    def from_domain(cls, profile: LocalDeviceProfile) -> DeviceProfileExchangeResponse:
+        return cls(
+            instance_id=str(profile.instance_id),
+            device_name=profile.device_name,
+            platform=profile.platform,
+        )
 
 
 class SyncRowWire(BaseModel):
@@ -75,12 +162,47 @@ class SyncRowWire(BaseModel):
     sync_seq: StrictInt = 0
 
 
+class MobileTypeCreationProofWire(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    type_pk: StrictStr
+    creator_instance_id: StrictStr
+    event_digest: StrictStr
+
+
+class RecordTypeDependencyHintWire(BaseModel):
+    model_config = _STRICT_WIRE_CONFIG
+
+    table: StrictStr
+    pk: StrictStr
+    depends_on_table: StrictStr
+    depends_on_pk: StrictStr
+    type_updated_at: StrictStr
+    type_deleted_at: StrictStr | None = None
+    type_updated_by: StrictStr
+    type_schema_digest: StrictStr
+
+
+def _empty_creation_proofs() -> list[MobileTypeCreationProofWire]:
+    return []
+
+
+def _empty_dependency_hints() -> list[RecordTypeDependencyHintWire]:
+    return []
+
+
 class SyncChangesBatchWire(BaseModel):
     model_config = _STRICT_WIRE_CONFIG
 
     from_instance_id: StrictStr
     max_seq: StrictInt
     tables: dict[StrictStr, list[SyncRowWire]]
+    creation_proofs: list[MobileTypeCreationProofWire] = Field(
+        default_factory=_empty_creation_proofs
+    )
+    dependency_hints: list[RecordTypeDependencyHintWire] = Field(
+        default_factory=_empty_dependency_hints
+    )
     has_more: StrictBool = False
 
 
@@ -92,6 +214,12 @@ class SyncChangesPageWire(BaseModel):
     upper_seq: StrictInt
     current_seq: StrictInt
     tables: dict[StrictStr, list[SyncRowWire]]
+    creation_proofs: list[MobileTypeCreationProofWire] = Field(
+        default_factory=_empty_creation_proofs
+    )
+    dependency_hints: list[RecordTypeDependencyHintWire] = Field(
+        default_factory=_empty_dependency_hints
+    )
     has_more: StrictBool = False
 
 
@@ -197,6 +325,56 @@ def wire_to_row(wire: SyncRowWire) -> SyncRow:
         raise ValidationError(str(exc), code="INVALID_SYNC_ROW") from exc
 
 
+def proof_to_wire(proof: MobileTypeCreationProof) -> MobileTypeCreationProofWire:
+    return MobileTypeCreationProofWire(
+        type_pk=proof.type_pk,
+        creator_instance_id=str(proof.creator_instance_id),
+        event_digest=str(proof.event_digest),
+    )
+
+
+def wire_to_proof(wire: MobileTypeCreationProofWire) -> MobileTypeCreationProof:
+    try:
+        return MobileTypeCreationProof(
+            type_pk=wire.type_pk,
+            creator_instance_id=InstanceId(wire.creator_instance_id),
+            event_digest=Sha256Hex(wire.event_digest),
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_BATCH") from exc
+
+
+def hint_to_wire(hint: RecordTypeDependencyHint) -> RecordTypeDependencyHintWire:
+    return RecordTypeDependencyHintWire(
+        table=hint.table,
+        pk=hint.pk,
+        depends_on_table=hint.depends_on_table,
+        depends_on_pk=hint.depends_on_pk,
+        type_updated_at=str(hint.type_updated_at),
+        type_deleted_at=str(hint.type_deleted_at) if hint.type_deleted_at is not None else None,
+        type_updated_by=str(hint.type_updated_by),
+        type_schema_digest=str(hint.type_schema_digest),
+    )
+
+
+def wire_to_hint(wire: RecordTypeDependencyHintWire) -> RecordTypeDependencyHint:
+    try:
+        return RecordTypeDependencyHint(
+            table=wire.table,
+            pk=wire.pk,
+            depends_on_table=wire.depends_on_table,
+            depends_on_pk=wire.depends_on_pk,
+            type_updated_at=UtcTimestamp(wire.type_updated_at),
+            type_deleted_at=(
+                UtcTimestamp(wire.type_deleted_at) if wire.type_deleted_at is not None else None
+            ),
+            type_updated_by=InstanceId(wire.type_updated_by),
+            type_schema_digest=Sha256Hex(wire.type_schema_digest),
+        )
+    except ValueError as exc:
+        raise ValidationError(str(exc), code="INVALID_SYNC_BATCH") from exc
+
+
 def batch_to_wire(batch: SyncChangesBatch, *, has_more: bool = False) -> SyncChangesBatchWire:
     return SyncChangesBatchWire(
         from_instance_id=str(batch.from_instance_id),
@@ -204,6 +382,8 @@ def batch_to_wire(batch: SyncChangesBatch, *, has_more: bool = False) -> SyncCha
         tables={
             table_name: [row_to_wire(r) for r in rows] for table_name, rows in batch.tables.items()
         },
+        creation_proofs=[proof_to_wire(p) for p in batch.creation_proofs],
+        dependency_hints=[hint_to_wire(h) for h in batch.dependency_hints],
         has_more=has_more,
     )
 
@@ -222,6 +402,8 @@ def wire_to_batch(wire: SyncChangesBatchWire) -> SyncChangesBatch:
                 table_name: tuple(wire_to_row(r) for r in rows)
                 for table_name, rows in wire.tables.items()
             },
+            creation_proofs=tuple(wire_to_proof(p) for p in wire.creation_proofs),
+            dependency_hints=tuple(wire_to_hint(h) for h in wire.dependency_hints),
         )
     except ValueError as exc:
         raise ValidationError(str(exc), code="INVALID_SYNC_BATCH") from exc
@@ -237,6 +419,8 @@ def page_to_wire(page: SyncChangesPage) -> SyncChangesPageWire:
             table_name: [row_to_wire(r) for r in rows]
             for table_name, rows in page.batch.tables.items()
         },
+        creation_proofs=[proof_to_wire(p) for p in page.batch.creation_proofs],
+        dependency_hints=[hint_to_wire(h) for h in page.batch.dependency_hints],
         has_more=page.has_more,
     )
 
@@ -250,6 +434,8 @@ def wire_to_page(wire: SyncChangesPageWire) -> SyncChangesPage:
                 table_name: tuple(wire_to_row(r) for r in rows)
                 for table_name, rows in wire.tables.items()
             },
+            creation_proofs=tuple(wire_to_proof(p) for p in wire.creation_proofs),
+            dependency_hints=tuple(wire_to_hint(h) for h in wire.dependency_hints),
         )
     except ValueError as exc:
         raise ValidationError(str(exc), code="INVALID_SYNC_BATCH") from exc

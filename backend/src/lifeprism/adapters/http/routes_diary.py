@@ -71,7 +71,16 @@ def list_conflicts(
         diary_date=diary_date,
         unresolved_only=unresolved_only,
     )
-    return [DiaryConflictResponse.from_entity(c) for c in conflicts]
+    known = container.device_identity.list_known_devices()
+    from lifeprism.contexts.sync.domain import format_device_label
+
+    return [
+        DiaryConflictResponse.from_entity(
+            c,
+            source_device_label=format_device_label(str(c.source_device), known),
+        )
+        for c in conflicts
+    ]
 
 
 @router.post("/conflicts/{conflict_id}/resolve", response_model=DiaryConflictResponse)
@@ -80,7 +89,8 @@ def resolve_conflict(
     container: ContainerDep,
 ) -> DiaryConflictResponse:
     resolved = container.diary_service.resolve_conflict(conflict_id)
-    return DiaryConflictResponse.from_entity(resolved)
+    label = container.device_identity.resolve_display_label(str(resolved.source_device))
+    return DiaryConflictResponse.from_entity(resolved, source_device_label=label)
 
 
 @router.post("/mirror/reconcile", response_model=MirrorReconcileResponse)

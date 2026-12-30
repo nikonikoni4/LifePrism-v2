@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from uuid import UUID
 
 from lifeprism.contexts.chat.application import DEFAULT_SESSION
+from lifeprism.infra.db import (
+    ActiveBlobRef,
+    BaseSqliteSyncTableAdapter,
+    BlobPartition,
+    make_blob_ref_version,
+)
 from lifeprism.shared import (
     InstanceId,
     Sha256Hex,
@@ -73,7 +79,7 @@ def save_manifest(conn: sqlite3.Connection, row: SyncRow) -> None:
     )
 
 
-class SessionSyncAdapter:
+class SessionSyncAdapter(BaseSqliteSyncTableAdapter):
     table_name = TABLE
     apply_order = 60
 
@@ -105,6 +111,14 @@ class SessionSyncAdapter:
             AND (received_from_peer IS NULL OR received_from_peer!=?) ORDER BY sync_seq""",
             (checked_since, checked_upper, checked_peer),
         )
+        try:
+            for row in cursor:
+                yield _row(row)
+        finally:
+            cursor.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cursor = conn.execute("SELECT * FROM chat_session_files ORDER BY id ASC")
         try:
             for row in cursor:
                 yield _row(row)
@@ -156,6 +170,10 @@ class SessionSyncAdapter:
             1, int(winner.received_from_peer is None), {TABLE: frozenset({row.pk})}
         )
 
+    @property
+    def blob_partition(self) -> BlobPartition:
+        return "session_snapshot"
+
     def active_blob_sizes(self, conn: sqlite3.Connection) -> dict[Sha256Hex, frozenset[int]]:
         groups: dict[Sha256Hex, set[int]] = {}
         for r in conn.execute(
@@ -163,3 +181,91 @@ class SessionSyncAdapter:
         ):
             groups.setdefault(validate_sha256(r[0]), set()).add(r[1])
         return {k: frozenset(v) for k, v in groups.items()}
+
+    def active_blob_refs(self, conn: sqlite3.Connection) -> tuple[ActiveBlobRef, ...]:
+        rows = conn.execute(
+            """SELECT id, sha256, size_bytes, updated_at, updated_by, sync_seq
+               FROM chat_session_files
+               WHERE deleted_at IS NULL
+               ORDER BY id ASC"""
+        ).fetchall()
+        return tuple(
+            ActiveBlobRef(
+                partition="session_snapshot",
+                sha256=validate_sha256(str(r["sha256"])),
+                size_bytes=int(r["size_bytes"]),
+                owner_table=TABLE,
+                owner_pk=str(r["id"]),
+                ref_version=make_blob_ref_version(
+                    owner_table=TABLE,
+                    owner_pk=str(r["id"]),
+                    updated_at=str(r["updated_at"]),
+                    updated_by=str(r["updated_by"]),
+                    sha256=str(r["sha256"]),
+                    size_bytes=int(r["size_bytes"]),
+                ),
+                local_sync_seq=int(r["sync_seq"]),
+            )
+            for r in rows
+        )
+
+    def active_blob_refs_for_pks(
+        self,
+        conn: sqlite3.Connection,
+        pks: Iterable[str],
+    ) -> tuple[ActiveBlobRef, ...]:
+        unique = sorted(set(pks))
+        if not unique:
+            return ()
+        placeholders = ",".join("?" for _ in unique)
+        rows = conn.execute(
+            f"""SELECT id, sha256, size_bytes, updated_at, updated_by, sync_seq
+                FROM chat_session_files
+                WHERE deleted_at IS NULL AND id IN ({placeholders})
+                ORDER BY id ASC""",  # noqa: S608
+            unique,
+        ).fetchall()
+        return tuple(
+            ActiveBlobRef(
+                partition="session_snapshot",
+                sha256=validate_sha256(str(r["sha256"])),
+                size_bytes=int(r["size_bytes"]),
+                owner_table=TABLE,
+                owner_pk=str(r["id"]),
+                ref_version=make_blob_ref_version(
+                    owner_table=TABLE,
+                    owner_pk=str(r["id"]),
+                    updated_at=str(r["updated_at"]),
+                    updated_by=str(r["updated_by"]),
+                    sha256=str(r["sha256"]),
+                    size_bytes=int(r["size_bytes"]),
+                ),
+                local_sync_seq=int(r["sync_seq"]),
+            )
+            for r in rows
+        )
+
+    def extract_blob_refs_from_row(self, row: SyncRow) -> tuple[ActiveBlobRef, ...]:
+        if row.table != TABLE or row.is_deleted:
+            return ()
+        self.validate_row(row)
+        sha = validate_sha256(str(row.payload["sha256"]))
+        size = int(str(row.payload["size_bytes"]))
+        return (
+            ActiveBlobRef(
+                partition="session_snapshot",
+                sha256=sha,
+                size_bytes=size,
+                owner_table=TABLE,
+                owner_pk=row.pk,
+                ref_version=make_blob_ref_version(
+                    owner_table=TABLE,
+                    owner_pk=row.pk,
+                    updated_at=row.updated_at,
+                    updated_by=row.updated_by,
+                    sha256=sha,
+                    size_bytes=size,
+                ),
+                local_sync_seq=row.sync_seq,
+            ),
+        )

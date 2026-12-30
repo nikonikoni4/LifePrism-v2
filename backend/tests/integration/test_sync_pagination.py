@@ -91,7 +91,7 @@ def test_repro_c01_seventeen_1mib_diaries_must_paginate_under_16mib_ceiling(
         peer_id = "ios#repro-c01"
         headers = {
             **_pair_headers(win, peer_id),
-            "X-LifePrism-Sync-Protocol": "2",
+            SYNC_PROTOCOL_HEADER: str(SYNC_PROTOCOL_VERSION),
         }
 
         with _make_client(sync_app) as client:
@@ -625,12 +625,13 @@ def test_c31_protocol_v1_v2_mismatch_and_missing_header_rejected_with_upgrade_hi
             s_ios, clock=clk, enable_diary_mirror=False, retry_sleep=lambda _: None
         ) as ios,
     ):
-        assert win.sync_engine.hello().protocol_version == 2
-        with pytest.raises(ValidationError, match="upgrade") as v1_err:
-            ios.sync_engine.sync_with(
-                InMemorySyncTransport(win.sync_engine, protocol_version_override=1)
-            )
-        assert v1_err.value.code == "UNSUPPORTED_SYNC_PROTOCOL"
+        assert win.sync_engine.hello().protocol_version == SYNC_PROTOCOL_VERSION == 3
+        for old_ver in (1, 2):
+            with pytest.raises(ValidationError, match="upgrade") as old_err:
+                ios.sync_engine.sync_with(
+                    InMemorySyncTransport(win.sync_engine, protocol_version_override=old_ver)
+                )
+            assert old_err.value.code == "UNSUPPORTED_SYNC_PROTOCOL"
 
         sync_app = create_sync_app(win)
         peer_id = str(ios.instance_id)

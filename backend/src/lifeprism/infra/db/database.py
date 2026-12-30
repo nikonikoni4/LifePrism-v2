@@ -6,10 +6,11 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager, suppress
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from pathlib import Path
 from types import TracebackType
 from typing import Any, Self, TypeVar, overload, override
+from urllib.parse import quote as url_quote
 
 from lifeprism.infra.config.settings import guard_not_real_user_data
 from lifeprism.infra.db.migrator import AppliedMigration, apply_migrations, list_applied_migrations
@@ -336,8 +337,16 @@ class Database:
             raw_path = str(resolved)
 
         self._db_path = raw_path
+        self._device_prefix = device_prefix
+        self._migrations_dir = migrations_dir
         self._clock: ClockPort = clock or SystemClock()
         self._lock = threading.RLock()
+        self._before_commit_sync_seq_hooks: list[
+            Callable[[sqlite3.Connection, int, int], None]
+        ] = []
+        self._tx_seq_start: int | None = None
+        self._tx_seq_end: int | None = None
+        self._suppress_sync_seq_hooks_depth: int = 0
 
         self._conn: _ManagedConnection = sqlite3.connect(
             self._db_path,
@@ -540,9 +549,162 @@ class Database:
                             self._guard.invalidated_reason or str(cleanup_exc)
                         ) from cleanup_exc
 
+    def register_before_commit_sync_seq_hook(
+        self,
+        hook: Callable[[sqlite3.Connection, int, int], None],
+    ) -> None:
+        """Register an in-transaction hook fired before outer COMMIT when local sync_seq advanced."""
+        with self._lock:
+            self._before_commit_sync_seq_hooks.append(hook)
+
     @contextmanager
-    def transaction(self) -> Generator[sqlite3.Connection]:
-        """Reentrant BEGIN IMMEDIATE write transaction with SAVEPOINT isolation for nesting."""
+    def suppress_sync_seq_outbox_hook(self) -> Generator[None]:
+        """Suppress automatic local outbox hooks while sync-apply explicitly manages outbox rows."""
+        with self._lock:
+            self._suppress_sync_seq_hooks_depth += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._suppress_sync_seq_hooks_depth -= 1
+
+    @contextmanager
+    def open_readonly_snapshot(self) -> Generator[sqlite3.Connection]:
+        """Open a dedicated read-only WAL snapshot connection without blocking writers on self._lock.
+
+        For `:memory:` databases (single-connection SQLite), falls back to locked `self.read()`.
+        """
+        if self._db_path == ":memory:":
+            with self.read() as conn:
+                yield conn
+            return
+
+        uri_path = Path(self._db_path).as_posix()
+        encoded = url_quote(uri_path, safe="/:")
+        uri = f"file:{encoded}?mode=ro"
+        ro_conn = sqlite3.connect(
+            uri,
+            uri=True,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        ro_conn.row_factory = sqlite3.Row
+        try:
+            ro_conn.execute("PRAGMA busy_timeout = 5000;")
+            ro_conn.execute("PRAGMA query_only = ON;")
+            ro_conn.execute("BEGIN DEFERRED")
+            # Pin the WAL MVCC read snapshot immediately via a minimal read.
+            ro_conn.execute(
+                "SELECT value FROM local_meta WHERE key = 'current_sync_seq'"
+            ).fetchone()
+            yield ro_conn
+        finally:
+            try:
+                if ro_conn.in_transaction:
+                    ro_conn.execute("ROLLBACK")
+            finally:
+                ro_conn.close()
+
+    def backup_to_file(
+        self,
+        dest_path: Path,
+        *,
+        pages_per_step: int = 256,
+        sleep_seconds: float = 0.005,
+        timeout_seconds: float = 30.0,
+        max_restarts: int = 10,
+        cancel_check: Callable[[], bool] | None = None,
+    ) -> None:
+        """Copy a transactionally consistent SQLite snapshot to `dest_path` without blocking writers.
+
+        For file-backed WAL databases, opens a separate read-only connection without acquiring
+        `self._lock`, bounding total wall-clock time and concurrent-write restart starvation.
+        For `:memory:` databases (tests), runs under `self._lock` and rejects active write tx.
+        """
+        if pages_per_step < 1:
+            raise ValueError("pages_per_step must be >= 1")
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be > 0")
+        if max_restarts < 0:
+            raise ValueError("max_restarts must be >= 0")
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        deadline = time.monotonic() + timeout_seconds
+        state: dict[str, int | None] = {"prev_remaining": None, "restarts": 0}
+        abort_exc: list[BaseException] = []
+
+        def _progress(_status: int, remaining: int, _total: int) -> None:
+            if cancel_check is not None and cancel_check():
+                abort_exc.append(RuntimeError("SNAPSHOT_BACKUP_CANCELLED"))
+                raise RuntimeError("SNAPSHOT_BACKUP_CANCELLED")
+            if time.monotonic() > deadline:
+                abort_exc.append(TimeoutError("SNAPSHOT_BACKUP_TIMEOUT"))
+                raise TimeoutError("SNAPSHOT_BACKUP_TIMEOUT")
+            prev_rem = state["prev_remaining"]
+            if prev_rem is not None and remaining > prev_rem:
+                restarts = (state["restarts"] or 0) + 1
+                state["restarts"] = restarts
+                if restarts > max_restarts:
+                    abort_exc.append(TimeoutError("SNAPSHOT_BACKUP_TIMEOUT"))
+                    raise TimeoutError("SNAPSHOT_BACKUP_TIMEOUT")
+            state["prev_remaining"] = remaining
+
+        def _run_backup(src_conn: sqlite3.Connection) -> None:
+            dst_conn = sqlite3.connect(
+                str(dest_path), isolation_level=None, check_same_thread=False
+            )
+            try:
+                src_conn.backup(
+                    dst_conn,
+                    pages=pages_per_step,
+                    progress=_progress,
+                    sleep=sleep_seconds,
+                )
+            except BaseException as exc:
+                if abort_exc:
+                    raise abort_exc[0] from exc
+                raise
+            finally:
+                dst_conn.close()
+
+        if self._db_path == ":memory:":
+            with self._lock:
+                if self._guard.tx_depth > 0:
+                    raise RuntimeError(
+                        "Cannot run backup_to_file on :memory: DB inside an active write transaction"
+                    )
+                conn = self._guard.require_open_conn()
+                _run_backup(conn)
+            return
+
+        uri_path = Path(self._db_path).as_posix()
+        encoded = url_quote(uri_path, safe="/:")
+        uri = f"file:{encoded}?mode=ro"
+        src_conn = sqlite3.connect(
+            uri,
+            uri=True,
+            isolation_level=None,
+            check_same_thread=False,
+        )
+        try:
+            src_conn.execute("PRAGMA busy_timeout = 5000;")
+            src_conn.execute("PRAGMA query_only = ON;")
+            _run_backup(src_conn)
+        finally:
+            src_conn.close()
+
+    @contextmanager
+    def transaction(
+        self,
+        *,
+        before_commit: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> Generator[sqlite3.Connection]:
+        """Reentrant BEGIN IMMEDIATE write transaction with SAVEPOINT isolation for nesting.
+
+        When `before_commit` is provided on an outer transaction, its context manager is entered
+        immediately before SQLite `COMMIT` (preserving strict lock ordering `DB lock -> short
+        coordinator state lock`) and held until `COMMIT` completes.
+        """
         with self._lock:
             if self._guard.read_depth > 0:
                 raise RuntimeError("Cannot start db.transaction() inside db.read()")
@@ -597,6 +759,8 @@ class Database:
             self._guard.tx_aborted = False
             self._guard.abort_set_query_only = False
             self._guard.abort_guard_failed = None
+            self._tx_seq_start = None
+            self._tx_seq_end = None
             try:
                 yield conn
                 if self._guard.tx_aborted or not conn.in_transaction:
@@ -604,7 +768,20 @@ class Database:
                     raise TransactionAbortedError(
                         "Active transaction was aborted before commit; no changes were committed"
                     )
-                conn.internal_execute("COMMIT")
+                if (
+                    self._before_commit_sync_seq_hooks
+                    and self._suppress_sync_seq_hooks_depth == 0
+                    and self._tx_seq_start is not None
+                    and self._tx_seq_end is not None
+                    and self._tx_seq_end >= self._tx_seq_start
+                ):
+                    prev_seq = self._tx_seq_start - 1
+                    last_seq = self._tx_seq_end
+                    for hook in tuple(self._before_commit_sync_seq_hooks):
+                        hook(conn, prev_seq, last_seq)
+                commit_ctx = before_commit() if before_commit is not None else nullcontext()
+                with commit_ctx:
+                    conn.internal_execute("COMMIT")
             except BaseException as exc:
                 self._cleanup_failed_outer_tx(conn, cause=exc)
                 raise
@@ -612,6 +789,8 @@ class Database:
                 self._guard.tx_depth = 0
                 self._guard.tx_aborted = False
                 self._guard.abort_guard_failed = None
+                self._tx_seq_start = None
+                self._tx_seq_end = None
 
     def current_sync_seq(self) -> int:
         """Read current local monotonic sync_seq (never compared across different devices)."""
@@ -642,6 +821,10 @@ class Database:
                 "INSERT OR REPLACE INTO local_meta(key, value) VALUES ('current_sync_seq', ?)",
                 (str(nxt),),
             )
+            if self._suppress_sync_seq_hooks_depth == 0:
+                if self._tx_seq_start is None:
+                    self._tx_seq_start = nxt
+                self._tx_seq_end = nxt
             return nxt
 
     def close(self) -> None:
@@ -652,6 +835,40 @@ class Database:
                 self._conn.clear_abort_authorizer()
                 self._conn.close()
                 self._guard.closed = True
+
+    def reopen(self) -> None:
+        """Reopen a file-backed Database after an external atomic swap and reload instance_id."""
+        with self._lock:
+            if self._db_path == ":memory:":
+                raise RuntimeError("Cannot reopen an ':memory:' Database")
+            if self._guard.tx_depth > 0 or self._guard.read_depth > 0:
+                raise RuntimeError("Cannot reopen Database while a transaction or read is active")
+            if not self._guard.closed:
+                self._conn.clear_abort_authorizer()
+                self._conn.close()
+                self._guard.closed = True
+            self._conn = sqlite3.connect(
+                self._db_path,
+                isolation_level=None,
+                check_same_thread=False,
+                factory=_ManagedConnection,
+            )
+            self._guard = _TransactionGuard(self._conn)
+            self._conn.attach_guard(self._guard)
+            self._conn.row_factory = sqlite3.Row
+            try:
+                self._configure_pragmas()
+                self._newly_applied = apply_migrations(
+                    self._conn,
+                    migrations_dir=self._migrations_dir,
+                    clock=self._clock,
+                )
+                self._conn.enable_guard()
+                self._instance_id = self._ensure_instance_meta(self._device_prefix)
+            except BaseException:
+                self._conn.close()
+                self._guard.closed = True
+                raise
 
     def __enter__(self) -> Self:
         return self

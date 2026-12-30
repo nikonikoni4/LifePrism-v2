@@ -4,9 +4,10 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Protocol, cast
+from typing import Literal, Protocol, cast
 
-from lifeprism.shared.ids import InstanceId, Sha256Hex, UtcTimestamp, sha256_text
+from lifeprism.shared.errors import DomainError
+from lifeprism.shared.ids import InstanceId, Sha256Hex, UtcTimestamp, sha256_text, validate_sha256
 from lifeprism.shared.time import parse_utc_us
 from lifeprism.shared.validation import (
     SQLITE_INT64_MAX,
@@ -363,3 +364,213 @@ class PostSyncHookPort(Protocol):
         self,
         changed_keys_by_table: Mapping[str, frozenset[str]],
     ) -> bool: ...
+
+
+SyncRole = Literal["windows_primary", "mobile_client"]
+VALID_SYNC_ROLES: frozenset[str] = frozenset({"windows_primary", "mobile_client"})
+
+DeferredReasonCode = Literal[
+    "MISSING_TYPE",
+    "STALE_TYPE_SCHEMA",
+    "INVALID_FIELD_VALUE",
+    "IMMUTABLE_FIELD_VIOLATION",
+    "UNVERIFIED_LEGACY_TYPE_CREATION",
+]
+VALID_DEFERRED_REASON_CODES: frozenset[str] = frozenset(
+    {
+        "MISSING_TYPE",
+        "STALE_TYPE_SCHEMA",
+        "INVALID_FIELD_VALUE",
+        "IMMUTABLE_FIELD_VIOLATION",
+        "UNVERIFIED_LEGACY_TYPE_CREATION",
+    }
+)
+
+
+def compute_mobile_type_creation_digest(row: SyncRow) -> Sha256Hex:
+    """Compute the frozen RFC 8785 (JCS) SHA-256 digest of a mobile type creation event."""
+    event_obj: dict[str, object] = {
+        "created_at": str(row.created_at),
+        "creator_instance_id": str(row.updated_by),
+        "payload": dict(row.payload),
+        "pk": row.pk,
+        "updated_at": str(row.updated_at),
+        "updated_by": str(row.updated_by),
+    }
+    return sha256_text(canonical_json_value(event_obj))
+
+
+@dataclass(frozen=True, slots=True)
+class MobileTypeCreationProof:
+    """Immutable proof binding a mobile-created custom_record_types row to its creator and digest."""
+
+    type_pk: str
+    creator_instance_id: InstanceId
+    event_digest: Sha256Hex
+
+    def __post_init__(self) -> None:
+        require_identifier(self.type_pk, "MobileTypeCreationProof type_pk")
+        require_identifier(
+            str(self.creator_instance_id), "MobileTypeCreationProof creator_instance_id"
+        )
+        validate_sha256(str(self.event_digest))
+
+    @classmethod
+    def for_row(cls, row: SyncRow) -> MobileTypeCreationProof:
+        return cls(
+            type_pk=row.pk,
+            creator_instance_id=row.updated_by,
+            event_digest=compute_mobile_type_creation_digest(row),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class RecordTypeDependencyHint:
+    """Sender-declared LWW rank tuple & digest of the parent type row for a custom record."""
+
+    table: str
+    pk: str
+    depends_on_table: str
+    depends_on_pk: str
+    type_updated_at: UtcTimestamp
+    type_deleted_at: UtcTimestamp | None
+    type_updated_by: InstanceId
+    type_schema_digest: Sha256Hex
+
+    def __post_init__(self) -> None:
+        require_identifier(self.table, "RecordTypeDependencyHint table")
+        require_identifier(self.pk, "RecordTypeDependencyHint pk")
+        require_identifier(self.depends_on_table, "RecordTypeDependencyHint depends_on_table")
+        require_identifier(self.depends_on_pk, "RecordTypeDependencyHint depends_on_pk")
+        parse_utc_us(self.type_updated_at)
+        if self.type_deleted_at is not None:
+            parse_utc_us(self.type_deleted_at)
+        require_identifier(str(self.type_updated_by), "RecordTypeDependencyHint type_updated_by")
+        validate_sha256(str(self.type_schema_digest))
+
+
+def lww_type_version_reached(
+    local_type_row: SyncRow,
+    hint: RecordTypeDependencyHint,
+) -> bool:
+    """Return True iff local_type_row has reached or surpassed the sender's declared type version.
+
+    Compares by exact digest first, then by the 4-field LWW rank tuple:
+    `(updated_at, is_deleted, updated_by_utf8, canonical_hash)`.
+    """
+    local_digest = str(local_type_row.canonical_hash())
+    hint_digest = str(hint.type_schema_digest)
+    if local_digest == hint_digest:
+        return True
+    local_key = (
+        str(local_type_row.updated_at).encode("utf-8"),
+        local_type_row.is_deleted,
+        str(local_type_row.updated_by).encode("utf-8"),
+        local_digest.encode("utf-8"),
+    )
+    hint_key = (
+        str(hint.type_updated_at).encode("utf-8"),
+        hint.type_deleted_at is not None,
+        str(hint.type_updated_by).encode("utf-8"),
+        hint_digest.encode("utf-8"),
+    )
+    return local_key >= hint_key
+
+
+@dataclass(frozen=True, slots=True)
+class SyncPublishItem:
+    """One extracted sync row plus optional v3 creation proof and/or parent dependency hint."""
+
+    row: SyncRow
+    creation_proof: MobileTypeCreationProof | None = None
+    dependency_hint: RecordTypeDependencyHint | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncApplyContext:
+    """Explicit authenticated apply context decoupling peer identity from direct channel echo."""
+
+    peer_instance_id: InstanceId
+    trusted_role: SyncRole
+    channel_peer_id: InstanceId
+    source_scope: str
+    source_actor_id: str
+    restore_mode: bool = False
+    commit_id: str | None = None
+    creation_proofs: Mapping[str, MobileTypeCreationProof] = MappingProxyType({})
+    dependency_hints: Mapping[tuple[str, str], RecordTypeDependencyHint] = MappingProxyType({})
+    is_deferred_replay: bool = False
+    received_at: UtcTimestamp | None = None
+
+    def __post_init__(self) -> None:
+        require_identifier(str(self.peer_instance_id), "SyncApplyContext peer_instance_id")
+        if self.trusted_role not in VALID_SYNC_ROLES:
+            raise ValueError(f"Invalid SyncApplyContext trusted_role: {self.trusted_role!r}")
+        require_identifier(str(self.channel_peer_id), "SyncApplyContext channel_peer_id")
+        require_identifier(self.source_scope, "SyncApplyContext source_scope")
+        require_identifier(self.source_actor_id, "SyncApplyContext source_actor_id")
+        if self.received_at is not None:
+            parse_utc_us(self.received_at)
+        object.__setattr__(self, "creation_proofs", MappingProxyType(dict(self.creation_proofs)))
+        object.__setattr__(self, "dependency_hints", MappingProxyType(dict(self.dependency_hints)))
+
+    @classmethod
+    def for_lan_push(
+        cls,
+        *,
+        peer_instance_id: InstanceId,
+        trusted_role: SyncRole = "mobile_client",
+        creation_proofs: Sequence[MobileTypeCreationProof] = (),
+        dependency_hints: Sequence[RecordTypeDependencyHint] = (),
+    ) -> SyncApplyContext:
+        return cls(
+            peer_instance_id=peer_instance_id,
+            trusted_role=trusted_role,
+            channel_peer_id=peer_instance_id,
+            source_scope=f"lan_push:{peer_instance_id}",
+            source_actor_id=str(peer_instance_id),
+            creation_proofs={p.type_pk: p for p in creation_proofs},
+            dependency_hints={(h.table, h.pk): h for h in dependency_hints},
+        )
+
+    @classmethod
+    def for_lan_pull(
+        cls,
+        *,
+        peer_instance_id: InstanceId,
+        trusted_role: SyncRole,
+        creation_proofs: Sequence[MobileTypeCreationProof] = (),
+        dependency_hints: Sequence[RecordTypeDependencyHint] = (),
+    ) -> SyncApplyContext:
+        return cls(
+            peer_instance_id=peer_instance_id,
+            trusted_role=trusted_role,
+            channel_peer_id=peer_instance_id,
+            source_scope=f"lan_pull:{peer_instance_id}",
+            source_actor_id=str(peer_instance_id),
+            creation_proofs={p.type_pk: p for p in creation_proofs},
+            dependency_hints={(h.table, h.pk): h for h in dependency_hints},
+        )
+
+
+class DeferredSyncDependencyError(DomainError):
+    """Raised by a table adapter when a row must be persisted to sync_deferred_rows."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason_code: DeferredReasonCode,
+        depends_on_table: str,
+        depends_on_pk: str,
+        quarantine: bool = False,
+        required_hint: RecordTypeDependencyHint | None = None,
+    ) -> None:
+        if reason_code not in VALID_DEFERRED_REASON_CODES:
+            raise ValueError(f"Invalid deferred reason_code: {reason_code!r}")
+        super().__init__(message, code=reason_code)
+        self.reason_code: DeferredReasonCode = reason_code
+        self.depends_on_table = depends_on_table
+        self.depends_on_pk = depends_on_pk
+        self.quarantine = quarantine
+        self.required_hint = required_hint

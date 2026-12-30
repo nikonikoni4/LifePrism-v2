@@ -376,6 +376,44 @@ private func performPinnedRequest(
     )
 }
 
+public struct DeviceProfileExchangeRequestWire: Codable, Sendable, Equatable {
+    public let instanceId: String
+    public let deviceName: String
+    public let platform: String
+
+    enum CodingKeys: String, CodingKey {
+        case instanceId = "instance_id"
+        case deviceName = "device_name"
+        case platform
+    }
+
+    public init(instanceId: String, deviceName: String, platform: DevicePlatform = .ios) {
+        self.instanceId = instanceId
+        self.deviceName = deviceName
+        self.platform = platform.rawValue
+    }
+}
+
+public struct DeviceProfileExchangeResponseWire: Codable, Sendable, Equatable {
+    public let instanceId: String
+    public let deviceName: String
+    public let platform: String
+
+    enum CodingKeys: String, CodingKey {
+        case instanceId = "instance_id"
+        case deviceName = "device_name"
+        case platform
+    }
+
+    public func toDomain() -> LocalDeviceProfile {
+        LocalDeviceProfile(
+            instanceId: instanceId,
+            deviceName: deviceName,
+            platform: DevicePlatform(rawValue: platform) ?? .unknown
+        )
+    }
+}
+
 public struct SyncRequestOfferWire: Codable, Sendable, Equatable {
     public let requestId: String
     public let requestedAt: String
@@ -520,6 +558,8 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
     private let bearerHeader: String
     private let delegate: PinnedTlsSessionDelegate
     private let session: URLSession
+    private let sessionLeaseLock = NSLock()
+    private var activeSessionLease: LanSyncSessionLease?
 
     public init(
         baseURLString: String,
@@ -625,6 +665,47 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         }
     }
 
+    /// Bidirectionally exchange human-readable device names over LAN without breaking `/hello`.
+    /// Returns `nil` when talking to a legacy Windows host that does not expose `/device-profile` (404).
+    public func exchangeDeviceProfile(
+        instanceId: String,
+        deviceName: String,
+        platform: DevicePlatform = .ios
+    ) async throws -> LocalDeviceProfile? {
+        let payload = DeviceProfileExchangeRequestWire(
+            instanceId: instanceId,
+            deviceName: deviceName,
+            platform: platform
+        )
+        let req = try buildRequest(
+            path: "sync/v1/device-profile",
+            method: "POST",
+            additionalHeaders: ["Cache-Control": "no-store"],
+            contentType: "application/json",
+            body: try makeWireEncoder().encode(payload)
+        )
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 16 * 1024
+        )
+        if httpResp.statusCode == 404 {
+            return nil
+        }
+        guard (200..<300).contains(httpResp.statusCode) else {
+            throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
+        }
+        do {
+            return try JSONDecoder().decode(DeviceProfileExchangeResponseWire.self, from: data).toDomain()
+        } catch {
+            throw SyncCoreError.validation(
+                code: "INVALID_DEVICE_PROFILE",
+                detail: "Invalid DeviceProfileExchangeResponse wire: \(error)"
+            )
+        }
+    }
+
     public func waitForSyncRequest(timeoutSeconds: Double = 20.0) async throws -> SyncRequestOfferWire? {
         let clamped = max(0.0, min(timeoutSeconds, 25.0))
         let req = try buildRequest(
@@ -669,6 +750,122 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         }
     }
 
+    private func activeSessionHeaders() -> [String: String] {
+        sessionLeaseLock.lock()
+        let lease = activeSessionLease
+        sessionLeaseLock.unlock()
+        guard let lease else { return [:] }
+        return [
+            SyncProtocolConstants.lanSessionHeaderName: lease.sessionId,
+            SyncProtocolConstants.lanLeaseGenHeaderName: String(lease.leaseGeneration),
+        ]
+    }
+
+    private func setActiveSessionLease(_ lease: LanSyncSessionLease?) {
+        sessionLeaseLock.lock()
+        activeSessionLease = lease
+        sessionLeaseLock.unlock()
+    }
+
+    public func acquireSession(
+        ttlSeconds: Double = SyncProtocolConstants.defaultLanSessionTtlSeconds
+    ) async throws -> LanSyncSessionLease? {
+        let req = try buildRequest(
+            path: "sync/v1/sessions/acquire",
+            method: "POST",
+            additionalHeaders: ["Cache-Control": "no-store"],
+            contentType: "application/json",
+            body: try makeWireEncoder().encode(LanSessionAcquireRequestWire(ttlSeconds: ttlSeconds))
+        )
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 4 * 1024
+        )
+        if httpResp.statusCode == 404 {
+            setActiveSessionLease(nil)
+            return nil
+        }
+        guard (200..<300).contains(httpResp.statusCode) else {
+            throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
+        }
+        let lease: LanSyncSessionLease
+        do {
+            lease = try JSONDecoder().decode(LanSessionLeaseResponseWire.self, from: data).toDomain()
+        } catch let err as SyncCoreError {
+            throw err
+        } catch {
+            throw SyncCoreError.validation(code: "INVALID_WIRE", detail: "Invalid LAN session acquire wire: \(error)")
+        }
+        setActiveSessionLease(lease)
+        return lease
+    }
+
+    public func heartbeatSession(
+        sessionId: String,
+        leaseGeneration: Int64,
+        ttlSeconds: Double? = nil
+    ) async throws -> LanSyncSessionLease {
+        let req = try buildRequest(
+            path: "sync/v1/sessions/heartbeat",
+            method: "POST",
+            additionalHeaders: ["Cache-Control": "no-store"],
+            contentType: "application/json",
+            body: try makeWireEncoder().encode(
+                LanSessionHeartbeatRequestWire(
+                    sessionId: sessionId,
+                    leaseGeneration: leaseGeneration,
+                    ttlSeconds: ttlSeconds
+                )
+            )
+        )
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 4 * 1024
+        )
+        guard (200..<300).contains(httpResp.statusCode) else {
+            throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
+        }
+        let lease: LanSyncSessionLease
+        do {
+            lease = try JSONDecoder().decode(LanSessionLeaseResponseWire.self, from: data).toDomain()
+        } catch let err as SyncCoreError {
+            throw err
+        } catch {
+            throw SyncCoreError.validation(code: "INVALID_WIRE", detail: "Invalid LAN session heartbeat wire: \(error)")
+        }
+        setActiveSessionLease(lease)
+        return lease
+    }
+
+    public func releaseSession(sessionId: String, leaseGeneration: Int64) async throws {
+        defer { setActiveSessionLease(nil) }
+        let req = try buildRequest(
+            path: "sync/v1/sessions/release",
+            method: "POST",
+            additionalHeaders: ["Cache-Control": "no-store"],
+            contentType: "application/json",
+            body: try makeWireEncoder().encode(
+                LanSessionReleaseRequestWire(sessionId: sessionId, leaseGeneration: leaseGeneration)
+            )
+        )
+        let (data, httpResp) = try await performPinnedRequest(
+            session: session,
+            delegate: delegate,
+            request: req,
+            maxResponseBytes: 4 * 1024
+        )
+        if httpResp.statusCode == 404 {
+            return
+        }
+        guard (200..<300).contains(httpResp.statusCode) else {
+            throw mapHttpStatusError(statusCode: httpResp.statusCode, data: data)
+        }
+    }
+
     public func pullChanges(
         clientInstanceId: String,
         sinceSeq: Int64,
@@ -685,13 +882,13 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         if let maxBytes = maxBytes {
             queryItems.append(URLQueryItem(name: "max_bytes", value: String(maxBytes)))
         }
+        var hdrs = activeSessionHeaders()
+        hdrs[SyncProtocolConstants.protocolHeaderName] = String(SyncProtocolConstants.protocolVersion)
         let req = try buildRequest(
             path: "sync/v1/changes",
             method: "GET",
             queryItems: queryItems,
-            additionalHeaders: [
-                SyncProtocolConstants.protocolHeaderName: String(SyncProtocolConstants.protocolVersion)
-            ]
+            additionalHeaders: hdrs
         )
         let (data, httpResp) = try await performPinnedRequest(
             session: session,
@@ -725,12 +922,12 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
                 limitBytes: SyncProtocolConstants.maxChangesPayloadBytes
             )
         }
+        var pushHdrs = activeSessionHeaders()
+        pushHdrs[SyncProtocolConstants.protocolHeaderName] = String(SyncProtocolConstants.protocolVersion)
         let req = try buildRequest(
             path: "sync/v1/changes",
             method: "POST",
-            additionalHeaders: [
-                SyncProtocolConstants.protocolHeaderName: String(SyncProtocolConstants.protocolVersion)
-            ],
+            additionalHeaders: pushHdrs,
             contentType: "application/json",
             body: wireBody
         )
@@ -757,6 +954,7 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
         let req = try buildRequest(
             path: "sync/v1/blobs/missing",
             method: "POST",
+            additionalHeaders: activeSessionHeaders(),
             contentType: "application/json",
             body: wireBody
         )
@@ -788,7 +986,8 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             queryItems: [
                 URLQueryItem(name: "offset", value: String(offset)),
                 URLQueryItem(name: "length", value: String(length)),
-            ]
+            ],
+            additionalHeaders: activeSessionHeaders()
         )
         let (data, httpResp) = try await performPinnedRequest(
             session: session,
@@ -843,7 +1042,11 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
 
     public func blobUploadOffset(sha256: String) async throws -> Int64 {
         let checked = try validateSha256(sha256)
-        let req = try buildRequest(path: "sync/v1/blobs/\(checked)/upload-offset", method: "GET")
+        let req = try buildRequest(
+            path: "sync/v1/blobs/\(checked)/upload-offset",
+            method: "GET",
+            additionalHeaders: activeSessionHeaders()
+        )
         let (data, httpResp) = try await performPinnedRequest(
             session: session,
             delegate: delegate,
@@ -875,6 +1078,7 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
             path: "sync/v1/blobs/\(checked)/chunks",
             method: "PUT",
             queryItems: [URLQueryItem(name: "offset", value: String(offset))],
+            additionalHeaders: activeSessionHeaders(),
             contentType: "application/octet-stream",
             body: chunkData
         )
@@ -905,7 +1109,11 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
 
     public func finalizeBlobUpload(sha256: String) async throws {
         let checked = try validateSha256(sha256)
-        let req = try buildRequest(path: "sync/v1/blobs/\(checked)/finalize", method: "POST")
+        let req = try buildRequest(
+            path: "sync/v1/blobs/\(checked)/finalize",
+            method: "POST",
+            additionalHeaders: activeSessionHeaders()
+        )
         let (data, httpResp) = try await performPinnedRequest(
             session: session,
             delegate: delegate,

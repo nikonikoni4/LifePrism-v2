@@ -10,6 +10,7 @@ export function useSettings<
     | 'shell'
     | 'storage'
     | 'capture'
+    | 'device'
     | 'host'
     | 'peers'
     | 'history'

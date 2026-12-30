@@ -632,7 +632,7 @@ def test_pairing_strong_binding_rate_limit_docs_disabled_and_lan_scrubbing(
             params={"client_instance_id": "ipad#device-b", "since_seq": 0},
             headers={
                 "Authorization": f"Bearer {bearer_a}",
-                "X-LifePrism-Sync-Protocol": "2",
+                "X-LifePrism-Sync-Protocol": "3",
             },
         )
         assert r_impersonate_pull.status_code == 403
@@ -643,7 +643,7 @@ def test_pairing_strong_binding_rate_limit_docs_disabled_and_lan_scrubbing(
             json={"from_instance_id": "ipad#device-b", "max_seq": 0, "tables": {}},
             headers={
                 "Authorization": f"Bearer {bearer_a}",
-                "X-LifePrism-Sync-Protocol": "2",
+                "X-LifePrism-Sync-Protocol": "3",
             },
         )
         assert r_impersonate_push.status_code == 403
@@ -947,7 +947,7 @@ def test_two_node_lan_http_sync_e2e_diary_conflicts_resumable_blobs_and_clock_sk
                 },
                 headers={
                     "Authorization": f"Bearer {token}",
-                    "X-LifePrism-Sync-Protocol": "2",
+                    "X-LifePrism-Sync-Protocol": "3",
                 },
             )
             assert r_bool_int.status_code == 422

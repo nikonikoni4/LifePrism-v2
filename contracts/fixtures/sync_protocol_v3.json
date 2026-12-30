@@ -1,0 +1,188 @@
+{
+  "dependency_hint_version_cases": [
+    {
+      "expected_reached": true,
+      "hint": {
+        "depends_on_pk": "01950000-0000-7000-8000-000000000777",
+        "depends_on_table": "custom_record_types",
+        "pk": "01950000-0000-7000-8000-000000000888",
+        "table": "custom_records",
+        "type_deleted_at": null,
+        "type_schema_digest": "f47e2ed21dc007311a77dcd113201fcede216b17c89196009b801d5f8dd9be69",
+        "type_updated_at": "2026-12-20T08:00:00.000000Z",
+        "type_updated_by": "ios#000000000001"
+      },
+      "local_type_row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "archived": 0,
+          "color": "#a16b44",
+          "description": "记录豆子/风味",
+          "fields_json": "[{\"active\":true,\"display_name\":\"店名\",\"field_key\":\"shop\",\"highlight\":true,\"kind\":\"text\",\"unit\":\"\"},{\"active\":true,\"display_name\":\"评分\",\"field_key\":\"rating\",\"highlight\":false,\"kind\":\"float\",\"unit\":\"分\"}]",
+          "icon": "Coffee",
+          "name": "咖啡品鉴",
+          "sort_order": 2,
+          "source_kind": "manual"
+        },
+        "pk": "01950000-0000-7000-8000-000000000777",
+        "table": "custom_record_types",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "name": "exact_digest_match_is_reached"
+    },
+    {
+      "expected_reached": false,
+      "hint": {
+        "depends_on_pk": "01950000-0000-7000-8000-000000000777",
+        "depends_on_table": "custom_record_types",
+        "pk": "01950000-0000-7000-8000-000000000888",
+        "table": "custom_records",
+        "type_deleted_at": null,
+        "type_schema_digest": "be04cd2c06616abef9f607d8d75cc5dcf4cab8fb52b591e3aa874949418fee80",
+        "type_updated_at": "2026-12-20T09:00:00.000000Z",
+        "type_updated_by": "win#000000000001"
+      },
+      "local_type_row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "archived": 0,
+          "color": "#a16b44",
+          "description": "记录豆子/风味",
+          "fields_json": "[{\"active\":true,\"display_name\":\"店名\",\"field_key\":\"shop\",\"highlight\":true,\"kind\":\"text\",\"unit\":\"\"},{\"active\":true,\"display_name\":\"评分\",\"field_key\":\"rating\",\"highlight\":false,\"kind\":\"float\",\"unit\":\"分\"}]",
+          "icon": "Coffee",
+          "name": "咖啡品鉴",
+          "sort_order": 2,
+          "source_kind": "manual"
+        },
+        "pk": "01950000-0000-7000-8000-000000000777",
+        "table": "custom_record_types",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "name": "older_local_type_not_yet_reached"
+    },
+    {
+      "expected_reached": true,
+      "hint": {
+        "depends_on_pk": "01950000-0000-7000-8000-000000000777",
+        "depends_on_table": "custom_record_types",
+        "pk": "01950000-0000-7000-8000-000000000888",
+        "table": "custom_records",
+        "type_deleted_at": null,
+        "type_schema_digest": "f47e2ed21dc007311a77dcd113201fcede216b17c89196009b801d5f8dd9be69",
+        "type_updated_at": "2026-12-20T08:00:00.000000Z",
+        "type_updated_by": "ios#000000000001"
+      },
+      "local_type_row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "archived": 0,
+          "color": "#a16b44",
+          "description": "记录豆子/风味",
+          "fields_json": "[{\"active\":true,\"display_name\":\"店名\",\"field_key\":\"shop\",\"highlight\":true,\"kind\":\"text\",\"unit\":\"\"},{\"active\":true,\"display_name\":\"评分\",\"field_key\":\"rating\",\"highlight\":false,\"kind\":\"float\",\"unit\":\"分\"},{\"active\":true,\"display_name\":\"产地\",\"field_key\":\"origin\",\"highlight\":false,\"kind\":\"text\",\"unit\":\"\"}]",
+          "icon": "Coffee",
+          "name": "咖啡品鉴",
+          "sort_order": 2,
+          "source_kind": "manual"
+        },
+        "pk": "01950000-0000-7000-8000-000000000777",
+        "table": "custom_record_types",
+        "updated_at": "2026-12-20T09:00:00.000000Z",
+        "updated_by": "win#000000000001"
+      },
+      "name": "newer_local_type_surpasses_hint"
+    },
+    {
+      "expected_reached": true,
+      "hint": {
+        "depends_on_pk": "01950000-0000-7000-8000-000000000777",
+        "depends_on_table": "custom_record_types",
+        "pk": "01950000-0000-7000-8000-000000000888",
+        "table": "custom_records",
+        "type_deleted_at": null,
+        "type_schema_digest": "f47e2ed21dc007311a77dcd113201fcede216b17c89196009b801d5f8dd9be69",
+        "type_updated_at": "2026-12-20T08:00:00.000000Z",
+        "type_updated_by": "ios#000000000001"
+      },
+      "local_type_row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": "2026-12-20T08:00:00.000000Z",
+        "payload": {
+          "archived": 0,
+          "color": "#a16b44",
+          "description": "记录豆子/风味",
+          "fields_json": "[{\"active\":true,\"display_name\":\"店名\",\"field_key\":\"shop\",\"highlight\":true,\"kind\":\"text\",\"unit\":\"\"},{\"active\":true,\"display_name\":\"评分\",\"field_key\":\"rating\",\"highlight\":false,\"kind\":\"float\",\"unit\":\"分\"}]",
+          "icon": "Coffee",
+          "name": "咖啡品鉴",
+          "sort_order": 2,
+          "source_kind": "manual"
+        },
+        "pk": "01950000-0000-7000-8000-000000000777",
+        "table": "custom_record_types",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "name": "tombstone_beats_active_on_timestamp_tie"
+    },
+    {
+      "expected_reached": false,
+      "hint": {
+        "depends_on_pk": "01950000-0000-7000-8000-000000000777",
+        "depends_on_table": "custom_record_types",
+        "pk": "01950000-0000-7000-8000-000000000888",
+        "table": "custom_records",
+        "type_deleted_at": "2026-12-20T08:00:00.000000Z",
+        "type_schema_digest": "3f8f4ff197e31ad6c175ee6e047803083bfee70244bb13b36e9456040ea72546",
+        "type_updated_at": "2026-12-20T08:00:00.000000Z",
+        "type_updated_by": "ios#000000000001"
+      },
+      "local_type_row": {
+        "created_at": "2026-12-20T08:00:00.000000Z",
+        "deleted_at": null,
+        "payload": {
+          "archived": 0,
+          "color": "#a16b44",
+          "description": "记录豆子/风味",
+          "fields_json": "[{\"active\":true,\"display_name\":\"店名\",\"field_key\":\"shop\",\"highlight\":true,\"kind\":\"text\",\"unit\":\"\"},{\"active\":true,\"display_name\":\"评分\",\"field_key\":\"rating\",\"highlight\":false,\"kind\":\"float\",\"unit\":\"分\"}]",
+          "icon": "Coffee",
+          "name": "咖啡品鉴",
+          "sort_order": 2,
+          "source_kind": "manual"
+        },
+        "pk": "01950000-0000-7000-8000-000000000777",
+        "table": "custom_record_types",
+        "updated_at": "2026-12-20T08:00:00.000000Z",
+        "updated_by": "ios#000000000001"
+      },
+      "name": "active_does_not_reach_tombstone_on_timestamp_tie"
+    }
+  ],
+  "mobile_type_creation_proof_case": {
+    "expected_event_digest": "a5a27b7971e8b2e2da3a8c2a4f7a2c4bbc793a7048bbd15a4f2327bbfb95f102",
+    "name": "mobile_manual_type_with_slash_and_fields",
+    "row": {
+      "created_at": "2026-12-20T08:00:00.000000Z",
+      "deleted_at": null,
+      "payload": {
+        "archived": 0,
+        "color": "#a16b44",
+        "description": "记录豆子/风味",
+        "fields_json": "[{\"active\":true,\"display_name\":\"店名\",\"field_key\":\"shop\",\"highlight\":true,\"kind\":\"text\",\"unit\":\"\"},{\"active\":true,\"display_name\":\"评分\",\"field_key\":\"rating\",\"highlight\":false,\"kind\":\"float\",\"unit\":\"分\"}]",
+        "icon": "Coffee",
+        "name": "咖啡品鉴",
+        "sort_order": 2,
+        "source_kind": "manual"
+      },
+      "pk": "01950000-0000-7000-8000-000000000777",
+      "table": "custom_record_types",
+      "updated_at": "2026-12-20T08:00:00.000000Z",
+      "updated_by": "ios#000000000001"
+    }
+  },
+  "protocol_version": 3,
+  "schema_version": 1
+}

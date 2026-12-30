@@ -7,10 +7,12 @@ from dataclasses import asdict, dataclass
 from typing import Any, Literal, cast
 
 from lifeprism.shared import (
+    RecordTypeDependencyHint,
     SyncRow,
     SyncScalar,
     ValidationError,
     canonical_json_value,
+    lww_type_version_reached,
     parse_utc_us,
 )
 
@@ -218,3 +220,65 @@ def _strings(data: dict[str, SyncScalar], keys: set[str]) -> dict[str, str]:
     if data.keys() != keys or not all(isinstance(v, str) for v in data.values()):
         raise ValueError
     return cast(dict[str, str], data)
+
+
+DependencyCheckStatus = Literal[
+    "ok",
+    "missing_type",
+    "stale_type_schema",
+    "invalid_field_value",
+    "source_kind_mismatch",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class DependencyCheckResult:
+    status: DependencyCheckStatus
+    detail: str = ""
+    quarantine: bool = False
+
+
+def classify_record_dependency(
+    entry: Entry,
+    schema: RecordType | None,
+    *,
+    local_type_row: SyncRow | None = None,
+    required_hint: RecordTypeDependencyHint | None = None,
+) -> DependencyCheckResult:
+    """Classify sync field dependency status without mislabeling bad values as stale schema."""
+    if schema is None:
+        return DependencyCheckResult("missing_type", "未知的记录类型", quarantine=False)
+    if schema.source_kind != entry.source_kind:
+        return DependencyCheckResult("source_kind_mismatch", "来源不匹配", quarantine=True)
+
+    definitions = {f.field_key: f for f in schema.fields}
+    unknown_keys: list[str] = []
+    for key, value in entry.fields:
+        definition = definitions.get(key)
+        if definition is None:
+            unknown_keys.append(key)
+        elif not definition.accepts(value):
+            return DependencyCheckResult(
+                "invalid_field_value",
+                f"字段值与类型不匹配 {key}",
+                quarantine=True,
+            )
+
+    if unknown_keys:
+        if (
+            required_hint is not None
+            and local_type_row is not None
+            and lww_type_version_reached(local_type_row, required_hint)
+        ):
+            return DependencyCheckResult(
+                "stale_type_schema",
+                f"类型定义已达到声明版本但仍缺少字段 {unknown_keys[0]}",
+                quarantine=True,
+            )
+        return DependencyCheckResult(
+            "stale_type_schema",
+            f"等待新版类型定义补齐字段 {unknown_keys[0]}",
+            quarantine=False,
+        )
+
+    return DependencyCheckResult("ok")

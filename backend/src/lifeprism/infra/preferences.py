@@ -165,10 +165,26 @@ class SyncEvent(LocalModel):
     device: str
     operation: str
     status: int
+    device_id: str | None = None
+    device_name_snapshot: str | None = None
+    channel: Literal["lan", "s3"] = "lan"
 
 
 class SyncHistory(LocalModel):
     events: list[SyncEvent]
+
+
+def _normalize_legacy_history(history: SyncHistory) -> SyncHistory:
+    normalized = [
+        ev.model_copy(
+            update={
+                "device_name_snapshot": ev.device_name_snapshot or ev.device,
+                "channel": ev.channel,
+            }
+        )
+        for ev in history.events
+    ]
+    return SyncHistory(events=normalized)
 
 
 class Preferences:
@@ -192,24 +208,48 @@ class Preferences:
         return CaptureSettings.model_validate_json(raw) if raw else fallback
 
     def history(self) -> SyncHistory:
-        raw = self.read("sync_history.v1")
-        return SyncHistory.model_validate_json(raw) if raw else SyncHistory(events=[])
+        raw_v2 = self.read("sync_history.v2")
+        if raw_v2:
+            return _normalize_legacy_history(SyncHistory.model_validate_json(raw_v2))
+        raw_v1 = self.read("sync_history.v1")
+        if raw_v1:
+            return _normalize_legacy_history(SyncHistory.model_validate_json(raw_v1))
+        return SyncHistory(events=[])
 
-    def record(self, device: str, operation: str, status: int) -> None:
+    def record(
+        self,
+        device: str,
+        operation: str,
+        status: int,
+        *,
+        device_id: str | None = None,
+        channel: Literal["lan", "s3"] = "lan",
+    ) -> None:
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT value FROM local_meta WHERE key='sync_history.v1'"
+                "SELECT value FROM local_meta WHERE key='sync_history.v2'"
             ).fetchone()
-            events = SyncHistory.model_validate_json(row[0]).events if row else []
+            if row is None:
+                row = conn.execute(
+                    "SELECT value FROM local_meta WHERE key='sync_history.v1'"
+                ).fetchone()
+            events = (
+                _normalize_legacy_history(SyncHistory.model_validate_json(row[0])).events
+                if row
+                else []
+            )
             event = SyncEvent(
                 at=format_utc_us(self.db.clock.now_utc()),
                 device=device,
                 operation=operation,
                 status=status,
+                device_id=device_id,
+                device_name_snapshot=device,
+                channel=channel,
             )
             recent = SyncHistory(events=[event, *events[:49]])
             conn.execute(
-                "INSERT INTO local_meta(key,value) VALUES ('sync_history.v1',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                "INSERT INTO local_meta(key,value) VALUES ('sync_history.v2',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (recent.model_dump_json(),),
             )
 

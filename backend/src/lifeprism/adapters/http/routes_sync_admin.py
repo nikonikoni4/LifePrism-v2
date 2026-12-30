@@ -6,11 +6,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 
 from lifeprism.adapters.http.schemas import (
+    DeviceIdentityResponse,
     PairedPeerResponse,
     PairingChallengeCreateRequest,
     PairingChallengeResponse,
     SyncHostInfoResponse,
     SyncHostRuntimeInfo,
+    UpdateDeviceNameRequest,
 )
 from lifeprism.bootstrap import AppContainer
 from lifeprism.infra.provider_transfer import AuthorizeProviders, CancelGrant, TransferStatus
@@ -32,6 +34,23 @@ ContainerDep = Annotated[AppContainer, Depends(_get_container)]
 SyncHostInfoDep = Annotated[SyncHostRuntimeInfo | None, Depends(_get_sync_host_info)]
 
 router = APIRouter(prefix="/api/v1/sync", tags=["sync-pairing-admin"])
+
+
+@router.get("/device", response_model=DeviceIdentityResponse)
+def get_sync_device(container: ContainerDep) -> DeviceIdentityResponse:
+    profile = container.device_identity.get_local_profile()
+    known = container.device_identity.list_known_devices()
+    return DeviceIdentityResponse.from_domain(profile, known)
+
+
+@router.put("/device", response_model=DeviceIdentityResponse)
+def update_sync_device(
+    body: UpdateDeviceNameRequest,
+    container: ContainerDep,
+) -> DeviceIdentityResponse:
+    profile = container.device_identity.rename_local_device(body.device_name)
+    known = container.device_identity.list_known_devices()
+    return DeviceIdentityResponse.from_domain(profile, known)
 
 
 @router.get("/host-info", response_model=SyncHostInfoResponse)

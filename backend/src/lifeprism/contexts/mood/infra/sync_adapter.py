@@ -5,6 +5,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import replace
 
 from lifeprism.contexts.mood.domain import MoodEntry, MoodFactor, MoodWord, parse_tags_json
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter
 from lifeprism.shared import (
     InstanceId,
     SyncRow,
@@ -160,7 +161,7 @@ def _upsert_entry(conn: sqlite3.Connection, item: MoodEntry) -> None:
     )
 
 
-class MoodEntrySyncAdapter:
+class MoodEntrySyncAdapter(BaseSqliteSyncTableAdapter):
     """Standard LWW sync adapter for `mood_entries`."""
 
     @property
@@ -211,6 +212,17 @@ class MoodEntrySyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _entry_to_sync_row(_sqlite_row_to_entry(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM mood_entries ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()
@@ -365,7 +377,7 @@ def _upsert_word(conn: sqlite3.Connection, item: MoodWord) -> None:
     )
 
 
-class MoodWordSyncAdapter:
+class MoodWordSyncAdapter(BaseSqliteSyncTableAdapter):
     """Standard LWW sync adapter for `mood_words`."""
 
     @property
@@ -416,6 +428,17 @@ class MoodWordSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _word_to_sync_row(_sqlite_row_to_word(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM mood_words ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()
@@ -555,7 +578,7 @@ def _upsert_factor(conn: sqlite3.Connection, item: MoodFactor) -> None:
     )
 
 
-class MoodFactorSyncAdapter:
+class MoodFactorSyncAdapter(BaseSqliteSyncTableAdapter):
     """Standard LWW sync adapter for `mood_factors`."""
 
     @property
@@ -606,6 +629,17 @@ class MoodFactorSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _factor_to_sync_row(_sqlite_row_to_factor(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM mood_factors ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()

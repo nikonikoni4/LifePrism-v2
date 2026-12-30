@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  Laptop,
   QrCode,
   RefreshCw,
   Smartphone,
@@ -13,7 +14,7 @@ import {
 } from 'lucide-react';
 import type { Results } from '@bridge/settings';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
-import { Panel, Row, Switch, Load, Modal, message } from './parts';
+import { Panel, Row, Switch, Load, Modal, message, useSettings } from './parts';
 import type { ShellProps } from './System';
 import { ProviderTransfer } from './ProviderTransfer';
 import { useSyncControl } from './useSyncControl';
@@ -88,6 +89,9 @@ export function Sync({ shell, update, busy }: ShellProps) {
   const [loading, setLoading] = useState(false);
   const [qr, setQR] = useState<{ image: Results['pair']; previous: string[] }>();
   const [target, setTarget] = useState<string>();
+  const device = useSettings('device');
+  const [deviceDraft, setDeviceDraft] = useState<string | null>(null);
+  const [deviceSavedNotice, setDeviceSavedNotice] = useState('');
 
   const ctrl = useSyncControl(address);
   const {
@@ -139,6 +143,28 @@ export function Sync({ shell, update, busy }: ShellProps) {
   }
 
   const canSync = Boolean(data?.enabled && hasPairedPeers && !loading && !busy && !testing);
+  const currentDeviceName = device.data?.device_name ?? '';
+  const editedDeviceName = deviceDraft ?? currentDeviceName;
+  const trimmedDeviceName = editedDeviceName.trim();
+  const deviceNameDirty =
+    Boolean(device.data) && trimmedDeviceName.length > 0 && trimmedDeviceName !== currentDeviceName;
+  const knownLabelByInstance = new Map(
+    (device.data?.known_devices ?? []).map((item) => [item.instance_id, item.resolved_label]),
+  );
+
+  async function saveDeviceName() {
+    if (!deviceNameDirty) return;
+    setDeviceSavedNotice('');
+    await run(async () => {
+      const updated = await requestSettings({
+        kind: 'setDeviceName',
+        data: { device_name: trimmedDeviceName },
+      });
+      setDeviceDraft(updated.device_name);
+      setDeviceSavedNotice('已保存本机设备名称');
+      await device.refetch();
+    });
+  }
 
   return (
     <>
@@ -193,6 +219,54 @@ export function Sync({ shell, update, busy }: ShellProps) {
           {problem}
         </p>
       )}
+
+      <Panel title="本机设备信息">
+        {device.error ? (
+          <Load error={device.error} />
+        ) : (
+          <Row
+            label="本机名称"
+            description={
+              device.data
+                ? `实例标识 ${device.data.instance_id} · 修改名称不影响配对关系与同步进度`
+                : '正在读取本机设备标识…'
+            }
+            icon={<Laptop />}
+          >
+            <div className="flex">
+              <input
+                type="text"
+                aria-label="本机设备名称"
+                maxLength={64}
+                disabled={!device.data || loading || busy}
+                value={editedDeviceName}
+                placeholder="输入本机名称"
+                onChange={(e) => {
+                  setDeviceDraft(e.target.value);
+                  setDeviceSavedNotice('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && deviceNameDirty && !loading && !busy) {
+                    e.preventDefault();
+                    void saveDeviceName();
+                  }
+                }}
+              />
+              <button
+                disabled={!deviceNameDirty || loading || busy}
+                onClick={() => void saveDeviceName()}
+              >
+                保存名称
+              </button>
+            </div>
+          </Row>
+        )}
+        {deviceSavedNotice && (
+          <p role="status" className="small green">
+            {deviceSavedNotice}
+          </p>
+        )}
+      </Panel>
 
       <Panel title="局域网同步">
         <Row
@@ -361,7 +435,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
               key={peer.peer_id}
               label={
                 <span className="flex" style={{ gap: 8 }}>
-                  <span>{peer.display_name}</span>
+                  <span>{knownLabelByInstance.get(peer.peer_instance_id) ?? peer.display_name}</span>
                   {peer.is_online && (
                     <span className="small green" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                       <i className="dot" />
@@ -419,7 +493,9 @@ export function Sync({ shell, update, busy }: ShellProps) {
               <Row
                 key={i}
                 label={e.device + ' · ' + (e.operation === 'pull' ? '手机拉取' : '手机推送')}
-                description={time(e.at)}
+                description={
+                  (e.channel === 's3' ? '对象存储 · ' : '局域网 · ') + time(e.at)
+                }
               >
                 {e.status >= 200 && e.status < 300 ? (
                   <span className="green">成功</span>

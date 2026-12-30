@@ -408,6 +408,7 @@ export const diaryConflictCopyResponseSchema = z.object({
   content_md: z.string(),
   content_hash: z.string(),
   source_device: z.string(),
+  source_device_label: z.string().nullable().optional(),
   source_updated_at: canonicalUtcSchema,
   resolved_at: canonicalUtcSchema.nullable(),
   is_resolved: z.boolean(),

@@ -14,12 +14,14 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
     public let maxBlobBytes: Int64
 
     private let fm = FileManager.default
+    private var isSnapshotPinnedInTx: ((SqliteDatabase, String) throws -> Bool)?
 
     public init(
         db: SqliteDatabase,
         sessionRootURL: URL,
         snapshots: LocalBlobStore,
-        maxBlobBytes: Int64 = SyncProtocolConstants.defaultMaxBlobBytes
+        maxBlobBytes: Int64 = SyncProtocolConstants.defaultMaxBlobBytes,
+        isSnapshotPinnedInTx: ((SqliteDatabase, String) throws -> Bool)? = nil
     ) throws {
         self.db = db
         self.sessionRootURL = sessionRootURL
@@ -27,8 +29,14 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
         self.conflictsDirURL = sessionRootURL.appendingPathComponent("conflicts", isDirectory: true)
         self.snapshots = snapshots
         self.maxBlobBytes = maxBlobBytes
+        self.isSnapshotPinnedInTx = isSnapshotPinnedInTx
         try fm.createDirectory(at: chatDirURL, withIntermediateDirectories: true)
         try fm.createDirectory(at: conflictsDirURL, withIntermediateDirectories: true)
+    }
+
+    /// Late-bind the narrow in-transaction snapshot upload pin check from AppContainer.
+    public func setSnapshotPinChecker(_ checker: ((SqliteDatabase, String) throws -> Bool)?) {
+        self.isSnapshotPinnedInTx = checker
     }
 
     public func liveFileURL(traceId: String) throws -> URL {
@@ -118,6 +126,48 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
         }
     }
 
+    public func validateJsonlFile(at stagedURL: URL) throws {
+        _ = try SessionJournal.parseProjection(fileURL: stagedURL, requireNonEmptyRuns: true)
+    }
+
+    public func validateStagedSnapshot(at stagedURL: URL, expectedSha256: String) throws {
+        let checked = try validateSha256(expectedSha256)
+        let targets: [(id: String, traceId: String)] = try db.inRead {
+            try db.queryAll(
+                "SELECT id, trace_id FROM chat_session_files WHERE sha256 = ? AND deleted_at IS NULL",
+                params: [.text(checked)]
+            ) { ($0.text(0), $0.text(1)) }
+        }
+        guard !targets.isEmpty else { return }
+        let projection = try SessionJournal.parseProjection(fileURL: stagedURL, requireNonEmptyRuns: true)
+        for t in targets {
+            guard utf8Equal(projection.sessionId, t.id), utf8Equal(projection.traceId, t.traceId) else {
+                throw SyncCoreError.validation(code: "INVALID_SESSION_SNAPSHOT", detail: "Session identity mismatch between manifest and JSONL")
+            }
+        }
+    }
+
+    public func receivedWithStatus(sha256: String) throws -> BlobInstallOutcome {
+        let checked = try validateSha256(sha256)
+        return try db.inTransaction {
+            let sids: [String] = try db.queryAll(
+                "SELECT id FROM chat_session_files WHERE sha256 = ? AND deleted_at IS NULL",
+                params: [.text(checked)]
+            ) { $0.text(0) }
+            guard !sids.isEmpty else { return .obsolete }
+            var anyDeferred = false
+            var anyInstalled = false
+            for sid in sids {
+                let outcome = try installWithStatusInTransaction(sessionId: sid)
+                if outcome == .deferred { anyDeferred = true }
+                else if outcome == .installed { anyInstalled = true }
+            }
+            if anyDeferred { return .deferred }
+            if anyInstalled { return .installed }
+            return .obsolete
+        }
+    }
+
     public func received(sha256: String) throws {
         let checked = try validateSha256(sha256)
         try db.inTransaction {
@@ -131,17 +181,68 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
         }
     }
 
-    /// Discard a newly downloaded snapshot that failed semantic validation unless it is already installed.
+    public func countRunningSessions() throws -> Int {
+        try db.inRead {
+            let count: Int64 = try db.queryOne(
+                """
+                SELECT COUNT(DISTINCT t.session_id) FROM chat_runs r
+                JOIN chat_turns t ON t.seq = r.turn_seq
+                WHERE r.state = 'running'
+                """
+            ) { $0.int64(0) } ?? 0
+            return Int(count)
+        }
+    }
+
+    /// Runtime-safe idempotent pending install reconciliation (NEVER calls offline `recover()`).
+    public func reconcilePendingInstallsOnline(
+        activeChatRunCount: (() -> Int)? = nil
+    ) -> (installed: Int, deferred: Int, failed: Int, runningCount: Int) {
+        let dbRunning = (try? countRunningSessions()) ?? 0
+        let liveRunning = activeChatRunCount?() ?? 0
+        let runningCount = max(dbRunning, liveRunning)
+
+        let pending: [String] = (try? db.inRead {
+            try db.queryAll(
+                """
+                SELECT f.id FROM chat_session_files f
+                LEFT JOIN chat_sessions s ON s.id = f.id
+                WHERE s.installed_sha IS NULL OR s.installed_sha <> f.sha256 OR f.deleted_at IS NOT NULL
+                """
+            ) { $0.text(0) }
+        }) ?? []
+
+        var installed = 0
+        var deferred = 0
+        var failed = 0
+        for sid in pending {
+            do {
+                let outcome: BlobInstallOutcome = try db.inTransaction {
+                    try installWithStatusInTransaction(sessionId: sid)
+                }
+                if outcome == .installed { installed += 1 }
+                else if outcome == .deferred { deferred += 1 }
+            } catch {
+                failed += 1
+            }
+        }
+        return (installed, deferred, failed, runningCount)
+    }
+
+    /// Discard a newly downloaded snapshot that failed semantic validation unless it is already installed or upload-pinned.
     public func discardUninstalledSnapshot(_ sha256: String) {
         guard let checked = try? validateSha256(sha256) else { return }
-        let isInstalled: Bool = (try? db.inRead {
-            try db.queryOne(
+        _ = try? db.inTransaction {
+            let isInstalled: Bool = try db.queryOne(
                 "SELECT 1 FROM chat_sessions WHERE installed_sha = ?",
                 params: [.text(checked)]
             ) { _ in true } ?? false
-        }) ?? false
-        guard !isInstalled else { return }
-        snapshots.deleteBlob(checked)
+            if isInstalled { return }
+            if let checker = isSnapshotPinnedInTx, try checker(db, checked) {
+                return
+            }
+            snapshots.deleteBlob(checked)
+        }
     }
 
     public func onSyncApplied(db: SqliteDatabase, changedKeysByTable: [String: Set<String>]) throws -> Bool {
@@ -155,8 +256,13 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
     }
 
     public func installInTransaction(sessionId: String) throws {
+        _ = try installWithStatusInTransaction(sessionId: sessionId)
+    }
+
+    @discardableResult
+    public func installWithStatusInTransaction(sessionId: String) throws -> BlobInstallOutcome {
         guard let row = try ChatSessionSyncAdapter.fetchManifest(db: db, sid: sessionId) else {
-            return
+            return .obsolete
         }
         let current: (traceId: String?, installedSha: String?)? = try db.queryOne(
             "SELECT trace_id, installed_sha FROM chat_sessions WHERE id = ?",
@@ -171,7 +277,7 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
             """,
             params: [.text(sessionId)]
         ) { _ in true } ?? false
-        if hasRunning { return }
+        if hasRunning { return .deferred }
 
         let oldURL: URL? = try current?.traceId.map { try liveFileURL(traceId: $0) }
         if row.isDeleted {
@@ -183,7 +289,7 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
             if let curSha = current?.installedSha {
                 try retireUnreferencedSnapshotInTransaction(sha: curSha)
             }
-            return
+            return .installed
         }
 
         guard case .string(let sha) = row.payloadValue(for: "sha256"),
@@ -194,15 +300,14 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
         }
 
         if let curSha = current?.installedSha, utf8Equal(curSha, sha) {
-            return
+            return .installed
         }
         guard try snapshots.hasVerified(sha, expectedSize: expectedSize) else {
-            return
+            return .deferred
         }
 
         let sourceURL = try snapshots.blobURL(for: sha)
-        let sourceData = try Data(contentsOf: sourceURL)
-        let projection = try SessionJournal.parseProjection(bytes: sourceData, requireNonEmptyRuns: true)
+        let projection = try SessionJournal.parseProjection(fileURL: sourceURL, requireNonEmptyRuns: true)
         guard utf8Equal(projection.sessionId, sessionId),
               utf8Equal(projection.traceId, manifestTraceId)
         else {
@@ -211,27 +316,27 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
 
         let targetURL = try liveFileURL(traceId: projection.traceId)
         if targetURL != oldURL && fm.fileExists(atPath: targetURL.path) {
-            let existingData = try Data(contentsOf: targetURL)
-            if !utf8Equal(sha256Hex(existingData), sha) {
+            let existingSha = try SessionJournal.sha256Hex(fileURL: targetURL)
+            if !utf8Equal(existingSha, sha) {
                 throw SyncCoreError.validation(code: "SESSION_FILE_CONFLICT", detail: "Target trace_id file is already owned by another session")
             }
         }
 
         if let oldURL = oldURL, fm.fileExists(atPath: oldURL.path) {
-            let oldData = try Data(contentsOf: oldURL)
-            if targetURL != oldURL || !SessionJournal.extends(oldData: oldData, newData: sourceData) {
+            if try targetURL != oldURL || !SessionJournal.extends(oldURL: oldURL, newURL: sourceURL) {
                 try archiveLiveFile(oldURL)
             }
         }
 
         try rebuildProjectionInTransaction(projection: projection, installedSha: sha)
-        try writeAtomically(data: sourceData, to: targetURL)
+        try SessionJournal.copyAtomically(from: sourceURL, to: targetURL, expectedSha256: sha)
         if let oldURL = oldURL, oldURL != targetURL {
             try? fm.removeItem(at: oldURL)
         }
         if let curSha = current?.installedSha {
             try retireUnreferencedSnapshotInTransaction(sha: curSha)
         }
+        return .installed
     }
 
     public func rebuildProjectionInTransaction(projection: ChatSessionProjection, installedSha: String) throws {
@@ -406,13 +511,12 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
 
     public func archiveLiveFile(_ fileURL: URL) throws {
         let stem = try validateCanonicalLowercaseUUID(fileURL.deletingPathExtension().lastPathComponent)
-        let data = try Data(contentsOf: fileURL)
-        let digest = sha256Hex(data)
+        let digest = try SessionJournal.sha256Hex(fileURL: fileURL)
         let dir = conflictsDirURL.appendingPathComponent(stem, isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent("\(digest).jsonl", isDirectory: false)
         if !fm.fileExists(atPath: dest.path) {
-            try writeAtomically(data: data, to: dest)
+            try SessionJournal.copyAtomically(from: fileURL, to: dest, expectedSha256: digest)
         }
     }
 
@@ -422,9 +526,11 @@ public final class SessionFilesManager: SqliteSyncPostHookProtocol, @unchecked S
             "SELECT 1 FROM chat_session_files WHERE sha256 = ? AND deleted_at IS NULL",
             params: [.text(sha)]
         ) { _ in true } ?? false
-        if !stillReferenced {
-            snapshots.deleteBlob(sha)
+        if stillReferenced { return }
+        if let checker = isSnapshotPinnedInTx, try checker(db, sha) {
+            return
         }
+        snapshots.deleteBlob(sha)
     }
 
     public func writeAtomically(data: Data, to targetURL: URL) throws {

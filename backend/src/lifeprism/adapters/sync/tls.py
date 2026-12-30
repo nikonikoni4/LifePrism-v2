@@ -860,3 +860,135 @@ def build_pinned_sync_client(
         trust_env=False,
         follow_redirects=False,
     )
+
+
+def _match_dns_wildcard(pattern: str, host: str) -> bool:
+    """RFC 6125 single-leftmost-label wildcard matching for X.509 SAN DNSName entries."""
+    pat = pattern.lower().rstrip(".")
+    target = host.lower().rstrip(".")
+    if "*" not in pat:
+        return pat == target
+    if not pat.startswith("*.") or pat.count("*") != 1:
+        return False
+    suffix = pat[1:]  # ".example.com"
+    if suffix.count(".") < 2:
+        # Reject overly broad wildcards like "*.com"
+        return False
+    if not target.endswith(suffix):
+        return False
+    leftmost = target[: -len(suffix)]
+    return bool(leftmost) and "." not in leftmost
+
+
+def _match_x509_san_host(cert: x509.Certificate, expected_host: str) -> bool:
+    """Verify expected_host matches an explicit SAN IPAddress or DNSName entry."""
+    clean_host = expected_host.strip().strip("[]").lower()
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return False
+
+    try:
+        ip_obj = ipaddress.ip_address(clean_host)
+    except ValueError:
+        ip_obj = None
+
+    if ip_obj is not None:
+        return any(san_ip == ip_obj for san_ip in san.get_values_for_type(x509.IPAddress))
+
+    return any(
+        _match_dns_wildcard(dns_name, clean_host)
+        for dns_name in san.get_values_for_type(x509.DNSName)
+    )
+
+
+def verify_s3_peer_certificate_der(
+    der_bytes: bytes,
+    *,
+    expected_host: str,
+    pinned_fingerprint: str,
+    clock: ClockPort | None = None,
+) -> None:
+    """Verify an S3 peer leaf certificate DER against SHA-256 pin, validity dates, and SAN host.
+
+    Called inside the exact TLS socket `connect()` BEFORE any signed HTTP request bytes are sent.
+    """
+    expected_fp = validate_sha256(pinned_fingerprint)
+    actual_fp = compute_cert_fingerprint_der(der_bytes)
+    if not hmac.compare_digest(str(actual_fp), str(expected_fp)):
+        raise DataIntegrityError(
+            f"S3 TLS certificate fingerprint mismatch: expected {expected_fp}, got {actual_fp}",
+            code="S3_TLS_PIN_MISMATCH",
+        )
+    try:
+        cert = x509.load_der_x509_certificate(der_bytes)
+    except ValueError as exc:
+        raise DataIntegrityError(
+            f"S3 peer presented malformed X.509 certificate: {exc}",
+            code="S3_TLS_CERT_INVALID",
+        ) from exc
+
+    now = clock.now_utc() if clock is not None else SystemClock().now_utc()
+    if now < cert.not_valid_before_utc:
+        raise DataIntegrityError(
+            f"S3 TLS certificate is not valid before {format_utc_us(cert.not_valid_before_utc)}",
+            code="S3_TLS_CERT_NOT_YET_VALID",
+        )
+    if now >= cert.not_valid_after_utc:
+        raise DataIntegrityError(
+            f"S3 TLS certificate expired at {format_utc_us(cert.not_valid_after_utc)}",
+            code="S3_TLS_CERT_EXPIRED",
+        )
+    if not _match_x509_san_host(cert, expected_host):
+        raise DataIntegrityError(
+            f"S3 TLS certificate SAN does not match expected host {expected_host!r}",
+            code="S3_TLS_HOSTNAME_MISMATCH",
+        )
+
+
+def create_s3_client_ssl_context(
+    *,
+    tls_mode: str,
+    ca_cert_pem: str | None = None,
+) -> tuple[ssl.SSLContext, int]:
+    """Create a hardened TLS 1.2+ SSLContext for S3 with SSLKEYLOGFILE explicitly disabled.
+
+    Returns (ssl_context, cert_reqs_int). All audited CERT_NONE / check_hostname handling for
+    self-signed pinned_sha256 stays strictly inside this module (`adapters/sync/tls.py`).
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.options |= ssl.OP_NO_COMPRESSION
+    # Explicitly ensure TLS session keys are NEVER written even if SSLKEYLOGFILE is set in env.
+    if hasattr(ctx, "keylog_filename"):
+        cast(Any, ctx).keylog_filename = None
+
+    if tls_mode == "system":
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = True
+        ctx.load_default_certs(ssl.Purpose.SERVER_AUTH)
+        return ctx, ssl.CERT_REQUIRED
+
+    if tls_mode == "custom_ca":
+        if not ca_cert_pem or "BEGIN CERTIFICATE" not in ca_cert_pem:
+            raise ValueError("custom_ca tls_mode requires valid PEM certificate data")
+        ctx.verify_mode = ssl.CERT_REQUIRED
+        ctx.check_hostname = True
+        ctx.load_verify_locations(cadata=ca_cert_pem)
+        return ctx, ssl.CERT_REQUIRED
+
+    if tls_mode == "pinned_sha256":
+        if ca_cert_pem is not None:
+            if "BEGIN CERTIFICATE" not in ca_cert_pem:
+                raise ValueError("ca_cert_pem must contain valid PEM certificate data")
+            ctx.verify_mode = ssl.CERT_REQUIRED
+            ctx.check_hostname = True
+            ctx.load_verify_locations(cadata=ca_cert_pem)
+            return ctx, ssl.CERT_REQUIRED
+        # Self-signed leaf pinning: CA chain check is replaced by pre-write DER SHA-256 +
+        # expiry + SAN host verification inside `verify_s3_peer_certificate_der`.
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        return ctx, ssl.CERT_NONE
+
+    raise ValueError(f"Unsupported S3 tls_mode: {tls_mode!r}")

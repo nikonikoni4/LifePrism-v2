@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import replace
 from typing import cast
 
 from lifeprism.contexts.media.domain import VALID_MEDIA_KINDS, MediaAttachment, MediaKind
+from lifeprism.infra.db import (
+    ActiveBlobRef,
+    BaseSqliteSyncTableAdapter,
+    BlobPartition,
+    make_blob_ref_version,
+)
 from lifeprism.shared import (
     InstanceId,
     Sha256Hex,
@@ -202,7 +208,7 @@ def _upsert_media(conn: sqlite3.Connection, item: MediaAttachment) -> None:
     )
 
 
-class MediaSyncAdapter:
+class MediaSyncAdapter(BaseSqliteSyncTableAdapter):
     """Standard LWW sync adapter & blob reference provider for `media_attachments`.
 
     Reference template for adding new syncable contexts: explicit SQL + domain validation +
@@ -266,6 +272,17 @@ class MediaSyncAdapter:
         finally:
             cur.close()
 
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM media_attachments ORDER BY id ASC")
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _attachment_to_sync_row(_sqlite_row_to_attachment(r))
+        finally:
+            cur.close()
+
     def validate_row(self, row: SyncRow) -> None:
         _sync_row_to_attachment(row)
 
@@ -301,6 +318,10 @@ class MediaSyncAdapter:
             changed_keys_by_table={"media_attachments": frozenset({merged_entity.id})},
         )
 
+    @property
+    def blob_partition(self) -> BlobPartition:
+        return "media"
+
     def active_blob_sizes(
         self,
         conn: sqlite3.Connection,
@@ -318,3 +339,96 @@ class MediaSyncAdapter:
             sha = validate_sha256(str(r["sha256"]))
             grouped.setdefault(sha, set()).add(int(r["size_bytes"]))
         return {sha: frozenset(sizes) for sha, sizes in grouped.items()}
+
+    def active_blob_refs(
+        self,
+        conn: sqlite3.Connection,
+    ) -> tuple[ActiveBlobRef, ...]:
+        rows = conn.execute(
+            """
+            SELECT id, sha256, size_bytes, updated_at, updated_by, sync_seq
+            FROM media_attachments
+            WHERE deleted_at IS NULL
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        return tuple(
+            ActiveBlobRef(
+                partition="media",
+                sha256=validate_sha256(str(r["sha256"])),
+                size_bytes=int(r["size_bytes"]),
+                owner_table="media_attachments",
+                owner_pk=str(r["id"]),
+                ref_version=make_blob_ref_version(
+                    owner_table="media_attachments",
+                    owner_pk=str(r["id"]),
+                    updated_at=str(r["updated_at"]),
+                    updated_by=str(r["updated_by"]),
+                    sha256=str(r["sha256"]),
+                    size_bytes=int(r["size_bytes"]),
+                ),
+                local_sync_seq=int(r["sync_seq"]),
+            )
+            for r in rows
+        )
+
+    def active_blob_refs_for_pks(
+        self,
+        conn: sqlite3.Connection,
+        pks: Iterable[str],
+    ) -> tuple[ActiveBlobRef, ...]:
+        unique = sorted(set(pks))
+        if not unique:
+            return ()
+        placeholders = ",".join("?" for _ in unique)
+        rows = conn.execute(
+            f"""
+            SELECT id, sha256, size_bytes, updated_at, updated_by, sync_seq
+            FROM media_attachments
+            WHERE deleted_at IS NULL AND id IN ({placeholders})
+            ORDER BY id ASC
+            """,  # noqa: S608
+            unique,
+        ).fetchall()
+        return tuple(
+            ActiveBlobRef(
+                partition="media",
+                sha256=validate_sha256(str(r["sha256"])),
+                size_bytes=int(r["size_bytes"]),
+                owner_table="media_attachments",
+                owner_pk=str(r["id"]),
+                ref_version=make_blob_ref_version(
+                    owner_table="media_attachments",
+                    owner_pk=str(r["id"]),
+                    updated_at=str(r["updated_at"]),
+                    updated_by=str(r["updated_by"]),
+                    sha256=str(r["sha256"]),
+                    size_bytes=int(r["size_bytes"]),
+                ),
+                local_sync_seq=int(r["sync_seq"]),
+            )
+            for r in rows
+        )
+
+    def extract_blob_refs_from_row(self, row: SyncRow) -> tuple[ActiveBlobRef, ...]:
+        if row.table != "media_attachments" or row.is_deleted:
+            return ()
+        item = _sync_row_to_attachment(row)
+        return (
+            ActiveBlobRef(
+                partition="media",
+                sha256=item.sha256,
+                size_bytes=item.size_bytes,
+                owner_table="media_attachments",
+                owner_pk=item.id,
+                ref_version=make_blob_ref_version(
+                    owner_table="media_attachments",
+                    owner_pk=item.id,
+                    updated_at=item.updated_at,
+                    updated_by=item.updated_by,
+                    sha256=item.sha256,
+                    size_bytes=item.size_bytes,
+                ),
+                local_sync_seq=item.sync_seq,
+            ),
+        )

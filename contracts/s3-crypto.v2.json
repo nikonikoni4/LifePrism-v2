@@ -1,0 +1,107 @@
+{
+  "contract_version": 2,
+  "vault_format": "lifeprism-s3-vault-v2",
+  "roster_format": "lifeprism-s3-roster-v2",
+  "sync_protocol_version": 3,
+  "sync_schema_version": 2,
+  "recovery_key": {
+    "entropy_bytes": 16,
+    "alphabet": "0123456789ABCDEFGHJKMNPQRSTVWXYZ",
+    "prefix": "LP2-",
+    "data_chars": 26,
+    "check_chars": 2,
+    "net_chars": 28,
+    "low_zero_padding_bits": 2,
+    "check_domain_prefix_ascii": "LP2-RK-CHK|",
+    "allowed_ascii_whitespace": [" ", "\t", "\r", "\n"],
+    "group_separator": "-",
+    "alias_fold_after_prefix_strip": {
+      "I": "1",
+      "L": "1",
+      "O": "0"
+    },
+    "forbidden_chars": ["U"]
+  },
+  "kdf": {
+    "alg": "argon2id",
+    "rfc": "RFC 9106",
+    "version": 19,
+    "passphrase_normalization": "NFKC",
+    "passphrase_trim": false,
+    "passphrase_absent_encoding": "empty_bytes",
+    "max_passphrase_utf8_bytes": 1024,
+    "pre_key_algorithm": "HMAC-SHA256(key=vault_salt_32b, msg=rk_16b || uint32_be(len(pass_utf8)) || pass_utf8)",
+    "defaults": {
+      "m_kib": 65536,
+      "t": 3,
+      "p": 1,
+      "dk_len": 32,
+      "salt_len": 32
+    },
+    "production_whitelist": {
+      "m_kib_min": 16384,
+      "m_kib_max": 262144,
+      "t_min": 1,
+      "t_max": 10,
+      "p_min": 1,
+      "p_max": 4,
+      "dk_len": 32,
+      "salt_len": 32
+    }
+  },
+  "vault_key_wrapping": {
+    "cipher": "AES-256-GCM",
+    "nonce_bytes": 12,
+    "ciphertext_bytes": 32,
+    "tag_bytes": 16,
+    "require_distinct_nonces_under_kek": true,
+    "aad_rdk_prefix_ascii": "LP2-WRAP|rdk|",
+    "aad_admin_prefix_ascii": "LP2-WRAP|admin|"
+  },
+  "hkdf_sha256_info": {
+    "obj_aead": "lp-v2:obj-aead",
+    "blob_aead": "lp-v2:blob-aead",
+    "blob_path_mac": "lp-v2:blob-path-mac"
+  },
+  "lpe2": {
+    "magic_ascii": "LPE2",
+    "endianness": "big",
+    "header_bytes": 50,
+    "tag_bytes": 16,
+    "sig_bytes": 64,
+    "min_envelope_bytes": 130,
+    "max_envelope_bytes": 20971520,
+    "max_plaintext_bytes": 16842752,
+    "max_rel_key_utf8_bytes": 65535,
+    "flags": {
+      "none": 0,
+      "zlib_rfc1950": 1
+    },
+    "signer_kinds": {
+      "admin": 1,
+      "device": 2
+    },
+    "aad_prefix_ascii": "LPE2-AAD|",
+    "sig_prefix_ascii": "LPE2-SIG|"
+  },
+  "lpb2": {
+    "magic_ascii": "LPB2",
+    "endianness": "big",
+    "header_bytes": 48,
+    "plain_chunk_size": 4194304,
+    "tag_bytes": 16,
+    "reserved_bytes": 8,
+    "max_blob_bytes": 536870912,
+    "empty_blob_chunks": 1,
+    "empty_blob_ciphertext_bytes": 64,
+    "aad_prefix_ascii": "LPB2-AAD|",
+    "blinded_path_template": "blobs/<hmac_sha256_hex_64>.lpb"
+  },
+  "trust_signatures": {
+    "cert_version": 1,
+    "cert_sig_prefix_ascii": "LP2-CERT|",
+    "handover_sig_prefix_ascii": "LP2-HANDOVER|",
+    "roster_rel_key": "device_roster.lpe",
+    "roster_archive_template": "rosters/gen-<20_digit_zero_padded>.lpe"
+  }
+}

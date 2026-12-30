@@ -12,7 +12,7 @@ from lifeprism.contexts.chat.infra.settings import (
     LocalChatSettingsStore,
     validate_agents_md,
 )
-from lifeprism.infra.db import Database
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter, Database
 from lifeprism.shared import (
     InstanceId,
     SyncRow,
@@ -82,7 +82,7 @@ def _archive(conn: sqlite3.Connection, row: SyncRow, next_seq: Callable[[], int]
     return key
 
 
-class AgentDocuments:
+class AgentDocuments(BaseSqliteSyncTableAdapter):
     table_name = TABLE
     apply_order = 61
 
@@ -190,6 +190,14 @@ class AgentDocuments:
                 require_identifier(target_peer_id, "target_peer_id"),
             ),
         )
+        try:
+            for row in cursor:
+                yield _row(row)
+        finally:
+            cursor.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cursor = conn.execute("SELECT * FROM agent_documents ORDER BY id ASC")
         try:
             for row in cursor:
                 yield _row(row)

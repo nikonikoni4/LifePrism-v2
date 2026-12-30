@@ -1,0 +1,38 @@
+{
+  "contract_version": 2,
+  "snapshot_meta_format": "lifeprism-s3-snapshot-meta-v2",
+  "snapshot_part_format": "lifeprism-s3-snapshot-part-v2",
+  "roster_format_v2": "lifeprism-s3-roster-v2",
+  "roster_format_v3": "lifeprism-s3-roster-v3",
+  "retire_ticket_version": 1,
+  "retire_ticket_sig_prefix_ascii": "LP2-RETIRE-TICKET|",
+  "handover_auth_version_v2": 2,
+  "limits": {
+    "meta_max_envelope_bytes": 4194304,
+    "part_soft_budget_bytes": 8388608,
+    "part_max_plain_bytes": 16842752,
+    "part_max_envelope_bytes": 20971520,
+    "max_parts": 512,
+    "max_total_plain_bytes": 536870912
+  },
+  "recovery_proof_kinds": [
+    "genesis_chain",
+    "snapshot_baseline"
+  ],
+  "frozen_head_proof_kinds": [
+    "manifest_ticket",
+    "genesis_chain",
+    "snapshot_baseline",
+    "legacy_v2"
+  ],
+  "covered_checkpoint_head_kinds": [
+    "none",
+    "manifest",
+    "final_checkpoint"
+  ],
+  "path_templates": {
+    "term_latest": "snapshots/terms/<primary_term>/latest.lpe",
+    "snapshot_meta": "snapshots/terms/<primary_term>/<snapshot_id>/meta.lpe",
+    "snapshot_part": "snapshots/terms/<primary_term>/<snapshot_id>/parts/<index_06d>.lpe"
+  }
+}

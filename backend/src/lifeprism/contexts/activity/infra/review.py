@@ -48,10 +48,10 @@ class ActivityReview:
             stamp = hlc_next(self.db.clock.now_utc(), old[0] if old else None)
             key = key or new_uuid7()
             conn.execute(
-                """INSERT INTO activity_categories(id,parent_id,name,color,enabled,created_at,updated_at,updated_by,sync_seq)
-                VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
+                """INSERT INTO activity_categories(id,parent_id,name,color,enabled,created_at,updated_at,updated_by,received_from_peer,sync_seq)
+                VALUES(?,?,?,?,?,?,?,?,NULL,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,
                 color=excluded.color,enabled=excluded.enabled,updated_at=excluded.updated_at,
-                updated_by=excluded.updated_by,sync_seq=excluded.sync_seq""",
+                updated_by=excluded.updated_by,received_from_peer=NULL,sync_seq=excluded.sync_seq""",
                 (
                     key,
                     parent,
@@ -63,6 +63,10 @@ class ActivityReview:
                     self.db.instance_id,
                     self.db.next_sync_seq(),
                 ),
+            )
+            conn.execute(
+                "DELETE FROM local_placeholder_seeds WHERE table_name='activity_categories' AND pk=?",
+                (key,),
             )
             return key
 
@@ -92,7 +96,7 @@ class ActivityReview:
             if target:
                 for row in refs:
                     conn.execute(
-                        """UPDATE activity_labels SET category_id=?,subcategory_id=?,updated_at=?,updated_by=?,sync_seq=? WHERE id=?""",
+                        """UPDATE activity_labels SET category_id=?,subcategory_id=?,updated_at=?,updated_by=?,received_from_peer=NULL,sync_seq=? WHERE id=?""",
                         (
                             target.category_id,
                             target.subcategory_id,
@@ -112,8 +116,12 @@ class ActivityReview:
                 ).fetchone()
                 now = hlc_next(self.db.clock.now_utc(), old[0])
                 conn.execute(
-                    "UPDATE activity_categories SET updated_at=?,deleted_at=?,updated_by=?,sync_seq=? WHERE id=?",
+                    "UPDATE activity_categories SET updated_at=?,deleted_at=?,updated_by=?,received_from_peer=NULL,sync_seq=? WHERE id=?",
                     (now, now, self.db.instance_id, self.db.next_sync_seq(), cid),
+                )
+                conn.execute(
+                    "DELETE FROM local_placeholder_seeds WHERE table_name='activity_categories' AND pk=?",
+                    (cid,),
                 )
 
     def logs(

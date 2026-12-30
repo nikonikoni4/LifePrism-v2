@@ -663,3 +663,84 @@ public extension StaleVersionContext {
         return try? CustomRecord.fromSyncRow(syncRow)
     }
 }
+
+public enum RecordDependencyCheckStatus: Sendable, Equatable {
+    case ok
+    case missingType
+    case staleTypeSchema
+    case invalidFieldValue
+    case sourceKindMismatch
+}
+
+public struct RecordDependencyCheckResult: Sendable, Equatable {
+    public let status: RecordDependencyCheckStatus
+    public let detail: String
+    public let quarantine: Bool
+
+    public init(status: RecordDependencyCheckStatus, detail: String = "", quarantine: Bool = false) {
+        self.status = status
+        self.detail = detail
+        self.quarantine = quarantine
+    }
+}
+
+/// Classifies sync field dependency status without mislabeling bad values as stale schema.
+/// Mirrors Python `classify_record_dependency` 1:1.
+public func classifyRecordDependency(
+    entry: CustomRecord,
+    schema: CustomRecordType?,
+    localTypeRow: SyncRow? = nil,
+    requiredHint: RecordTypeDependencyHint? = nil
+) -> RecordDependencyCheckResult {
+    guard let schema = schema else {
+        return RecordDependencyCheckResult(
+            status: .missingType,
+            detail: "未知的记录类型",
+            quarantine: false
+        )
+    }
+    guard schema.sourceKind == entry.sourceKind else {
+        return RecordDependencyCheckResult(
+            status: .sourceKindMismatch,
+            detail: "来源不匹配",
+            quarantine: true
+        )
+    }
+
+    let definitions = Dictionary(uniqueKeysWithValues: schema.fields.map { ($0.fieldKey, $0) })
+    var unknownKeys: [String] = []
+    for key in entry.fields.keys.sorted(by: utf8LessThan) {
+        guard let value = entry.fields[key] else { continue }
+        if let def = definitions[key] {
+            if !def.accepts(value) {
+                return RecordDependencyCheckResult(
+                    status: .invalidFieldValue,
+                    detail: "字段值与类型不匹配 \(key)",
+                    quarantine: true
+                )
+            }
+        } else {
+            unknownKeys.append(key)
+        }
+    }
+
+    if let firstMissing = unknownKeys.first {
+        if let hint = requiredHint,
+           let typeRow = localTypeRow,
+           lwwTypeVersionReached(localTypeRow: typeRow, hint: hint)
+        {
+            return RecordDependencyCheckResult(
+                status: .staleTypeSchema,
+                detail: "类型定义已达到声明版本但仍缺少字段 \(firstMissing)",
+                quarantine: true
+            )
+        }
+        return RecordDependencyCheckResult(
+            status: .staleTypeSchema,
+            detail: "等待新版类型定义补齐字段 \(firstMissing)",
+            quarantine: false
+        )
+    }
+
+    return RecordDependencyCheckResult(status: .ok)
+}

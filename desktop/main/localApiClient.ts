@@ -405,6 +405,8 @@ export class LocalApiClient {
       runClassification: ['POST', 'settings/classification/run'],
       retryClassification: ['POST', 'settings/classification/retry'],
       storage: ['GET', 'settings/storage'],
+      device: ['GET', 'sync/device'],
+      setDeviceName: ['PUT', 'sync/device'],
       host: ['GET', 'sync/host-info'],
       network: ['POST', 'sync/refresh-network'],
       peers: ['GET', 'sync/pairing/peers'],

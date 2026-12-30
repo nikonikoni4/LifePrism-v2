@@ -147,7 +147,8 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
             targetPeerId: clientInstanceId,
             upperSeq: upperSeq,
             maxBytes: effectiveMax,
-            hardLimitBytes: pullHardLimitBytes
+            hardLimitBytes: pullHardLimitBytes,
+            publishRole: .windowsPrimary
         )
         if callNum == 1, let hook = afterFirstPullHook {
             try hook()
@@ -179,7 +180,17 @@ private final class InMemoryPeerTransport: SyncTransportProtocol, @unchecked Sen
 
     func pushChanges(_ batch: SyncChangesBatch) async throws -> PushAck {
         let callNum = recordPushBatch()
-        let res = try host.syncStore.applyBatch(batch, advancePullCursor: false)
+        let pushCtx = try SyncApplyContext.forLanPush(
+            peerInstanceId: batch.fromInstanceId,
+            trustedRole: .mobileClient,
+            creationProofs: batch.creationProofs,
+            dependencyHints: batch.dependencyHints
+        )
+        let res = try host.syncStore.applyBatch(
+            batch,
+            advancePullCursor: false,
+            applyContext: pushCtx
+        )
         let acked = max(0, batch.maxSeq - partialAckDelta)
         let mutated = Int64(res.mutated) + underMutatedExtra
         let repull = firstPushRequiresRepull ? (callNum == 1) : (res.generatedLocalMerges > 0)

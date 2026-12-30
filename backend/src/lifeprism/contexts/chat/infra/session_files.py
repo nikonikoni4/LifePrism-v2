@@ -12,9 +12,9 @@ import logging
 import os
 import shutil
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import uuid4
 
 from lifeprism.contexts.chat.infra.projection import read_projection, rebuild
@@ -66,12 +66,31 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(fp, "sha256").hexdigest()
 
 
+SessionInstallOutcome = Literal["installed", "deferred", "obsolete"]
+
+
 class SessionFiles:
-    def __init__(self, db: Database, root: Path, store: Snapshots, max_bytes: int):
+    def __init__(
+        self,
+        db: Database,
+        root: Path,
+        store: Snapshots,
+        max_bytes: int,
+        *,
+        is_snapshot_pinned_in_tx: Callable[[sqlite3.Connection, str], bool] | None = None,
+    ):
         self.db = db
         self.root = root
         self.store = store
         self.max_bytes = max_bytes
+        self._is_snapshot_pinned_in_tx = is_snapshot_pinned_in_tx
+
+    def set_snapshot_pin_checker(
+        self,
+        checker: Callable[[sqlite3.Connection, str], bool] | None,
+    ) -> None:
+        """Late-bind the narrow in-transaction snapshot upload lease check from bootstrap."""
+        self._is_snapshot_pinned_in_tx = checker
 
     @property
     def folder(self) -> Path:
@@ -95,13 +114,16 @@ class SessionFiles:
 
     def _retire(self, conn: sqlite3.Connection, sha: str | None) -> None:
         # Only discard reproducible, unreferenced transfer copies. Conflict
-        # archives and live JSONL files have separate lifetimes.
+        # archives, active upload pins (wal_staging/wal/snapshot), and live JSONL
+        # files have separate lifetimes.
         if (
             not sha
             or conn.execute(
                 "SELECT 1 FROM chat_session_files WHERE sha256=? AND deleted_at IS NULL", (sha,)
             ).fetchone()
         ):
+            return
+        if self._is_snapshot_pinned_in_tx is not None and self._is_snapshot_pinned_in_tx(conn, sha):
             return
         try:
             self.store.path_for(validate_sha256(sha)).unlink(missing_ok=True)
@@ -153,10 +175,36 @@ class SessionFiles:
         if not dest.exists():
             _replace(path, dest)
 
-    def _install(self, conn: sqlite3.Connection, sid: str) -> None:
+    def validate_jsonl_file(self, staged_path: Path) -> None:
+        """Read-only JSONL syntax and projection check without assuming current manifest rows."""
+        _check_file(staged_path)
+        try:
+            read_projection(staged_path)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError) as exc:
+            raise ValidationError("Invalid session snapshot") from exc
+
+    def validate_staged_snapshot(self, staged_path: Path, sha: Sha256Hex) -> None:
+        """Read-only pre-validation of a staged snapshot before acquiring any commit permit."""
+        _check_file(staged_path)
+        with self.db.read() as conn:
+            targets = conn.execute(
+                "SELECT id, trace_id FROM chat_session_files WHERE sha256=? AND deleted_at IS NULL",
+                (str(sha),),
+            ).fetchall()
+        if not targets:
+            return
+        try:
+            projection = read_projection(staged_path)
+        except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError) as exc:
+            raise ValidationError("Invalid session snapshot") from exc
+        for row in targets:
+            if (projection.sid, projection.trace_id) != (str(row["id"]), str(row["trace_id"])):
+                raise ValidationError("Session identity mismatch")
+
+    def _install(self, conn: sqlite3.Connection, sid: str) -> SessionInstallOutcome:
         row = manifest(conn, sid)
         if row is None:
-            return
+            return "obsolete"
         current = conn.execute(
             "SELECT trace_id,installed_sha FROM chat_sessions WHERE id=?", (sid,)
         ).fetchone()
@@ -165,7 +213,7 @@ class SessionFiles:
             WHERE t.session_id=? AND r.state='running'""",
             (sid,),
         ).fetchone():
-            return
+            return "deferred"
         old = self.folder / (check_id(current[0]) + ".jsonl") if current and current[0] else None
         if row.is_deleted:
             if old and old.exists():
@@ -174,12 +222,12 @@ class SessionFiles:
             conn.execute("DELETE FROM chat_sessions WHERE id=?", (sid,))
             if current:
                 self._retire(conn, current[1])
-            return
+            return "installed"
         sha = validate_sha256(str(row.payload["sha256"]))
         if current and current[1] == sha:
-            return
+            return "installed"
         if not self.store.has_verified(sha, expected_size=int(str(row.payload["size_bytes"]))):
-            return
+            return "deferred"
         source = self.store.path_for(sha)
         _check_file(source)
         try:
@@ -203,6 +251,30 @@ class SessionFiles:
             old.unlink(missing_ok=True)
         if current:
             self._retire(conn, current[1])
+        return "installed"
+
+    def received_with_status(self, sha: Sha256Hex) -> SessionInstallOutcome:
+        """Install a received snapshot and return explicit installed/deferred/obsolete status."""
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                "SELECT id FROM chat_session_files WHERE sha256=? AND deleted_at IS NULL",
+                (sha,),
+            ).fetchall()
+            if not rows:
+                return "obsolete"
+            any_deferred = False
+            any_installed = False
+            for row in rows:
+                outcome = self._install(conn, str(row[0]))
+                if outcome == "deferred":
+                    any_deferred = True
+                elif outcome == "installed":
+                    any_installed = True
+            if any_deferred:
+                return "deferred"
+            if any_installed:
+                return "installed"
+            return "obsolete"
 
     def received(self, sha: Sha256Hex) -> None:
         with self.db.transaction() as conn:
@@ -211,15 +283,61 @@ class SessionFiles:
             ).fetchall():
                 self._install(conn, row[0])
 
-    def discard_uninstalled_snapshot(self, sha: Sha256Hex) -> None:
-        """Remove a newly finalized snapshot that failed semantic validation unless already installed."""
+    def count_running_sessions(self) -> int:
         with self.db.read() as conn:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT t.session_id) FROM chat_runs r JOIN chat_turns t ON t.seq=r.turn_seq WHERE r.state='running'"
+            ).fetchone()
+            return int(row[0]) if row is not None else 0
+
+    def reconcile_pending_installs_online(self) -> tuple[int, int, int, int]:
+        """Runtime-safe idempotent pending install reconciliation (NEVER invokes offline recover()).
+
+        Returns `(installed_count, deferred_count, failed_count, running_session_count)`.
+        """
+        running_count = self.count_running_sessions()
+        with self.db.read() as conn:
+            pending = [
+                str(r[0])
+                for r in conn.execute(
+                    """SELECT f.id FROM chat_session_files f
+                       LEFT JOIN chat_sessions s ON s.id = f.id
+                       WHERE s.installed_sha IS NULL OR s.installed_sha <> f.sha256
+                          OR f.deleted_at IS NOT NULL"""
+                ).fetchall()
+            ]
+        installed = 0
+        deferred = 0
+        failed = 0
+        for sid in pending:
+            try:
+                with self.db.transaction() as conn:
+                    outcome = self._install(conn, sid)
+                if outcome == "installed":
+                    installed += 1
+                elif outcome == "deferred":
+                    deferred += 1
+            except (OSError, ValidationError, ValueError):
+                failed += 1
+        return installed, deferred, failed, running_count
+
+    def discard_uninstalled_snapshot(self, sha: Sha256Hex) -> None:
+        """Remove a newly finalized snapshot that failed semantic validation unless installed or pinned.
+
+        Executes check + unlink inside a single SQLite write transaction so concurrent upload
+        pin registration cannot slip between check and deletion.
+        """
+        with self.db.transaction() as conn:
             if conn.execute("SELECT 1 FROM chat_sessions WHERE installed_sha=?", (sha,)).fetchone():
                 return
-        try:
-            self.store.path_for(sha).unlink(missing_ok=True)
-        except OSError:
-            _LOG.warning("Could not discard invalid session snapshot %s", sha)
+            if self._is_snapshot_pinned_in_tx is not None and self._is_snapshot_pinned_in_tx(
+                conn, str(sha)
+            ):
+                return
+            try:
+                self.store.path_for(sha).unlink(missing_ok=True)
+            except OSError:
+                _LOG.warning("Could not discard invalid session snapshot %s", sha)
 
     def on_sync_applied(self, changed_keys_by_table: Mapping[str, frozenset[str]]) -> bool:
         for sid in changed_keys_by_table.get(TABLE, ()):

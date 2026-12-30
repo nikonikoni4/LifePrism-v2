@@ -422,7 +422,7 @@
       "updated_by": "ios#000000000001"
     }
   },
-  "protocol_version": 2,
+  "protocol_version": 3,
   "sample_record_type_fields_json_fields": [
     {
       "active": true,

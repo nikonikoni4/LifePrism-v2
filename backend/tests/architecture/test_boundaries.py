@@ -30,6 +30,8 @@ FORBIDDEN_DOMAIN_PACKAGES = frozenset(
         "cryptography",
         "zeroconf",
         "importlib",
+        "botocore",
+        "boto3",
     }
 )
 FORBIDDEN_PURE_LAYER_PACKAGES = frozenset(
@@ -53,6 +55,8 @@ FORBIDDEN_PURE_LAYER_PACKAGES = frozenset(
         "cryptography",
         "httpcore",
         "uvicorn",
+        "botocore",
+        "boto3",
     }
 )
 FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
@@ -75,6 +79,8 @@ FORBIDDEN_CONTEXT_INFRA_PACKAGES = frozenset(
         "openai",
         "litellm",
         "sqlalchemy",
+        "botocore",
+        "boto3",
     }
 )
 FORBIDDEN_ADAPTER_DB_PACKAGES = frozenset({"sqlite3", "aiosqlite", "sqlalchemy"})
@@ -95,6 +101,7 @@ LLM_ALLOWED_PREFIXES = (
     "lifeprism.adapters.agent",
     "lifeprism.bootstrap",
 )
+BOTOCORE_ALLOWED_PREFIXES = ("lifeprism.adapters.sync",)
 # Tables explicitly scoped to a single local device (never synced across Windows <-> iOS).
 LOCAL_ONLY_TABLES = frozenset(
     {
@@ -103,6 +110,25 @@ LOCAL_ONLY_TABLES = frozenset(
         "local_meta",
         "sync_peer_cursors",
         "sync_paired_peers",
+        "sync_known_devices",
+        "sync_inbound_watermarks",
+        "mobile_type_creations",
+        "accepted_mobile_type_creations",
+        "local_placeholder_seeds",
+        "sync_deferred_rows",
+        "sync_publish_outbox",
+        "s3_sync_state",
+        "s3_roster_checkpoints",
+        "s3_device_cursors",
+        "s3_outbox_commits",
+        "s3_blob_tasks",
+        "s3_blob_pins",
+        "s3_uploaded_blobs",
+        "s3_backup_verifications",
+        "s3_restore_state",
+        "s3_snapshot_state",
+        "s3_snapshot_publish_intents",
+        "s3_handover_intents",
         "diary_file_mirror_state",
         "diary_mirror_outbox",
         "screen_captures",
@@ -781,7 +807,7 @@ def _check_module_source(
             ):
                 violations.append(f"{mod_name} must not import {imp!r}")
 
-    # 5. infra.llm isolation (segment-aware prefix matching)
+    # 5. infra.llm and botocore isolation (segment-aware prefix matching)
     for imp in imports:
         if _matches_prefix(imp, "myagent") and not _matches_prefix(
             mod_name, "lifeprism.adapters.agent"
@@ -791,6 +817,13 @@ def _check_module_source(
             mod_name, LLM_ALLOWED_PREFIXES
         ):
             violations.append(f"{mod_name} is not allowed to import {imp!r}")
+        if _top_package(imp) in {"botocore", "boto3"} and not _matches_any_prefix(
+            mod_name, BOTOCORE_ALLOWED_PREFIXES
+        ):
+            violations.append(
+                f"{mod_name} is not allowed to import AWS/S3 SDK package {imp!r} "
+                f"(only lifeprism.adapters.sync.* may import botocore)"
+            )
 
     # 6. Top-layer adapters/ must stay thin: zero direct SQLite/ORM, zero context infra,
     # strict peer independence between adapters.http and adapters.sync, and security AST guards.
@@ -1437,3 +1470,80 @@ def test_openapi_time_fields_declare_explicit_format_or_unit(tmp_path: Path) -> 
     assert not missing, "OpenAPI time/date fields missing format/x-unit metadata:\n" + "\n".join(
         missing
     )
+
+
+def test_botocore_global_allowlist_and_negative_samples() -> None:
+    """Only lifeprism.adapters.sync.* may import botocore/boto3 anywhere in the backend."""
+    forbidden_modules = (
+        "lifeprism.infra.storage",
+        "lifeprism.contexts.sync.domain.s3_trust",
+        "lifeprism.contexts.sync.infra.store",
+        "lifeprism.bootstrap.container",
+        "lifeprism.adapters.http.sync_routes",
+        "lifeprism.shared.util",
+        "lifeprism.runtime.runner",
+    )
+    for mod in forbidden_modules:
+        v1 = _check_module_source(mod, "import botocore.session\n")
+        assert any("botocore" in err for err in v1), f"Expected botocore rejection for {mod}"
+        v2 = _check_module_source(mod, "from boto3 import client\n")
+        assert any("boto3" in err for err in v2), f"Expected boto3 rejection for {mod}"
+
+    # Positive control: adapters.sync is explicitly allowed to import botocore.
+    allowed = _check_module_source("lifeprism.adapters.sync.s3_client", "import botocore.session\n")
+    assert not any("botocore" in err for err in allowed), f"Unexpected violation: {allowed}"
+
+
+def test_s3_credentials_redacted_and_packaging_resources_present() -> None:
+    """Verify S3 credential redaction, HTTPS-only baseline, and bundled botocore S3 model + CA."""
+    import ssl
+    from typing import Any, cast
+
+    import botocore.loaders  # type: ignore[import-untyped]
+    import pytest
+
+    from lifeprism.contexts.sync.domain.s3_models import S3Config, S3Credentials
+    from lifeprism.shared import ValidationError
+
+    sample_ak = "AKIA_" + "SAMPLE_ID"
+    sample_sk = "SK_" + "SAMPLE_VALUE_999"
+    creds = S3Credentials(access_key_id=sample_ak, secret_access_key=sample_sk)
+    assert sample_ak not in repr(creds)
+    assert sample_sk not in repr(creds)
+    assert sample_ak not in str(creds)
+    assert sample_sk not in str(creds)
+
+    with pytest.raises(ValidationError) as exc_info:
+        S3Config(endpoint="http://s3.example.com", region="us-east-1", bucket="lifeprism-test")
+    assert exc_info.value.code == "S3_TLS_REQUIRED"
+
+    # Bundled botocore S3 service-2 model must load strictly from BUILTIN_DATA_PATH.
+    loader_cls: Any = botocore.loaders.Loader
+    loader: Any = loader_cls(
+        extra_search_paths=[loader_cls.BUILTIN_DATA_PATH],
+        include_default_search_paths=False,
+    )
+    model = cast(dict[str, Any], loader.load_service_model("s3", "service-2"))
+    assert model["metadata"]["serviceId"] == "S3"
+    assert "PutObject" in model["operations"]
+    assert "CompleteMultipartUpload" in model["operations"]
+
+    # System CA trust store must load non-empty roots cleanly.
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    stats = ctx.cert_store_stats()
+    assert stats["x509_ca"] > 0 or stats["x509"] > 0
+
+
+def test_object_sync_engine_never_calls_delete_object() -> None:
+    """Phase 3-5 zero-history-delete boundary: ObjectSyncEngine & state store must never invoke delete_object."""
+    targets = (
+        SRC_ROOT / "contexts" / "sync" / "application" / "object_engine.py",
+        SRC_ROOT / "contexts" / "sync" / "infra" / "s3_state_store.py",
+    )
+    violations: list[str] = []
+    for path in targets:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "delete_object":
+                violations.append(f"{path.name}:{node.lineno} references forbidden .delete_object")
+    assert not violations, "Zero-history-delete boundary violated:\n" + "\n".join(violations)

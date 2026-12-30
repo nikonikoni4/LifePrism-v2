@@ -256,7 +256,7 @@ export const DiaryConflictDrawer: React.FC<DiaryConflictDrawerProps> = ({
                             : 'bg-[#F5F2EA] text-[#665D53] border-[#DDD3BF]'
                         }`}
                       >
-                        副本 #{idx + 1} · {copy.source_device}
+                        副本 #{idx + 1} · {copy.source_device_label || copy.source_device}
                       </button>
                     ))}
                   </div>
@@ -276,7 +276,7 @@ export const DiaryConflictDrawer: React.FC<DiaryConflictDrawerProps> = ({
                       <div className="flex items-center justify-between text-xs text-[#7A6B56]">
                         <span className="font-medium">冲突副本全文</span>
                         <span className="font-mono text-[11px]">
-                          {activeCopy.source_device} ·{' '}
+                          {activeCopy.source_device_label || activeCopy.source_device} ·{' '}
                           {formatLocalDateTime(activeCopy.source_updated_at, { seconds: true }) ||
                             activeCopy.source_updated_at}
                         </span>

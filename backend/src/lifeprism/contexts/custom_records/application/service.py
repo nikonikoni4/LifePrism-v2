@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Protocol
 
 from lifeprism.contexts.custom_records.domain.model import (
@@ -38,8 +38,9 @@ class Repository(Protocol):
         end_time: str | None = None,
     ) -> list[SyncRow]: ...
     def has_entries(self, key: str) -> bool: ...
+    def is_restoring(self) -> bool: ...
     def get(self, table: Table, key: str) -> SyncRow | None: ...
-    def save(self, row: SyncRow) -> SyncRow: ...
+    def save(self, row: SyncRow, *, mark_placeholder: bool = False) -> SyncRow: ...
 
 
 class Attachment(Protocol):
@@ -68,12 +69,15 @@ class RecordsService:
         clock: ClockPort,
         instance: InstanceId,
         media: Media,
+        *,
+        on_type_saved: Callable[[str], None] | None = None,
     ) -> None:
         self._repo = repo
         self._uow = uow
         self._clock = clock
         self._instance = instance
         self._media = media
+        self._on_type_saved = on_type_saved
 
     def lookup(self, table: Table, key: str) -> SyncRow | None:
         row = self._repo.get(table, key)
@@ -88,12 +92,14 @@ class RecordsService:
             return self._repo.types()
         with self._uow.transaction():
             # A tombstone counts as seeded: deleting the starter type is permanent.
-            if self._repo.get(TYPES, "quick-note") is None:
+            # Never create local starter placeholders while restoring a backup.
+            if not self._repo.is_restoring() and self._repo.get(TYPES, "quick-note") is None:
                 self._write(
                     TYPES,
                     "quick-note",
                     RecordType("随手记", "", "NotebookPen", "#437765", "manual", False, 0, ()),
                     None,
+                    mark_placeholder=True,
                 )
             return self._repo.types()
 
@@ -131,6 +137,7 @@ class RecordsService:
         old: SyncRow | None,
         *,
         delete: bool = False,
+        mark_placeholder: bool = False,
     ) -> SyncRow:
         now = hlc_next(self._clock.now_utc(), old.updated_at if old else None)
         row = SyncRow(
@@ -153,7 +160,7 @@ class RecordsService:
                     "请缩小字段或正文后重新保存。删除会保留原内容, 无法保证恢复同步。",
                     code="RECORD_SYNC_PAYLOAD_TOO_LARGE",
                 )
-        return self._repo.save(row)
+        return self._repo.save(row, mark_placeholder=mark_placeholder)
 
     def save_type(self, key: str, item: RecordType, expected: ExpectedVersion) -> SyncRow:
         with self._uow.transaction():
@@ -172,7 +179,10 @@ class RecordsService:
                     ),
                     "已有同名类型",
                 )
-            return self._write(TYPES, key, item, old)
+            saved = self._write(TYPES, key, item, old)
+        if self._on_type_saved is not None:
+            self._on_type_saved(key)
+        return saved
 
     def save_entry(
         self,

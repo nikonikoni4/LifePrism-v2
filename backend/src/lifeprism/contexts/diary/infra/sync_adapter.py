@@ -12,6 +12,7 @@ from lifeprism.contexts.diary.domain import (
     merge_diary,
 )
 from lifeprism.contexts.diary.infra.sqlite_diary_repo import enqueue_mirror_reconcile_on_conn
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter
 from lifeprism.shared import (
     ClockPort,
     InstanceId,
@@ -314,7 +315,7 @@ def _upsert_conflict(conn: sqlite3.Connection, row: DiaryConflictCopy) -> None:
     )
 
 
-class DiarySyncAdapter:
+class DiarySyncAdapter(BaseSqliteSyncTableAdapter):
     """Explicit-SQL DVV sync adapter for `diary` (special-case DVV + conflict copy creation)."""
 
     def __init__(
@@ -374,6 +375,17 @@ class DiarySyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _entry_to_sync_row(_sqlite_row_to_entry(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM diary ORDER BY date ASC")
         try:
             while True:
                 r = cur.fetchone()
@@ -449,7 +461,7 @@ class DiarySyncAdapter:
         )
 
 
-class DiaryConflictSyncAdapter:
+class DiaryConflictSyncAdapter(BaseSqliteSyncTableAdapter):
     """Explicit-SQL LWW sync adapter for `diary_conflict_copies` (reuses shared merge_lww_row)."""
 
     @property
@@ -500,6 +512,17 @@ class DiaryConflictSyncAdapter:
             """,
             (checked_since, checked_upper, peer_str),
         )
+        try:
+            while True:
+                r = cur.fetchone()
+                if r is None:
+                    break
+                yield _conflict_to_sync_row(_sqlite_row_to_conflict(r))
+        finally:
+            cur.close()
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        cur = conn.execute("SELECT * FROM diary_conflict_copies ORDER BY id ASC")
         try:
             while True:
                 r = cur.fetchone()

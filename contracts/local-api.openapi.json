@@ -2080,6 +2080,42 @@
         "title": "Destination",
         "type": "object"
       },
+      "DeviceIdentityResponse": {
+        "properties": {
+          "device_name": {
+            "title": "Device Name",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "known_devices": {
+            "items": {
+              "$ref": "#/components/schemas/KnownDeviceResponse"
+            },
+            "title": "Known Devices",
+            "type": "array"
+          },
+          "platform": {
+            "enum": [
+              "windows",
+              "ios",
+              "unknown"
+            ],
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "device_name",
+          "platform",
+          "known_devices"
+        ],
+        "title": "DeviceIdentityResponse",
+        "type": "object"
+      },
       "DiaryConflictResponse": {
         "properties": {
           "content_hash": {
@@ -2129,6 +2165,17 @@
           "source_device": {
             "title": "Source Device",
             "type": "string"
+          },
+          "source_device_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Device Label"
           },
           "source_updated_at": {
             "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
@@ -2994,6 +3041,67 @@
           "mirror_errors"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "KnownDeviceResponse": {
+        "properties": {
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "last_seen_at": {
+            "anyOf": [
+              {
+                "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+                "format": "date-time",
+                "type": "string",
+                "x-timezone": "UTC"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Seen At"
+          },
+          "platform": {
+            "enum": [
+              "windows",
+              "ios",
+              "unknown"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "resolved_label": {
+            "title": "Resolved Label",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "updated_at": {
+            "description": "Canonical 27-char UTC timestamp (YYYY-MM-DDTHH:MM:SS.ffffffZ).",
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string",
+            "x-timezone": "UTC"
+          }
+        },
+        "required": [
+          "scope",
+          "instance_id",
+          "display_name",
+          "resolved_label",
+          "platform",
+          "last_seen_at",
+          "updated_at"
+        ],
+        "title": "KnownDeviceResponse",
         "type": "object"
       },
       "ManualLabel": {
@@ -5256,9 +5364,40 @@
             "type": "string",
             "x-timezone": "UTC"
           },
+          "channel": {
+            "default": "lan",
+            "enum": [
+              "lan",
+              "s3"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
           "device": {
             "title": "Device",
             "type": "string"
+          },
+          "device_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Id"
+          },
+          "device_name_snapshot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device Name Snapshot"
           },
           "operation": {
             "title": "Operation",
@@ -6053,6 +6192,22 @@
           }
         },
         "title": "UpdateCoreValueRequest",
+        "type": "object"
+      },
+      "UpdateDeviceNameRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "device_name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Device Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_name"
+        ],
+        "title": "UpdateDeviceNameRequest",
         "type": "object"
       },
       "UpdateScenarioRequest": {
@@ -10060,6 +10215,66 @@
         "summary": "Storage Usage",
         "tags": [
           "settings"
+        ]
+      }
+    },
+    "/api/v1/sync/device": {
+      "get": {
+        "operationId": "get_sync_device_api_v1_sync_device_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceIdentityResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Sync Device",
+        "tags": [
+          "sync-pairing-admin"
+        ]
+      },
+      "put": {
+        "operationId": "update_sync_device_api_v1_sync_device_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateDeviceNameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceIdentityResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Sync Device",
+        "tags": [
+          "sync-pairing-admin"
         ]
       }
     },

@@ -7,8 +7,14 @@ from typing import Literal
 
 from lifeprism.shared import (
     MAX_SYNC_WIRE_BYTES,
+    VALID_DEFERRED_REASON_CODES,
+    VALID_SYNC_ROLES,
+    DeferredReasonCode,
     InstanceId,
+    MobileTypeCreationProof,
+    RecordTypeDependencyHint,
     Sha256Hex,
+    SyncRole,
     SyncRow,
     UtcTimestamp,
     parse_utc_us,
@@ -17,8 +23,13 @@ from lifeprism.shared import (
     validate_sha256,
 )
 
-SYNC_PROTOCOL_VERSION = 2
+SYNC_PROTOCOL_VERSION = 3
 SYNC_PROTOCOL_HEADER = "X-LifePrism-Sync-Protocol"
+SYNC_SESSION_HEADER = "X-LifePrism-Sync-Session"
+SYNC_LEASE_GEN_HEADER = "X-LifePrism-Sync-Lease-Gen"
+DEFAULT_LAN_SESSION_TTL_SECONDS = 60.0
+MIN_LAN_SESSION_TTL_SECONDS = 10.0
+MAX_LAN_SESSION_TTL_SECONDS = 300.0
 # 14-char service name (<= 15-char RFC 6335 / Apple Bonjour limit).
 MDNS_SERVICE_TYPE = "_lifeprism-sync._tcp.local."
 MAX_SYNC_ROUNDS = 16
@@ -38,6 +49,130 @@ SyncStopReason = Literal["converged", "pull_page_limit", "push_page_limit", "rou
 _VALID_STOP_REASONS: frozenset[str] = frozenset(
     {"converged", "pull_page_limit", "push_page_limit", "round_limit"}
 )
+OutboxPriority = Literal["interactive", "background_activity", "merge", "lan_relay"]
+VALID_OUTBOX_PRIORITIES: frozenset[str] = frozenset(
+    {"interactive", "background_activity", "merge", "lan_relay"}
+)
+DeferredRowStatus = Literal["pending", "resolved", "quarantined"]
+VALID_DEFERRED_STATUSES: frozenset[str] = frozenset({"pending", "resolved", "quarantined"})
+
+
+@dataclass(frozen=True, slots=True)
+class LanSyncSessionLease:
+    """Explicit generation-fenced LAN sync session lease granted by SyncCoordinator."""
+
+    session_id: str
+    peer_instance_id: InstanceId
+    lease_generation: int
+    expires_at: UtcTimestamp
+    ttl_seconds: float
+
+    def __post_init__(self) -> None:
+        require_identifier(self.session_id, "session_id")
+        require_identifier(str(self.peer_instance_id), "peer_instance_id")
+        if isinstance(self.lease_generation, bool) or self.lease_generation < 1:
+            raise ValueError(f"lease_generation must be int >= 1, got {self.lease_generation!r}")
+        parse_utc_us(self.expires_at)
+        if self.ttl_seconds <= 0:
+            raise ValueError(f"ttl_seconds must be > 0, got {self.ttl_seconds!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class S3LeaseToken:
+    """Exclusive S3 channel lease token granted by SyncCoordinator."""
+
+    owner_id: str
+    lease_generation: int
+
+    def __post_init__(self) -> None:
+        require_identifier(self.owner_id, "owner_id")
+        if isinstance(self.lease_generation, bool) or self.lease_generation < 1:
+            raise ValueError(f"lease_generation must be int >= 1, got {self.lease_generation!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class SyncInboundWatermark:
+    """Per-(source_scope, source_actor_id) dual inbound watermark separating receipt from resolution."""
+
+    source_scope: str
+    source_actor_id: str
+    received_through_seq: int = 0
+    resolved_through_seq: int = 0
+    updated_at: UtcTimestamp | None = None
+
+    def __post_init__(self) -> None:
+        require_identifier(self.source_scope, "source_scope")
+        require_identifier(self.source_actor_id, "source_actor_id")
+        require_sqlite_non_neg_int(self.received_through_seq, "received_through_seq")
+        require_sqlite_non_neg_int(self.resolved_through_seq, "resolved_through_seq")
+        if self.resolved_through_seq > self.received_through_seq:
+            raise ValueError(
+                f"resolved_through_seq ({self.resolved_through_seq}) > "
+                f"received_through_seq ({self.received_through_seq})"
+            )
+        if self.updated_at is not None:
+            parse_utc_us(self.updated_at)
+
+
+@dataclass(frozen=True, slots=True)
+class SyncDeferredRow:
+    """Immutable persisted entry in local-only `sync_deferred_rows`."""
+
+    deferred_id: str
+    source_scope: str
+    source_actor_id: str
+    commit_id: str | None
+    table_name: str
+    pk: str
+    row_sync_seq: int
+    trusted_role: SyncRole
+    channel_peer_id: InstanceId
+    depends_on_table: str
+    depends_on_pk: str
+    reason_code: DeferredReasonCode
+    status: DeferredRowStatus
+    last_error: str | None
+    created_at: UtcTimestamp
+    updated_at: UtcTimestamp
+
+    def __post_init__(self) -> None:
+        require_identifier(self.deferred_id, "deferred_id")
+        require_identifier(self.source_scope, "source_scope")
+        require_identifier(self.source_actor_id, "source_actor_id")
+        require_identifier(self.table_name, "table_name")
+        require_identifier(self.pk, "pk")
+        if require_sqlite_non_neg_int(self.row_sync_seq, "row_sync_seq") < 1:
+            raise ValueError("row_sync_seq must be >= 1")
+        if self.trusted_role not in VALID_SYNC_ROLES:
+            raise ValueError(f"Invalid trusted_role: {self.trusted_role!r}")
+        if self.reason_code not in VALID_DEFERRED_REASON_CODES:
+            raise ValueError(f"Invalid reason_code: {self.reason_code!r}")
+        if self.status not in VALID_DEFERRED_STATUSES:
+            raise ValueError(f"Invalid status: {self.status!r}")
+        parse_utc_us(self.created_at)
+        parse_utc_us(self.updated_at)
+
+
+@dataclass(frozen=True, slots=True)
+class SyncPublishOutboxItem:
+    """Versioned per-destination pending publish item."""
+
+    destination_key: str
+    table_name: str
+    pk: str
+    sync_seq: int
+    priority: OutboxPriority
+    created_at: UtcTimestamp
+
+    def __post_init__(self) -> None:
+        require_identifier(self.destination_key, "destination_key")
+        require_identifier(self.table_name, "table_name")
+        require_identifier(self.pk, "pk")
+        if require_sqlite_non_neg_int(self.sync_seq, "sync_seq") < 1:
+            raise ValueError("sync_seq must be >= 1")
+        if self.priority not in VALID_OUTBOX_PRIORITIES:
+            raise ValueError(f"Invalid outbox priority: {self.priority!r}")
+        parse_utc_us(self.created_at)
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,6 +258,8 @@ class SyncChangesBatch:
     from_instance_id: InstanceId
     max_seq: int
     tables: Mapping[str, tuple[SyncRow, ...]] = MappingProxyType({})
+    creation_proofs: tuple[MobileTypeCreationProof, ...] = ()
+    dependency_hints: tuple[RecordTypeDependencyHint, ...] = ()
     encoded_wire_bytes: bytes | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -152,6 +289,31 @@ class SyncChangesBatch:
             if rows:
                 normalized[table_name] = rows
         object.__setattr__(self, "tables", MappingProxyType(normalized))
+
+        seen_proofs: set[str] = set()
+        cleaned_proofs: list[MobileTypeCreationProof] = []
+        for proof in self.creation_proofs:
+            if proof.type_pk in seen_proofs:
+                raise ValueError(
+                    f"Duplicate creation_proof type_pk in SyncChangesBatch: {proof.type_pk!r}"
+                )
+            seen_proofs.add(proof.type_pk)
+            cleaned_proofs.append(proof)
+        cleaned_proofs.sort(key=lambda p: p.type_pk.encode("utf-8"))
+        object.__setattr__(self, "creation_proofs", tuple(cleaned_proofs))
+
+        seen_hints: set[tuple[str, str]] = set()
+        cleaned_hints: list[RecordTypeDependencyHint] = []
+        for hint in self.dependency_hints:
+            hkey = (hint.table, hint.pk)
+            if hkey in seen_hints:
+                raise ValueError(
+                    f"Duplicate dependency_hint in SyncChangesBatch: {hint.table}/{hint.pk}"
+                )
+            seen_hints.add(hkey)
+            cleaned_hints.append(hint)
+        cleaned_hints.sort(key=lambda h: (h.table.encode("utf-8"), h.pk.encode("utf-8")))
+        object.__setattr__(self, "dependency_hints", tuple(cleaned_hints))
 
     @property
     def row_count(self) -> int:
@@ -214,11 +376,15 @@ class BatchApplyResult:
     generated_local_merges: int
     changed_keys_by_table: Mapping[str, frozenset[str]] = MappingProxyType({})
     local_sync_seq: int = 0
+    deferred_count: int = 0
+    quarantined_count: int = 0
 
     def __post_init__(self) -> None:
         require_sqlite_non_neg_int(self.mutated, "mutated")
         require_sqlite_non_neg_int(self.generated_local_merges, "generated_local_merges")
         require_sqlite_non_neg_int(self.local_sync_seq, "local_sync_seq")
+        require_sqlite_non_neg_int(self.deferred_count, "deferred_count")
+        require_sqlite_non_neg_int(self.quarantined_count, "quarantined_count")
         object.__setattr__(
             self,
             "changed_keys_by_table",

@@ -154,6 +154,13 @@ export const settingsCommand = z.discriminatedUnion('kind', [
     }),
   }),
   z.strictObject({ kind: z.literal('storage') }),
+  z.strictObject({ kind: z.literal('device') }),
+  z.strictObject({
+    kind: z.literal('setDeviceName'),
+    data: z.strictObject({
+      device_name: z.string().trim().min(1).max(64),
+    }),
+  }),
   z.strictObject({ kind: z.literal('host') }),
   z.strictObject({ kind: z.literal('network') }),
   z.strictObject({ kind: z.literal('peers') }),
@@ -194,6 +201,8 @@ export type Results = {
     imported: boolean;
   };
   storage: Api['StorageUsage'];
+  device: Api['DeviceIdentityResponse'];
+  setDeviceName: Api['DeviceIdentityResponse'];
   host: Api['SyncHostInfoResponse'];
   network: Api['SyncHostInfoResponse'];
   peers: Api['PairedPeerResponse'][];

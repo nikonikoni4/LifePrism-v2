@@ -61,6 +61,22 @@ def validate_sha256(value: str) -> Sha256Hex:
     return Sha256Hex(value)
 
 
+def is_canonical_uuidv7(value: str) -> bool:
+    """Return True iff `value` is a canonical 36-char lowercase RFC 9562 UUIDv7 string."""
+    if len(value) != 36:
+        return False
+    if value[8] != "-" or value[13] != "-" or value[18] != "-" or value[23] != "-":
+        return False
+    if value[14] != "7" or value[19] not in "89ab":
+        return False
+    for idx, ch in enumerate(value):
+        if idx in (8, 13, 18, 23):
+            continue
+        if ch not in _HEX_LOWER:
+            return False
+    return True
+
+
 def parse_local_date(value: str) -> LocalDate:
     """Validate strict YYYY-MM-DD calendar date format."""
     if len(value) != 10 or value[4] != "-" or value[7] != "-":

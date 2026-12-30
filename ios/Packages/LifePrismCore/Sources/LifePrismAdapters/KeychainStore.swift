@@ -1,6 +1,7 @@
 import Foundation
 import LifePrismShared
 import Security
+import SyncContext
 
 /// Stored credential binding iOS to one paired Windows Sync Host (persisted in Keychain).
 public struct PairedHostCredential: Sendable, Codable, Equatable {
@@ -279,5 +280,108 @@ public final class LlmProviderKeychainStore: @unchecked Sendable {
 
     func apply(_ delivery: ProviderDelivery, reviewed: ProviderImportPreview, replace: Bool) throws {
         try mutate { $0 = try $0.importing(delivery, reviewed: reviewed, replace: replace) }
+    }
+}
+
+/// Production Apple Keychain store for S3 operational device keys (NEVER persists `admin_seed_32b`!).
+/// Throws `S3KeyStoreUnavailableError` on Keychain storage failure, strictly distinct from `nil` (absent).
+public final class KeychainS3KeyStore: S3KeyStorePort, @unchecked Sendable {
+    private struct Wire: Codable {
+        let vaultId: String
+        let rdkB64: String
+        let adminPubkeyB64: String
+        let adminSeedB64: String?
+        let localSlotId: String?
+        let deviceSeedB64: String?
+        let devicePubkeyB64: String?
+
+        enum CodingKeys: String, CodingKey {
+            case vaultId = "vault_id"
+            case rdkB64 = "rdk_b64"
+            case adminPubkeyB64 = "admin_pubkey_b64"
+            case adminSeedB64 = "admin_seed_b64"
+            case localSlotId = "local_slot_id"
+            case deviceSeedB64 = "device_seed_b64"
+            case devicePubkeyB64 = "device_pubkey_b64"
+        }
+    }
+
+    private let service: String
+    private let lock = NSLock()
+
+    public init(service: String = "com.lifeprism.s3.keystore.v1") {
+        self.service = service
+    }
+
+    private func account(for keyRef: String) throws -> String {
+        let checked = try requireIdentifier(keyRef, label: "key_ref")
+        return sha256Hex(checked)
+    }
+
+    public func save(keyRef: String, material: S3KeyMaterial) throws {
+        let acct = try account(for: keyRef)
+        let wire = Wire(
+            vaultId: material.vaultId,
+            rdkB64: material.rdk32B.base64EncodedString(),
+            adminPubkeyB64: material.adminPubkey32B.base64EncodedString(),
+            adminSeedB64: nil,
+            localSlotId: material.localSlotId,
+            deviceSeedB64: material.deviceSeed32B?.base64EncodedString(),
+            devicePubkeyB64: material.devicePubkey32B?.base64EncodedString()
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let raw = try encoder.encode(wire)
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            try keychainSaveData(raw, service: service, account: acct)
+        } catch {
+            throw S3KeyStoreUnavailableError(detail: "Keychain S3 key save failed: \(error)")
+        }
+    }
+
+    public func load(keyRef: String) throws -> S3KeyMaterial? {
+        let acct = try account(for: keyRef)
+        lock.lock()
+        defer { lock.unlock() }
+        let data: Data?
+        do {
+            data = try keychainLoadData(service: service, account: acct)
+        } catch {
+            throw S3KeyStoreUnavailableError(detail: "Keychain S3 key read failed: \(error)")
+        }
+        guard let data else { return nil }
+        let wire: Wire
+        do {
+            wire = try JSONDecoder().decode(Wire.self, from: data)
+        } catch {
+            throw S3KeyStoreUnavailableError(detail: "Corrupt S3 key payload in Keychain: \(error)")
+        }
+        guard wire.adminSeedB64 == nil else {
+            throw SyncCoreError.dataIntegrity(
+                code: "ADMIN_SEED_PERSISTENCE_FORBIDDEN",
+                detail: "Persisted S3 key material must never carry admin_seed_b64"
+            )
+        }
+        return try S3KeyMaterial(
+            vaultId: wire.vaultId,
+            rdk32B: try decodeStrictBase64(wire.rdkB64, field: "rdk_b64", expectedLen: 32),
+            adminPubkey32B: try decodeStrictBase64(wire.adminPubkeyB64, field: "admin_pubkey_b64", expectedLen: 32),
+            localSlotId: wire.localSlotId,
+            deviceSeed32B: try wire.deviceSeedB64.map { try decodeStrictBase64($0, field: "device_seed_b64", expectedLen: 32) },
+            devicePubkey32B: try wire.devicePubkeyB64.map { try decodeStrictBase64($0, field: "device_pubkey_b64", expectedLen: 32) }
+        )
+    }
+
+    public func delete(keyRef: String) throws {
+        let acct = try account(for: keyRef)
+        lock.lock()
+        defer { lock.unlock() }
+        do {
+            try keychainDeleteData(service: service, account: acct)
+        } catch {
+            throw S3KeyStoreUnavailableError(detail: "Keychain S3 key delete failed: \(error)")
+        }
     }
 }

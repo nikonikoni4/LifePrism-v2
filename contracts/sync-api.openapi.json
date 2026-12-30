@@ -58,6 +58,68 @@
         "title": "BlobUploadOffsetResponse",
         "type": "object"
       },
+      "DeviceProfileExchangeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "device_name": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Device Name",
+            "type": "string"
+          },
+          "instance_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "platform": {
+            "default": "ios",
+            "enum": [
+              "windows",
+              "ios",
+              "unknown"
+            ],
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "device_name"
+        ],
+        "title": "DeviceProfileExchangeRequest",
+        "type": "object"
+      },
+      "DeviceProfileExchangeResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "device_name": {
+            "title": "Device Name",
+            "type": "string"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "windows",
+              "ios",
+              "unknown"
+            ],
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "instance_id",
+          "device_name",
+          "platform"
+        ],
+        "title": "DeviceProfileExchangeResponse",
+        "type": "object"
+      },
       "GrantRef": {
         "additionalProperties": false,
         "properties": {
@@ -84,6 +146,112 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "LanSessionAcquireRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "ttl_seconds": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "integer"
+              }
+            ],
+            "default": 60.0,
+            "ge": 10.0,
+            "le": 300.0,
+            "title": "Ttl Seconds"
+          }
+        },
+        "title": "LanSessionAcquireRequest",
+        "type": "object"
+      },
+      "LanSessionLeaseResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "title": "Expires At",
+            "type": "string"
+          },
+          "lease_generation": {
+            "title": "Lease Generation",
+            "type": "integer"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "title": "Ttl Seconds",
+            "type": "number"
+          }
+        },
+        "required": [
+          "session_id",
+          "lease_generation",
+          "expires_at",
+          "ttl_seconds"
+        ],
+        "title": "LanSessionLeaseResponse",
+        "type": "object"
+      },
+      "LanSessionRefRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "lease_generation": {
+            "minimum": 1.0,
+            "title": "Lease Generation",
+            "type": "integer"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "integer"
+                  }
+                ],
+                "ge": 10.0,
+                "le": 300.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ttl Seconds"
+          }
+        },
+        "required": [
+          "session_id",
+          "lease_generation"
+        ],
+        "title": "LanSessionRefRequest",
+        "type": "object"
+      },
+      "LanSessionReleaseResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "released": {
+            "title": "Released",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "released"
+        ],
+        "title": "LanSessionReleaseResponse",
         "type": "object"
       },
       "MissingBlobsRequest": {
@@ -119,6 +287,30 @@
           "missing"
         ],
         "title": "MissingBlobsResponse",
+        "type": "object"
+      },
+      "MobileTypeCreationProofWire": {
+        "additionalProperties": false,
+        "properties": {
+          "creator_instance_id": {
+            "title": "Creator Instance Id",
+            "type": "string"
+          },
+          "event_digest": {
+            "title": "Event Digest",
+            "type": "string"
+          },
+          "type_pk": {
+            "title": "Type Pk",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type_pk",
+          "creator_instance_id",
+          "event_digest"
+        ],
+        "title": "MobileTypeCreationProofWire",
         "type": "object"
       },
       "PairClaimRequest": {
@@ -299,6 +491,67 @@
         "title": "PushAckWire",
         "type": "object"
       },
+      "RecordTypeDependencyHintWire": {
+        "additionalProperties": false,
+        "properties": {
+          "depends_on_pk": {
+            "title": "Depends On Pk",
+            "type": "string"
+          },
+          "depends_on_table": {
+            "title": "Depends On Table",
+            "type": "string"
+          },
+          "pk": {
+            "title": "Pk",
+            "type": "string"
+          },
+          "table": {
+            "title": "Table",
+            "type": "string"
+          },
+          "type_deleted_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Nullable canonical 27-char UTC deleted_at of the sender's parent record type.",
+            "format": "date-time",
+            "title": "Type Deleted At",
+            "x-timezone": "UTC"
+          },
+          "type_schema_digest": {
+            "title": "Type Schema Digest",
+            "type": "string"
+          },
+          "type_updated_at": {
+            "description": "Canonical 27-char UTC updated_at of the sender's parent record type.",
+            "format": "date-time",
+            "title": "Type Updated At",
+            "type": "string",
+            "x-timezone": "UTC"
+          },
+          "type_updated_by": {
+            "title": "Type Updated By",
+            "type": "string"
+          }
+        },
+        "required": [
+          "table",
+          "pk",
+          "depends_on_table",
+          "depends_on_pk",
+          "type_updated_at",
+          "type_updated_by",
+          "type_schema_digest"
+        ],
+        "title": "RecordTypeDependencyHintWire",
+        "type": "object"
+      },
       "State": {
         "enum": [
           "pending",
@@ -315,6 +568,20 @@
       "SyncChangesBatchWire": {
         "additionalProperties": false,
         "properties": {
+          "creation_proofs": {
+            "items": {
+              "$ref": "#/components/schemas/MobileTypeCreationProofWire"
+            },
+            "title": "Creation Proofs",
+            "type": "array"
+          },
+          "dependency_hints": {
+            "items": {
+              "$ref": "#/components/schemas/RecordTypeDependencyHintWire"
+            },
+            "title": "Dependency Hints",
+            "type": "array"
+          },
           "from_instance_id": {
             "title": "From Instance Id",
             "type": "string"
@@ -350,9 +617,23 @@
       "SyncChangesPageWire": {
         "additionalProperties": false,
         "properties": {
+          "creation_proofs": {
+            "items": {
+              "$ref": "#/components/schemas/MobileTypeCreationProofWire"
+            },
+            "title": "Creation Proofs",
+            "type": "array"
+          },
           "current_seq": {
             "title": "Current Seq",
             "type": "integer"
+          },
+          "dependency_hints": {
+            "items": {
+              "$ref": "#/components/schemas/RecordTypeDependencyHintWire"
+            },
+            "title": "Dependency Hints",
+            "type": "array"
           },
           "from_instance_id": {
             "title": "From Instance Id",
@@ -930,6 +1211,38 @@
         "parameters": [
           {
             "in": "header",
+            "name": "X-LifePrism-Sync-Session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Session"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Lease-Gen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Lease-Gen"
+            }
+          },
+          {
+            "in": "header",
             "name": "authorization",
             "required": false,
             "schema": {
@@ -1009,6 +1322,38 @@
             "schema": {
               "title": "Length",
               "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Session"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Lease-Gen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Lease-Gen"
             }
           },
           {
@@ -1127,6 +1472,38 @@
           },
           {
             "in": "header",
+            "name": "X-LifePrism-Sync-Session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Session"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Lease-Gen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Lease-Gen"
+            }
+          },
+          {
+            "in": "header",
             "name": "authorization",
             "required": false,
             "schema": {
@@ -1194,6 +1571,38 @@
           },
           {
             "in": "header",
+            "name": "X-LifePrism-Sync-Session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Session"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Lease-Gen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Lease-Gen"
+            }
+          },
+          {
+            "in": "header",
             "name": "authorization",
             "required": false,
             "schema": {
@@ -1245,6 +1654,38 @@
             "schema": {
               "title": "Sha256",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Session"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Lease-Gen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Lease-Gen"
             }
           },
           {
@@ -1345,6 +1786,38 @@
           },
           {
             "in": "header",
+            "name": "X-LifePrism-Sync-Session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Session"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Lease-Gen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Lease-Gen"
+            }
+          },
+          {
+            "in": "header",
             "name": "authorization",
             "required": false,
             "schema": {
@@ -1385,7 +1858,7 @@
                 }
               }
             },
-            "description": "Bounded k-way Sync v2 changes page ordered by global sync_seq ASC.",
+            "description": "Bounded k-way Sync v3 changes page ordered by global sync_seq ASC.",
             "headers": {
               "Cache-Control": {
                 "schema": {
@@ -1411,6 +1884,38 @@
       "post": {
         "operationId": "push_changes_sync_v1_changes_post",
         "parameters": [
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Session",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Session"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-LifePrism-Sync-Lease-Gen",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Lifeprism-Sync-Lease-Gen"
+            }
+          },
           {
             "in": "header",
             "name": "authorization",
@@ -1477,6 +1982,62 @@
           }
         },
         "summary": "Push Changes"
+      }
+    },
+    "/sync/v1/device-profile": {
+      "post": {
+        "operationId": "exchange_device_profile_sync_v1_device_profile_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceProfileExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceProfileExchangeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Exchange Device Profile"
       }
     },
     "/sync/v1/hello": {
@@ -1785,6 +2346,181 @@
         "summary": "Pending Provider Transfer"
       }
     },
+    "/sync/v1/sessions/acquire": {
+      "post": {
+        "operationId": "acquire_lan_session_sync_v1_sessions_acquire_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LanSessionAcquireRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LanSessionLeaseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Acquire Lan Session"
+      }
+    },
+    "/sync/v1/sessions/heartbeat": {
+      "post": {
+        "operationId": "heartbeat_lan_session_sync_v1_sessions_heartbeat_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LanSessionRefRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LanSessionLeaseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Heartbeat Lan Session"
+      }
+    },
+    "/sync/v1/sessions/release": {
+      "post": {
+        "operationId": "release_lan_session_sync_v1_sessions_release_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LanSessionRefRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LanSessionReleaseResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Release Lan Session"
+      }
+    },
     "/sync/v1/sync-requests/complete": {
       "post": {
         "operationId": "complete_sync_request_sync_v1_sync_requests_complete_post",
@@ -1918,6 +2654,7 @@
         "UNREFERENCED_BLOB",
         "BLOB_OFFSET_OUT_OF_RANGE",
         "BLOB_CHUNK_EMPTY",
+        "IMMUTABLE_FIELD_VIOLATION",
         "WINDOWS_ONLY_TABLE",
         "VALIDATION_ERROR"
       ],
@@ -2006,6 +2743,7 @@
       "route_body_limits_bytes": {
         "POST /sync/v1/blobs/missing": 1048576,
         "POST /sync/v1/changes": 16777216,
+        "POST /sync/v1/device-profile": 4096,
         "POST /sync/v1/pair/claim": 4096,
         "POST /sync/v1/provider-transfers/claim": 4096,
         "POST /sync/v1/provider-transfers/confirm": 4096,
@@ -2021,11 +2759,11 @@
         "fp": "64-char lowercase hex SHA-256 of leaf TLS cert DER",
         "id": "Host instance_id (printable ASCII, e.g. win#0123456789ab)",
         "tls": "Must be '1'",
-        "v": "ASCII decimal protocol version (must equal '2')"
+        "v": "ASCII decimal protocol version (must equal '3')"
       }
     },
     "protocol_header": "X-LifePrism-Sync-Protocol",
-    "protocol_version": 2,
+    "protocol_version": 3,
     "qr_pairing_payload": {
       "properties": {
         "cert_fingerprint": {

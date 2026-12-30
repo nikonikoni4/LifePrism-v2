@@ -31,11 +31,16 @@ from lifeprism.contexts.sync.domain import (
 from lifeprism.shared import (
     InstanceId,
     LocalDate,
+    MobileTypeCreationProof,
+    RecordTypeDependencyHint,
+    Sha256Hex,
     SyncRow,
     SyncScalar,
     UtcTimestamp,
     ValidationError,
+    compute_mobile_type_creation_digest,
     lww_rank,
+    lww_type_version_reached,
     merge_lww_row,
 )
 
@@ -43,6 +48,7 @@ _FIXTURES_DIR = Path(__file__).resolve().parents[3] / "contracts" / "fixtures"
 _FIXTURE_V1_PATH = _FIXTURES_DIR / "sync_canonical_v1.json"
 _FIXTURE_V2_PATH = _FIXTURES_DIR / "sync_canonical_v2.json"
 _PAGINATION_V2_PATH = _FIXTURES_DIR / "sync_pagination_v2.json"
+_PROTOCOL_V3_PATH = _FIXTURES_DIR / "sync_protocol_v3.json"
 
 
 def _row_from_fixture(raw: dict[str, Any]) -> SyncRow:
@@ -185,16 +191,16 @@ def _assert_canonical_fixture(fixture_path: Path, *, expected_protocol_version: 
 
 
 def test_cross_language_sync_golden_fixtures_match_byte_for_byte() -> None:
-    """Lock Python <-> Swift RFC 8785 wire & merge semantics against frozen v1 and active v2."""
+    """Lock Python <-> Swift RFC 8785 wire & merge semantics against frozen v1 and frozen v2."""
     _assert_canonical_fixture(_FIXTURE_V1_PATH, expected_protocol_version=1)
-    _assert_canonical_fixture(_FIXTURE_V2_PATH, expected_protocol_version=SYNC_PROTOCOL_VERSION)
+    _assert_canonical_fixture(_FIXTURE_V2_PATH, expected_protocol_version=2)
 
 
 def test_cross_language_sync_pagination_v2_golden_fixture() -> None:
-    """Lock Sync Protocol v2 pagination constants, wire validation, and ACK rules."""
+    """Lock frozen Sync Protocol v2 pagination constants, wire validation, and ACK rules."""
     assert _PAGINATION_V2_PATH.is_file(), f"Missing pagination fixture: {_PAGINATION_V2_PATH}"
     data = cast(dict[str, Any], json.loads(_PAGINATION_V2_PATH.read_text(encoding="utf-8")))
-    assert data["protocol_version"] == SYNC_PROTOCOL_VERSION
+    assert data["protocol_version"] == 2
 
     consts = cast(dict[str, Any], data["constants"])
     assert consts["default_changes_page_bytes"] == DEFAULT_CHANGES_PAGE_BYTES
@@ -255,3 +261,40 @@ def test_cross_language_sync_pagination_v2_golden_fixture() -> None:
                     host_seq_floor=floor,
                 )
             assert ack_err.value.code == case["expected_error_code"], case["name"]
+
+
+def test_cross_language_sync_protocol_v3_golden_fixture() -> None:
+    """Lock active Sync Protocol v3 version, creation proof digest, and LWW dependency hints."""
+    assert _PROTOCOL_V3_PATH.is_file(), f"Missing v3 protocol fixture: {_PROTOCOL_V3_PATH}"
+    data = cast(dict[str, Any], json.loads(_PROTOCOL_V3_PATH.read_text(encoding="utf-8")))
+    assert data["protocol_version"] == SYNC_PROTOCOL_VERSION == 3
+
+    proof_case = cast(dict[str, Any], data["mobile_type_creation_proof_case"])
+    type_row = _row_from_fixture(cast(dict[str, Any], proof_case["row"]))
+    digest = compute_mobile_type_creation_digest(type_row)
+    assert str(digest) == proof_case["expected_event_digest"]
+    proof = MobileTypeCreationProof.for_row(type_row)
+    assert proof.type_pk == type_row.pk
+    assert str(proof.creator_instance_id) == str(type_row.updated_by)
+    assert str(proof.event_digest) == proof_case["expected_event_digest"]
+
+    for case in cast(list[dict[str, Any]], data["dependency_hint_version_cases"]):
+        local_type = _row_from_fixture(cast(dict[str, Any], case["local_type_row"]))
+        raw_hint = cast(dict[str, Any], case["hint"])
+        hint = RecordTypeDependencyHint(
+            table=str(raw_hint["table"]),
+            pk=str(raw_hint["pk"]),
+            depends_on_table=str(raw_hint["depends_on_table"]),
+            depends_on_pk=str(raw_hint["depends_on_pk"]),
+            type_updated_at=UtcTimestamp(str(raw_hint["type_updated_at"])),
+            type_deleted_at=(
+                UtcTimestamp(str(raw_hint["type_deleted_at"]))
+                if raw_hint["type_deleted_at"] is not None
+                else None
+            ),
+            type_updated_by=InstanceId(str(raw_hint["type_updated_by"])),
+            type_schema_digest=Sha256Hex(str(raw_hint["type_schema_digest"])),
+        )
+        assert lww_type_version_reached(local_type, hint) is bool(case["expected_reached"]), case[
+            "name"
+        ]

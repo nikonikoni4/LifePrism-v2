@@ -13,6 +13,11 @@ from lifeprism.adapters.sync.wire import (
     BlobChunkAckResponse,
     BlobFinalizeResponse,
     BlobUploadOffsetResponse,
+    DeviceProfileExchangeRequest,
+    DeviceProfileExchangeResponse,
+    LanSessionAcquireRequest,
+    LanSessionLeaseResponse,
+    LanSessionRefRequest,
     MissingBlobsRequest,
     MissingBlobsResponse,
     PairClaimRequest,
@@ -26,11 +31,16 @@ from lifeprism.adapters.sync.wire import (
     wire_to_page,
 )
 from lifeprism.contexts.sync.domain import (
+    DEFAULT_LAN_SESSION_TTL_SECONDS,
     MAX_BLOB_CHUNK_BYTES,
     MAX_CHANGES_PAYLOAD_BYTES,
+    SYNC_LEASE_GEN_HEADER,
     SYNC_PROTOCOL_HEADER,
     SYNC_PROTOCOL_VERSION,
+    SYNC_SESSION_HEADER,
     BlobChunk,
+    DevicePlatform,
+    LocalDeviceProfile,
     PushAck,
     SyncChangesBatch,
     SyncChangesPage,
@@ -193,6 +203,7 @@ class HttpSyncTransport:
         if not bearer_token or bearer_token != bearer_token.strip():
             raise ValueError("bearer_token must be a non-empty trimmed string")
         self._headers = {"Authorization": f"Bearer {bearer_token}"}
+        self._active_session: tuple[str, int] | None = None
         self._owns_client = client is None
         if client is not None:
             if base_url is not None or pinned_cert_fingerprint is not None:
@@ -223,6 +234,80 @@ class HttpSyncTransport:
     ) -> None:
         self.close()
 
+    def _session_headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        hdrs = dict(self._headers)
+        if self._active_session is not None:
+            hdrs[SYNC_SESSION_HEADER] = self._active_session[0]
+            hdrs[SYNC_LEASE_GEN_HEADER] = str(self._active_session[1])
+        if extra:
+            hdrs.update(extra)
+        return hdrs
+
+    def acquire_session(
+        self,
+        *,
+        ttl_seconds: float = DEFAULT_LAN_SESSION_TTL_SECONDS,
+    ) -> LanSessionLeaseResponse | None:
+        """Acquire an explicit generation-fenced LAN session; returns None on 404 legacy hosts."""
+        req = LanSessionAcquireRequest(ttl_seconds=ttl_seconds)
+        resp = self._client.post(
+            "/sync/v1/sessions/acquire",
+            json=req.model_dump(),
+            headers=self._headers,
+        )
+        if resp.status_code == 404:
+            self._active_session = None
+            return None
+        _raise_for_sync_response(resp)
+        try:
+            lease = LanSessionLeaseResponse.model_validate(resp.json())
+        except (ValueError, PydanticValidationError) as exc:
+            raise ValidationError(
+                f"Invalid session acquire response: {exc}", code="INVALID_WIRE"
+            ) from exc
+        self._active_session = (lease.session_id, lease.lease_generation)
+        return lease
+
+    def heartbeat_session(
+        self,
+        *,
+        ttl_seconds: float | None = None,
+    ) -> LanSessionLeaseResponse | None:
+        if self._active_session is None:
+            return None
+        req = LanSessionRefRequest(
+            session_id=self._active_session[0],
+            lease_generation=self._active_session[1],
+            ttl_seconds=ttl_seconds,
+        )
+        resp = self._client.post(
+            "/sync/v1/sessions/heartbeat",
+            json=req.model_dump(),
+            headers=self._headers,
+        )
+        _raise_for_sync_response(resp)
+        try:
+            return LanSessionLeaseResponse.model_validate(resp.json())
+        except (ValueError, PydanticValidationError) as exc:
+            raise ValidationError(
+                f"Invalid session heartbeat response: {exc}", code="INVALID_WIRE"
+            ) from exc
+
+    def release_session(self) -> None:
+        active = self._active_session
+        self._active_session = None
+        if active is None:
+            return
+        req = LanSessionRefRequest(session_id=active[0], lease_generation=active[1])
+        resp = self._client.post(
+            "/sync/v1/sessions/release",
+            json=req.model_dump(),
+            headers=self._headers,
+        )
+        if resp.status_code == 404:
+            return
+        _raise_for_sync_response(resp)
+
     def hello(self) -> SyncHello:
         with self._client.stream("GET", "/sync/v1/hello", headers=self._headers) as resp:
             raw = _read_bounded_bytes(resp, max_bytes=_HELLO_MAX_BYTES)
@@ -251,10 +336,7 @@ class HttpSyncTransport:
             params["upper_seq"] = upper_seq
         if max_bytes is not None:
             params["max_bytes"] = max_bytes
-        headers = {
-            **self._headers,
-            SYNC_PROTOCOL_HEADER: str(SYNC_PROTOCOL_VERSION),
-        }
+        headers = self._session_headers({SYNC_PROTOCOL_HEADER: str(SYNC_PROTOCOL_VERSION)})
         with self._client.stream("GET", "/sync/v1/changes", params=params, headers=headers) as resp:
             raw = _read_bounded_bytes(resp, max_bytes=MAX_CHANGES_PAYLOAD_BYTES)
             _raise_for_sync_status(resp.status_code, raw)
@@ -278,11 +360,12 @@ class HttpSyncTransport:
                 f"{MAX_CHANGES_PAYLOAD_BYTES}-byte ceiling",
                 limit_bytes=MAX_CHANGES_PAYLOAD_BYTES,
             )
-        headers = {
-            **self._headers,
-            SYNC_PROTOCOL_HEADER: str(SYNC_PROTOCOL_VERSION),
-            "Content-Type": "application/json",
-        }
+        headers = self._session_headers(
+            {
+                SYNC_PROTOCOL_HEADER: str(SYNC_PROTOCOL_VERSION),
+                "Content-Type": "application/json",
+            }
+        )
         with self._client.stream(
             "POST",
             "/sync/v1/changes",
@@ -305,7 +388,7 @@ class HttpSyncTransport:
             "POST",
             "/sync/v1/blobs/missing",
             json=payload,
-            headers=self._headers,
+            headers=self._session_headers(),
         ) as resp:
             raw = _read_bounded_bytes(resp, max_bytes=_MISSING_RESP_MAX_BYTES)
             _raise_for_sync_status(resp.status_code, raw)
@@ -331,7 +414,7 @@ class HttpSyncTransport:
             "GET",
             f"/sync/v1/blobs/{checked}/chunks",
             params={"offset": offset, "length": length},
-            headers=self._headers,
+            headers=self._session_headers(),
         ) as resp:
             if resp.status_code == 404:
                 err_raw = _read_bounded_bytes(resp, max_bytes=_ERROR_RESP_MAX_BYTES)
@@ -393,7 +476,7 @@ class HttpSyncTransport:
         checked = validate_sha256(str(sha256))
         resp = self._client.get(
             f"/sync/v1/blobs/{checked}/upload-offset",
-            headers=self._headers,
+            headers=self._session_headers(),
         )
         _raise_for_sync_response(resp)
         try:
@@ -422,7 +505,7 @@ class HttpSyncTransport:
             f"/sync/v1/blobs/{checked}/chunks",
             params={"offset": offset},
             content=data,
-            headers={**self._headers, "Content-Type": "application/octet-stream"},
+            headers=self._session_headers({"Content-Type": "application/octet-stream"}),
         )
         _raise_for_sync_response(resp)
         try:
@@ -439,11 +522,45 @@ class HttpSyncTransport:
             )
         return wire.next_offset
 
+    def exchange_device_profile(
+        self,
+        *,
+        instance_id: InstanceId,
+        device_name: str,
+        platform: DevicePlatform = "ios",
+    ) -> LocalDeviceProfile | None:
+        """Bidirectionally exchange display names over LAN; returns None if legacy host returns 404."""
+        req = DeviceProfileExchangeRequest(
+            instance_id=str(instance_id),
+            device_name=device_name,
+            platform=platform,
+        )
+        resp = self._client.post(
+            "/sync/v1/device-profile",
+            json=req.model_dump(),
+            headers=self._headers,
+        )
+        if resp.status_code == 404:
+            return None
+        _raise_for_sync_response(resp)
+        try:
+            wire = DeviceProfileExchangeResponse.model_validate(resp.json())
+        except (ValueError, PydanticValidationError) as exc:
+            raise ValidationError(
+                f"Invalid device-profile response: {exc}",
+                code="INVALID_DEVICE_PROFILE",
+            ) from exc
+        return LocalDeviceProfile(
+            instance_id=InstanceId(wire.instance_id),
+            device_name=wire.device_name,
+            platform=wire.platform,
+        )
+
     def finalize_blob_upload(self, sha256: Sha256Hex) -> None:
         checked = validate_sha256(str(sha256))
         resp = self._client.post(
             f"/sync/v1/blobs/{checked}/finalize",
-            headers=self._headers,
+            headers=self._session_headers(),
         )
         _raise_for_sync_response(resp)
         try:

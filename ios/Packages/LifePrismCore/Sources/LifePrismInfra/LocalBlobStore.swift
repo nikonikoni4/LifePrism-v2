@@ -223,6 +223,18 @@ public final class LocalBlobStore: SyncBlobStoreProtocol, @unchecked Sendable {
         return data
     }
 
+    public func readVerifiedChunk(
+        _ sha256: String,
+        offset: Int64,
+        length: Int,
+        expectedSize: Int64
+    ) throws -> Data? {
+        guard try hasVerified(sha256, expectedSize: expectedSize) else {
+            return nil
+        }
+        return try readChunk(sha256, offset: offset, length: length)
+    }
+
     public func readChunk(_ sha256: String, offset: Int64, length: Int) throws -> Data? {
         guard offset >= 0, length > 0 else {
             throw SyncCoreError.validation(code: "INVALID_CHUNK", detail: "Invalid chunk offset/length")
@@ -290,7 +302,114 @@ public final class LocalBlobStore: SyncBlobStoreProtocol, @unchecked Sendable {
         return nextOffset
     }
 
+    /// Verify partial file size and streaming SHA-256 without committing (read-only pre-check).
+    public func verifyPartial(_ sha256: String, expectedTotalSize: Int64) throws -> URL? {
+        let checked = try validateSha256(sha256)
+        let partURL = try partialURL(for: checked)
+        lock.lock()
+        defer { lock.unlock() }
+        if expectedTotalSize == 0 {
+            let emptyDigest = sha256Hex(Data())
+            guard utf8Equal(checked, emptyDigest) else {
+                try? fm.removeItem(at: partURL)
+                throw SyncCoreError.dataIntegrity(
+                    code: "BLOB_HASH_MISMATCH",
+                    detail: "Zero-byte blob hash mismatch for \(checked)"
+                )
+            }
+            return nil
+        }
+        guard fm.fileExists(atPath: partURL.path) else {
+            throw SyncCoreError.dataIntegrity(
+                code: "BLOB_INCOMPLETE",
+                detail: "Missing partial file for \(checked)"
+            )
+        }
+        guard verifyRegularFileLocked(partURL, expectedSha: checked, expectedSize: expectedTotalSize) else {
+            try? fm.removeItem(at: partURL)
+            throw SyncCoreError.dataIntegrity(
+                code: "BLOB_HASH_MISMATCH",
+                detail: "Partial blob failed size/SHA-256 verification for \(checked)"
+            )
+        }
+        return partURL
+    }
+
+    /// Stream-verify an external staged plaintext file and install it atomically into this partition.
+    public func installStagedFile(
+        from stagedURL: URL,
+        expectedSha256: String,
+        expectedSize: Int64
+    ) throws -> String {
+        let checked = try validateSha256(expectedSha256)
+        guard isRegularFile(at: stagedURL) else {
+            throw SyncCoreError.validation(code: "INVALID_BLOB_SOURCE", detail: "Staged blob file missing or non-regular")
+        }
+        let targetURL = try blobURL(for: checked)
+        let shardDir = targetURL.deletingLastPathComponent()
+        try fm.createDirectory(at: shardDir, withIntermediateDirectories: true)
+        let tmp = shardDir.appendingPathComponent(".\(checked).\(UUID().uuidString).tmp")
+        var total: Int64 = 0
+        var hasher = SHA256()
+        do {
+            fm.createFile(atPath: tmp.path, contents: nil)
+            let reader = try FileHandle(forReadingFrom: stagedURL)
+            defer { try? reader.close() }
+            let writer = try FileHandle(forWritingTo: tmp)
+            defer { try? writer.close() }
+            while true {
+                guard let slice = try reader.read(upToCount: 65_536), !slice.isEmpty else { break }
+                total += Int64(slice.count)
+                if total > expectedSize {
+                    throw SyncCoreError.dataIntegrity(
+                        code: "BLOB_SIZE_MISMATCH",
+                        detail: "Staged file exceeds expected size \(expectedSize)"
+                    )
+                }
+                hasher.update(data: slice)
+                try writer.write(contentsOf: slice)
+            }
+            try writer.synchronize()
+            guard total == expectedSize else {
+                throw SyncCoreError.dataIntegrity(
+                    code: "BLOB_SIZE_MISMATCH",
+                    detail: "Staged file size \(total) != expected \(expectedSize)"
+                )
+            }
+            let digest = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            guard utf8Equal(digest, checked) else {
+                throw SyncCoreError.dataIntegrity(
+                    code: "BLOB_HASH_MISMATCH",
+                    detail: "Staged file SHA-256 mismatch: expected \(checked), got \(digest)"
+                )
+            }
+            lock.lock()
+            defer { lock.unlock() }
+            try commitTempFileAtomicallyLocked(
+                tempURL: tmp,
+                targetURL: targetURL,
+                expectedSha: checked,
+                expectedSize: expectedSize
+            )
+            return checked
+        } catch let err as SyncCoreError {
+            try? fm.removeItem(at: tmp)
+            throw err
+        } catch {
+            try? fm.removeItem(at: tmp)
+            throw SyncCoreError.storage(detail: "Failed to install staged blob \(checked): \(error)")
+        }
+    }
+
     public func finalizePartial(_ sha256: String, expectedTotalSize: Int64) throws -> String {
+        try finalizePartial(sha256, expectedTotalSize: expectedTotalSize, commitPermitFactory: nil)
+    }
+
+    public func finalizePartial(
+        _ sha256: String,
+        expectedTotalSize: Int64,
+        commitPermitFactory: (() throws -> (() -> Void))?
+    ) throws -> String {
         let checked = try validateSha256(sha256)
         let partURL = try partialURL(for: checked)
         let targetURL = try blobURL(for: checked)
@@ -306,6 +425,8 @@ public final class LocalBlobStore: SyncBlobStoreProtocol, @unchecked Sendable {
                     detail: "Zero-byte blob hash mismatch for \(checked)"
                 )
             }
+            let releasePermit = try commitPermitFactory?()
+            defer { releasePermit?() }
             if !verifyRegularFileLocked(targetURL, expectedSha: checked, expectedSize: 0) {
                 let shardDir = targetURL.deletingLastPathComponent()
                 try fm.createDirectory(at: shardDir, withIntermediateDirectories: true)
@@ -350,6 +471,8 @@ public final class LocalBlobStore: SyncBlobStoreProtocol, @unchecked Sendable {
             )
         }
 
+        let releasePermit = try commitPermitFactory?()
+        defer { releasePermit?() }
         try commitTempFileAtomicallyLocked(
             tempURL: partURL,
             targetURL: targetURL,

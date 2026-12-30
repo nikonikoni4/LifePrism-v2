@@ -27,6 +27,42 @@ function mountSync(
   store.setStatus({ ...store.status, state: 'ready', instanceId: 'win#abc123def456' });
   request.mockImplementation(async (raw: SettingsCommand) => {
     const cmd = settingsCommand.parse(raw);
+    if (cmd.kind === 'device') {
+      return {
+        instance_id: 'win#abc123def456',
+        device_name: '家用台式机',
+        platform: 'windows',
+        known_devices: [
+          {
+            scope: 'local',
+            instance_id: 'win#abc123def456',
+            display_name: '家用台式机',
+            resolved_label: '家用台式机',
+            platform: 'windows',
+            last_seen_at: '2026-12-30T00:00:00.000000Z',
+            updated_at: '2026-12-30T00:00:00.000000Z',
+          },
+        ],
+      };
+    }
+    if (cmd.kind === 'setDeviceName') {
+      return {
+        instance_id: 'win#abc123def456',
+        device_name: cmd.data.device_name,
+        platform: 'windows',
+        known_devices: [
+          {
+            scope: 'local',
+            instance_id: 'win#abc123def456',
+            display_name: cmd.data.device_name,
+            resolved_label: cmd.data.device_name,
+            platform: 'windows',
+            last_seen_at: '2026-12-30T00:00:00.000000Z',
+            updated_at: '2026-12-30T00:00:00.000000Z',
+          },
+        ],
+      };
+    }
     if (cmd.kind === 'host' || cmd.kind === 'network') {
       return {
         enabled: true,
@@ -401,4 +437,23 @@ it('checks for a late receipt after an accepted request times out', async () => 
   await act(() => vi.advanceTimersByTimeAsync(12_000));
   expect(screen.getByText('记录已同步')).toBeInTheDocument();
   expect(screen.queryByText('等待同步结果超时')).not.toBeInTheDocument();
+});
+
+it('displays and updates local device name without altering instance_id', async () => {
+  mountSync(false);
+
+  const input = (await screen.findByLabelText('本机设备名称')) as HTMLInputElement;
+  await waitFor(() => expect(input.value).toBe('家用台式机'));
+  const saveBtn = screen.getByRole('button', { name: '保存名称' });
+  expect(saveBtn).toBeDisabled();
+
+  fireEvent.change(input, { target: { value: '书房主力电脑' } });
+  expect(saveBtn).toBeEnabled();
+  fireEvent.click(saveBtn);
+
+  expect(await screen.findByText('已保存本机设备名称')).toBeInTheDocument();
+  expect(request).toHaveBeenCalledWith({
+    kind: 'setDeviceName',
+    data: { device_name: '书房主力电脑' },
+  });
 });

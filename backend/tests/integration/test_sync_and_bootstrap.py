@@ -33,7 +33,7 @@ from lifeprism.contexts.sync.domain import (
 )
 from lifeprism.contexts.sync.infra import SqliteSyncStore
 from lifeprism.infra.config import Settings
-from lifeprism.infra.db import Database
+from lifeprism.infra.db import BaseSqliteSyncTableAdapter, Database
 from lifeprism.shared import (
     SQLITE_INT64_MAX,
     ConflictError,
@@ -591,31 +591,7 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     good_sha = str(sha256_bytes(b"ok"))
 
     with _build_node(tmp_path / "win", "win", clk, enable_mirror=True) as app:
-        assert [m.version for m in app.db.applied_migrations()] == [
-            1,
-            2,
-            3,
-            4,
-            5,
-            6,
-            7,
-            8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
-            15,
-            16,
-            17,
-            18,
-            19,
-            20,
-            21,
-            22,
-            23,
-        ]
+        assert [m.version for m in app.db.applied_migrations()] == list(range(1, 28))
 
         bad_rows = [
             ("x1", "diary", "2026-12-08", good_sha, "exe", "png", "image/png", 1, "win#1", None),
@@ -727,7 +703,7 @@ def test_sqlite_media_checks_surrogate_no_orphan_and_bootstrap_close_safety(
     assert closed_flag["called"] is True
 
 
-class _SyntheticMoodSyncAdapter:
+class _SyntheticMoodSyncAdapter(BaseSqliteSyncTableAdapter):
     """Test-only 4th syncable LWW table proving OCP: zero edits to contexts/sync/."""
 
     @property
@@ -867,6 +843,14 @@ class _SyntheticMoodSyncAdapter:
             mutated=1,
             generated_local_merges=1 if merged.received_from_peer is None else 0,
             changed_keys_by_table={"synthetic_ocp_entries": frozenset({merged.pk})},
+        )
+
+    def iter_snapshot_rows(self, conn: sqlite3.Connection) -> Iterator[SyncRow]:
+        return self.iter_changes(
+            conn,
+            since_seq=0,
+            upper_seq=2**62,
+            target_peer_id=InstanceId("snapshot#export"),
         )
 
 

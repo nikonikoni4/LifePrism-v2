@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext, suppress
 
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
@@ -22,6 +23,7 @@ from lifeprism.contexts.sync.domain import (
     SyncBlobPort,
     SyncChangesBatch,
     SyncChangesPage,
+    SyncChannelCoordinatorPort,
     SyncHello,
     SyncStopReason,
     SyncStorePort,
@@ -35,6 +37,8 @@ from lifeprism.shared import (
     DataIntegrityError,
     InstanceId,
     Sha256Hex,
+    SyncApplyContext,
+    SyncRole,
     UnitOfWork,
     ValidationError,
     format_utc_us,
@@ -276,6 +280,8 @@ class SyncEngine:
         push_batch_max_bytes: int = DEFAULT_CHANGES_PAGE_BYTES,
         max_pull_pages_per_round: int = MAX_PULL_PAGES_PER_ROUND,
         max_push_pages_per_round: int = MAX_PUSH_PAGES_PER_ROUND,
+        local_role: SyncRole = "windows_primary",
+        coordinator: SyncChannelCoordinatorPort | None = None,
     ) -> None:
         if isinstance(max_blob_bytes, bool) or max_blob_bytes < 1:
             raise ValueError(f"max_blob_bytes must be int >= 1, got {max_blob_bytes!r}")
@@ -321,6 +327,8 @@ class SyncEngine:
         self._push_batch_max_bytes = push_batch_max_bytes
         self._max_pull_pages_per_round = max_pull_pages_per_round
         self._max_push_pages_per_round = max_push_pages_per_round
+        self._local_role: SyncRole = local_role
+        self._coordinator = coordinator
         self._sync_lock = threading.Lock()
 
     @property
@@ -415,15 +423,32 @@ class SyncEngine:
             checked_peer,
             upper_seq=checked_upper,
             max_bytes=effective_max_bytes,
+            publish_role=self._local_role,
         )
 
-    def handle_push(self, batch: SyncChangesBatch) -> PushAck:
+    def handle_push(
+        self,
+        batch: SyncChangesBatch,
+        *,
+        before_commit: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> PushAck:
         _validate_peer_id(
             batch.from_instance_id,
             self._store.instance_id,
             label="from_instance_id",
         )
-        result = self._store.apply_batch(batch, advance_pull_cursor=False)
+        apply_context = SyncApplyContext.for_lan_push(
+            peer_instance_id=batch.from_instance_id,
+            trusted_role="mobile_client",
+            creation_proofs=batch.creation_proofs,
+            dependency_hints=batch.dependency_hints,
+        )
+        result = self._store.apply_batch(
+            batch,
+            advance_pull_cursor=False,
+            apply_context=apply_context,
+            before_commit=before_commit,
+        )
         hook_mutated = self._run_post_sync_hooks(result.changed_keys_by_table)
         # Re-read seq after post-sync hooks as defense-in-depth so hook-generated local
         # writes immediately surface via host_current_seq and requires_repull.
@@ -578,10 +603,40 @@ class SyncEngine:
             expected_total_size=expected_size,
         )
 
-    def finalize_blob_upload(self, sha256: Sha256Hex) -> Sha256Hex:
+    def finalize_blob_upload(
+        self,
+        sha256: Sha256Hex,
+        *,
+        commit_permit_factory: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> Sha256Hex:
         """Delegate atomic verification and self-healing commit to the blob store."""
         blobs, checked, expected_size = self._require_active_blob_size(sha256)
-        return blobs.finalize_partial(checked, expected_total_size=expected_size)
+        return blobs.finalize_partial(
+            checked,
+            expected_total_size=expected_size,
+            commit_permit_factory=commit_permit_factory,
+        )
+
+    def _acquire_transport_session(self, transport: SyncTransportPort) -> bool:
+        acquire_fn = getattr(transport, "acquire_session", None)
+        if callable(acquire_fn):
+            return acquire_fn() is not None
+        return False
+
+    def _heartbeat_transport_session(self, transport: SyncTransportPort, active: bool) -> None:
+        if not active:
+            return
+        hb_fn = getattr(transport, "heartbeat_session", None)
+        if callable(hb_fn):
+            hb_fn()
+
+    def _release_transport_session(self, transport: SyncTransportPort, active: bool) -> None:
+        if not active:
+            return
+        rel_fn = getattr(transport, "release_session", None)
+        if callable(rel_fn):
+            with suppress(Exception):
+                rel_fn()
 
     # ---- Initiator-side bidirectional Pull -> Merge -> Hooks -> Push -> Resumable Blobs ----
 
@@ -591,6 +646,7 @@ class SyncEngine:
         *,
         max_rounds: int = 3,
         sync_blobs: bool = True,
+        peer_role: SyncRole = "windows_primary",
     ) -> SyncSummary:
         try:
             checked_rounds = require_sqlite_non_neg_int(max_rounds, "max_rounds")
@@ -607,11 +663,23 @@ class SyncEngine:
                 code="SYNC_IN_PROGRESS",
             )
         try:
-            return self._sync_with_locked(
-                transport,
-                max_rounds=checked_rounds,
-                sync_blobs=sync_blobs,
+            coord_ctx: AbstractContextManager[object] = (
+                self._coordinator.lan_client_lease(f"lan-client:{self._store.instance_id}")
+                if self._coordinator is not None
+                else nullcontext()
             )
+            with coord_ctx:
+                session_active = self._acquire_transport_session(transport)
+                try:
+                    return self._sync_with_locked(
+                        transport,
+                        max_rounds=checked_rounds,
+                        sync_blobs=sync_blobs,
+                        peer_role=peer_role,
+                        session_active=session_active,
+                    )
+                finally:
+                    self._release_transport_session(transport, session_active)
         finally:
             self._sync_lock.release()
 
@@ -623,7 +691,17 @@ class SyncEngine:
                 code="SYNC_IN_PROGRESS",
             )
         try:
-            return self._sync_blobs_locked(transport)
+            coord_ctx: AbstractContextManager[object] = (
+                self._coordinator.lan_client_lease(f"lan-client-blobs:{self._store.instance_id}")
+                if self._coordinator is not None
+                else nullcontext()
+            )
+            with coord_ctx:
+                session_active = self._acquire_transport_session(transport)
+                try:
+                    return self._sync_blobs_locked(transport, session_active=session_active)
+                finally:
+                    self._release_transport_session(transport, session_active)
         finally:
             self._sync_lock.release()
 
@@ -633,6 +711,8 @@ class SyncEngine:
         *,
         max_rounds: int,
         sync_blobs: bool,
+        peer_role: SyncRole,
+        session_active: bool = False,
     ) -> SyncSummary:
         peer_hello = transport.hello()
         if peer_hello.protocol_version != SYNC_PROTOCOL_VERSION:
@@ -701,6 +781,7 @@ class SyncEngine:
 
         try:
             for _ in range(max_rounds):
+                self._heartbeat_transport_session(transport, session_active)
                 rounds += 1
                 round_upper_seq: int | None = None
                 pull_finished = False
@@ -724,7 +805,17 @@ class SyncEngine:
                     pull_pages += 1
                     pulled_rows += batch.row_count
                     observed_host_seq_floor = page.current_seq
-                    apply_res = self._store.apply_batch(batch, advance_pull_cursor=True)
+                    pull_context = SyncApplyContext.for_lan_pull(
+                        peer_instance_id=peer_id,
+                        trusted_role=peer_role,
+                        creation_proofs=batch.creation_proofs,
+                        dependency_hints=batch.dependency_hints,
+                    )
+                    apply_res = self._store.apply_batch(
+                        batch,
+                        advance_pull_cursor=True,
+                        apply_context=pull_context,
+                    )
                     local_mutated += apply_res.mutated
                     _merge_changed_keys(all_changed, apply_res.changed_keys_by_table)
                     _merge_changed_keys(pending_changed, apply_res.changed_keys_by_table)
@@ -760,6 +851,7 @@ class SyncEngine:
                         upper_seq=local_upper_seq,
                         max_bytes=self._push_batch_max_bytes,
                         for_push=True,
+                        publish_role=self._local_role,
                     )
                     push_batch = push_page.batch
                     if push_batch.row_count == 0:
@@ -983,7 +1075,12 @@ class SyncEngine:
 
         return False, bytes_uploaded  # pragma: no cover
 
-    def _sync_blobs_locked(self, transport: SyncTransportPort) -> BlobSyncSummary:
+    def _sync_blobs_locked(
+        self,
+        transport: SyncTransportPort,
+        *,
+        session_active: bool = False,
+    ) -> BlobSyncSummary:
         blobs = self._blobs
         if blobs is None:
             return BlobSyncSummary()
@@ -1010,6 +1107,7 @@ class SyncEngine:
         blobs_skipped_missing = 0
         bytes_downloaded = 0
         for sha, expected_size in needed:
+            self._heartbeat_transport_session(transport, session_active)
             completed, count = self._download_blob_resumable(blobs, transport, sha, expected_size)
             bytes_downloaded += count
             if completed:
@@ -1041,6 +1139,7 @@ class SyncEngine:
         blobs_uploaded = 0
         bytes_uploaded = 0
         for sha in sorted(validated_missing):
+            self._heartbeat_transport_session(transport, session_active)
             expected_size = expected_by_sha[sha]
             completed, count = self._upload_blob_resumable(blobs, transport, sha, expected_size)
             bytes_uploaded += count
