@@ -525,7 +525,7 @@ public struct SegmentSummaryRef: Sendable, Equatable {
     }
 }
 
-private func syncRowToJSONValue(_ row: SyncRow) -> JSONValue {
+func syncRowToJSONValue(_ row: SyncRow) -> JSONValue {
     let payloadPairs: [(key: String, value: JSONValue)] = row.payloadEntries.map {
         (key: $0.key, value: $0.value.toJSONValue())
     }
@@ -1678,6 +1678,8 @@ public protocol S3WalFileStagingPort: Sendable {
     func writeFrozenFile(relPath: String, data: Data) throws -> String
     func readFrozenFile(relPath: String) throws -> Data?
     func verifyFrozenFile(relPath: String, expectedSha256: String) throws -> Bool
+    func resolveWalURL(relPath: String) throws -> URL
+    func removePartialDir(relDir: String)
     func removeWalDir(relDir: String)
     func resolvePartialURL(relPath: String) throws -> URL
     func statPartialFile(relPath: String) throws -> Int64

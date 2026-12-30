@@ -79,7 +79,7 @@ public enum S3CryptoConstants {
     public static let retireTicketVersion: Int64 = 1
     public static let certSigPrefix = Data("LP2-CERT|".utf8)
     public static let handoverSigPrefix = Data("LP2-HANDOVER|".utf8)
-    public static let retireTicketSigPrefix = Data("LP2-RETIRE|".utf8)
+    public static let retireTicketSigPrefix = Data("LP2-RETIRE-TICKET|".utf8)
 
     public static let deviceRosterRelKey = "device_roster.lpe"
     public static let maxControlBodyBytes = 4 * 1024 * 1024
@@ -981,7 +981,9 @@ public struct VaultHeader: Sendable, Equatable {
 public struct UnwrappedVaultSecrets: Sendable, Equatable, CustomStringConvertible {
     public let vaultId: String
     public let rdk: Data
-    public let vaultAdminSeed: Data
+    public private(set) var vaultAdminSeed: Data
+
+    public mutating func wipeAdminSeed() { vaultAdminSeed.resetBytes(in: 0..<vaultAdminSeed.count) }
     public let vaultAdminPubkey: Data
 
     public init(vaultId: String, rdk: Data, vaultAdminSeed: Data, vaultAdminPubkey: Data) throws {

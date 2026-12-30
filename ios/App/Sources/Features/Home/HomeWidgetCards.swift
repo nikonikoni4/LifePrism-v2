@@ -748,7 +748,10 @@ struct HomeSyncWidgetCard: View {
             .buttonStyle(.plain)
             .accessibilityLabel("打开设备同步设置")
 
-            if !hasPairedHost {
+            if store.storageReady {
+                Text("对象存储").foregroundStyle(palette.mute)
+                syncPrimaryAction
+            } else if !hasPairedHost {
                 statusRow
                 Text("配对电脑后即可同步")
                     .font(.system(size: 12.5))

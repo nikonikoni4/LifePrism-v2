@@ -202,6 +202,16 @@ class LocalBlobStore:
         if isinstance(max_block_cache_digest_bytes, bool) or max_block_cache_digest_bytes < 32:
             raise ValueError("max_block_cache_digest_bytes must be an int >= 32 (not bool)")
         self._root = root_dir.expanduser().resolve()
+        # Isolated S3 restores can put the SHA-256 filename beyond MAX_PATH.
+        # Extend only the resolved absolute root, before deriving and checking children.
+        if os.name == "nt":
+            root = str(self._root)
+            longest = self._root / "ff" / ("." + "f" * 64 + ".12345678.tmp")
+            if len(str(longest).encode("utf-16-le")) >= 260 * 2 and not root.startswith("\\\\?\\"):
+                if root.startswith("\\\\"):
+                    self._root = Path("\\\\?\\UNC\\" + root[2:])
+                else:
+                    self._root = Path("\\\\?\\" + root)
         self._root.mkdir(parents=True, exist_ok=True)
         self._replace_retries = replace_retries
         self._retry_base_delay_s = retry_base_delay_s

@@ -1,0 +1,295 @@
+import Foundation
+import LifePrismAdapters
+import LifePrismShared
+import SyncContext
+
+public struct MobileS3Settings: Codable, Sendable {
+    public var endpoint = ""
+    public var region = ""
+    public var bucket = ""
+    public var prefix = ""
+    public var accessKey = ""
+    public var secretKey = ""
+    public var automatic = true
+    fileprivate var deviceSeed: Data?
+    fileprivate var rdk: Data?
+    fileprivate var adminPublic: Data?
+    fileprivate var slot: String?
+    fileprivate var vault: String?
+    public init() {}
+
+    fileprivate func config() throws -> S3Config {
+        try S3Config(endpoint: endpoint, region: region, bucket: bucket, prefix: prefix)
+    }
+
+    fileprivate func matchesDestination(_ destination: S3Config) throws -> Bool {
+        guard !endpoint.isEmpty else { return false }
+        return try computeBucketFingerprint(config()) == computeBucketFingerprint(destination)
+    }
+
+    func applyingManualSettings(_ input: Self) throws -> Self {
+        let destination = try input.config()
+        let sameDestination = try matchesDestination(destination)
+        guard sameDestination || slot == nil else {
+            throw SyncCoreError.validation(code: "S3_BUCKET_SWITCH_REQUIRES_RESET", detail: "已绑定的设备不能更换存储位置")
+        }
+        let reuse = input.accessKey.isEmpty && input.secretKey.isEmpty
+        guard !reuse || sameDestination else {
+            throw SyncCoreError.validation(code: "INVALID_S3_CREDENTIALS", detail: "请为新的存储位置填写访问凭据")
+        }
+        let credentials = try S3Credentials(
+            accessKeyId: reuse ? accessKey : input.accessKey,
+            secretAccessKey: reuse ? secretKey : input.secretKey
+        )
+        // Only the existing binding may supply vault material. Never take it from the UI.
+        var value = sameDestination ? self : Self()
+        value.automatic = automatic
+        value.endpoint = destination.endpoint
+        value.region = destination.region
+        value.bucket = destination.bucket
+        value.prefix = destination.prefix
+        value.accessKey = credentials.accessKeyId
+        value.secretKey = credentials.secretAccessKey
+        return value
+    }
+
+    fileprivate func client() throws -> S3Client {
+        try S3Client(config: config(), credentials: S3Credentials(accessKeyId: accessKey, secretAccessKey: secretKey))
+    }
+}
+
+public struct MobileS3Status: Sendable {
+    public let ready, automatic, paused, writable: Bool
+    public let pending: Int
+    public let pushed: Int64
+    public let backup, restore, freeze: String
+    public let verified: String?
+    public let missing, corrupt: Int
+}
+
+public enum MobileS3Action: Sendable, Equatable {
+    case probe, join, restore, sync, pull, verify, retire, unfreeze, complete, rejoin, backup
+}
+
+public actor MobileObjectStorage {
+    private weak var owner: AppContainer?
+    private var policy = AutoSyncCoordinator()
+    private var running = false
+    private var saved: MobileS3Settings?
+    private let account: String
+
+    init(container: AppContainer) {
+        owner = container
+        account = container.instanceId
+    }
+    private var invalid: SyncCoreError { .validation(code: "S3_NOT_READY", detail: "请检查对象存储配置") }
+
+    private func load() throws -> MobileS3Settings {
+        if let saved { return saved }
+        guard let bytes = try S3ConnectionKeychain.read(account: account) else { return MobileS3Settings() }
+        let settings = try JSONDecoder().decode(MobileS3Settings.self, from: bytes)
+        saved = settings
+        return settings
+    }
+    private func save(_ value: MobileS3Settings) throws {
+        try S3ConnectionKeychain.write(JSONEncoder().encode(value), account: account)
+        saved = value
+        policy.reset()
+    }
+
+    public func settings() throws -> MobileS3Settings {
+        var value = try load()
+        value.secretKey = ""
+        value.accessKey = ""
+        value.rdk = nil
+        value.deviceSeed = nil
+        return value
+    }
+
+    public func setAutomatic(_ enabled: Bool) throws {
+        var settings = try load()
+        settings.automatic = enabled
+        try save(settings)
+    }
+
+    public func configure(_ input: MobileS3Settings) throws {
+        guard let app = owner, !running else { throw invalid }
+        let value = try load().applyingManualSettings(input)
+        let cfg = try value.config()
+        if let state = try app.s3StateStore.getState(), state.initState != .unconfigured,
+           try computeBucketFingerprint(cfg) != state.bucketFingerprint { throw invalid }
+        let client = try value.client()
+        defer { client.close() }
+        _ = try app.buildObjectSyncEngine(store: client).configureBucket(cfg)
+        try save(value)
+    }
+
+    private func lan(_ app: AppContainer) throws -> (PairedHostCredential, HttpSyncClient) {
+        guard let peer = try app.credentialStore.load(),
+              peer.clientInstanceId == nil || peer.clientInstanceId == app.instanceId else { throw invalid }
+        return (peer, try HttpSyncClient(baseURLString: peer.baseUrl, pinnedCertFingerprint: peer.pinnedCertFingerprint,
+                                        bearerToken: peer.bearerToken))
+    }
+
+    public func preview() async throws -> S3ConfigOffer? {
+        guard let app = owner else { throw invalid }
+        let (peer, client) = try lan(app)
+        defer { client.close() }
+        let data = try await client.s3Transfer(.pending)
+        let offer = try JSONDecoder().decode(S3ConfigOffer?.self, from: data)
+        _ = try offer?.challenge(peer: peer.peerId, host: peer.hostInstanceId, mobile: app.instanceId)
+        return offer
+    }
+
+    public func respond(_ offer: S3ConfigOffer, accept: Bool) async throws {
+        guard let app = owner, !running else { throw invalid }
+        running = true
+        defer { running = false }
+        let (peer, client) = try lan(app)
+        defer { client.close() }
+        let grant = ["grant_id": offer.grant_id]
+        let challenge = try offer.challenge(peer: peer.peerId, host: peer.hostInstanceId, mobile: app.instanceId)
+        if !accept {
+            _ = try await client.s3Transfer(.decline, fields: grant)
+            return
+        }
+        let state = try app.s3StateStore.getState()
+        let cfg = try S3Config(endpoint: offer.endpoint, region: offer.region, bucket: offer.bucket, prefix: offer.prefix)
+        if let state, state.initState != .unconfigured {
+            guard !offer.decryption, state.vaultId == offer.vault_id,
+                  try computeBucketFingerprint(cfg) == state.bucketFingerprint else { throw invalid }
+        }
+        let pair = try app.s3Crypto.generateEd25519Keypair()
+        let signature = try app.s3Crypto.ed25519Sign(seed32B: pair.seed32B, message: challenge)
+        let data = try await client.s3Transfer(.claim, fields: ["grant_id": offer.grant_id,
+            "public_key": pair.pubkey32B.base64EncodedString(), "signature": signature.base64EncodedString()])
+        let delivery = try S3ConfigDelivery.decode(data, for: offer)
+        var value = try load()
+        if try !value.matchesDestination(cfg) || (value.vault != nil && value.vault != offer.vault_id) {
+            let automatic = value.automatic
+            value = MobileS3Settings()
+            value.automatic = automatic
+        }
+        value.endpoint = offer.endpoint
+        value.region = offer.region
+        value.bucket = offer.bucket
+        value.prefix = offer.prefix
+        value.vault = offer.vault_id
+        if let key = delivery.access_key_id, let secret = delivery.secret_access_key {
+            _ = try S3Credentials(accessKeyId: key, secretAccessKey: secret)
+            value.accessKey = key
+            value.secretKey = secret
+        }
+        if offer.decryption {
+            value.slot = delivery.slot_id
+            value.rdk = delivery.rdk
+            value.adminPublic = delivery.admin_public_key
+            value.deviceSeed = pair.seed32B
+        }
+        try save(value)
+        _ = try await client.s3Transfer(.confirm, fields: grant)
+    }
+
+    public func status() throws -> MobileS3Status {
+        guard let app = owner else { throw invalid }
+        let state = try app.s3StateStore.getState()
+        let vault = state?.vaultId ?? ""
+        let check = try app.s3StateStore.getLatestBackupVerification(vaultId: vault)
+        let pending = try app.syncOutbox.listPending(destinationKey: "s3:" + vault)
+        return MobileS3Status(ready: state?.initState == .ready, automatic: try load().automatic,
+            paused: policy.paused || state?.remoteHaltReason != nil,
+            writable: state?.readOnlyRestoreOnly == false && state?.localSlotId != nil,
+            pending: pending.count, pushed: state?.localLastPushedSeq ?? 0,
+            backup: state?.backupStatus.rawValue ?? "unconfigured",
+            restore: try app.s3StateStore.getRestoreState()?.phase.rawValue ?? "idle",
+            freeze: state?.handoverFreezeState.rawValue ?? "none", verified: check?.verifiedAt,
+            missing: check?.missingBlobCount ?? 0, corrupt: check?.corruptBlobCount ?? 0)
+    }
+
+    public func networkRecovered() { if !policy.paused { policy.reset() } }
+
+    public func poll(active: Bool) async {
+        guard let app = owner, !running, !Task.isCancelled,
+              let st = try? app.s3StateStore.getState(), st.initState == .ready,
+              let vault = st.vaultId, st.localSlotId != nil, !st.readOnlyRestoreOnly,
+              st.remoteHaltReason == nil, st.handoverFreezeState == .none,
+              (try? load().automatic) == true,
+              let version = try? app.db.inRead({
+                  try app.db.queryOne("SELECT COALESCE(MAX(sync_seq),0) FROM sync_publish_outbox WHERE destination_key=?",
+                                      params: [.text("s3:" + vault)]) { $0.int64(0) } ?? 0
+              }) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let work = policy.next(now: now, active: active, pending: version) else { return }
+        do {
+            _ = try await perform(work == .sync ? .sync : .pull, automatic: true)
+            policy.completed(work, now: ProcessInfo.processInfo.systemUptime)
+        } catch {
+            if Task.isCancelled { return }
+            var transient = error is URLError
+            if let problem = error as? SyncCoreError {
+                if case .network(let status, _, _) = problem {
+                    transient = status == nil || (status ?? 0) >= 500 || status == 429
+                }
+                if ["SYNC_BUSY","S3_TRANSPORT_ERROR","S3_AMBIGUOUS_WRITE"].contains(problem.code) { transient = true }
+            }
+            policy.failed(work, now: ProcessInfo.processInfo.systemUptime, transient: transient)
+        }
+    }
+
+    @discardableResult
+    public func perform(_ action: MobileS3Action, recovery: String = "", passphrase: String = "",
+                        automatic: Bool = false) async throws -> String {
+        guard let app = owner, !running else { throw invalid }
+        running = true
+        defer { running = false }
+        if !automatic { policy.reset() }
+        if action == .backup { return try app.safetyBackup.create().backupId }
+        var settings = try load()
+        let cfg = try settings.config()
+        let client = try settings.client()
+        defer { client.close() }
+        let engine = app.buildObjectSyncEngine(store: client)
+        let state = try app.s3StateStore.getState()
+        if let state, state.initState != .unconfigured,
+           try computeBucketFingerprint(cfg) != state.bucketFingerprint { throw invalid }
+        if action == .probe || action == .join {
+            let fingerprint = try computeBucketFingerprint(cfg)
+            if state == nil || state?.bucketFingerprint != fingerprint {
+                _ = try engine.configureBucket(cfg)
+            }
+            let (report, _) = try await engine.probeAndRecordCapabilities(config: cfg)
+            if action == .probe { return report.writable ? "支持安全写入" : "当前仅可读取" }
+            if settings.slot != nil && !report.writable { throw invalid }
+        }
+        let password = passphrase.isEmpty ? nil : passphrase
+        try Task.checkCancellation()
+        switch action {
+        case .join:
+            let empty = try app.db.currentSyncSeq() == 0
+            let receipt = empty ? nil : try app.safetyBackup.create()
+            let key = settings.rdk == nil ? try app.s3Crypto.parseRecoveryKey(recovery) : nil
+            _ = try await engine.joinExistingVault(localRole: .mobileClient, localSlotId: settings.slot,
+                deviceSeed32B: settings.deviceSeed, rk16B: key, passphrase: password,
+                preUnwrappedRdk32B: settings.rdk, expectedAdminPubkey32B: settings.adminPublic,
+                readOnlyRestoreOnly: settings.slot == nil, restoreMode: empty, preMergeReceipt: receipt)
+            settings.rdk = nil
+            settings.deviceSeed = nil
+            try save(settings)
+            try await app.syncCoordinator.setS3Enabled(true)
+            if empty { _ = try await engine.restoreFromSnapshot() }
+        case .restore: _ = try await engine.restoreFromSnapshot()
+        case .sync: _ = try await engine.syncOnce()
+        case .pull: _ = try await engine.pullRemoteChanges()
+        case .verify: _ = try await engine.verifyBackupCompleteness()
+        case .retire:
+            let ticket = try await engine.prepareMobileRetirement()
+            return String(decoding: try ticket.toCanonicalBytes(), as: UTF8.self)
+        case .unfreeze: try await engine.cancelRetirementFreeze(rk16B: app.s3Crypto.parseRecoveryKey(recovery), passphrase: password)
+        case .complete:
+            guard try await engine.completeRetirementFreezeIfRetired() else { return "主电脑尚未确认退服" }
+        case .rejoin: _ = try await engine.rejoinAfterHistoricalDivergence(preMergeReceipt: app.safetyBackup.create())
+        case .backup, .probe: break
+        }
+        return "操作完成"
+    }
+}

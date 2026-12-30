@@ -6778,6 +6778,7 @@ class ObjectSyncEngine:
         self,
         *,
         new_instance_id: InstanceId,
+        proven_public_key: bytes | None = None,
         role: SyncRole = "mobile_client",
         rk_16b: bytes,
         passphrase: str | None = None,
@@ -6811,7 +6812,10 @@ class ObjectSyncEngine:
                 )
                 prev_roster = vr.roster
                 slot_id = new_slot_id or _slot_id_from_uuid()
-                dev_seed, dev_pub = self._crypto.generate_ed25519_keypair()
+                if proven_public_key is None:
+                    dev_seed, dev_pub = self._crypto.generate_ed25519_keypair()
+                else:
+                    dev_seed, dev_pub = b"", proven_public_key
                 cert = issue_device_cert(
                     vault_id=vault_id,
                     slot_id=slot_id,

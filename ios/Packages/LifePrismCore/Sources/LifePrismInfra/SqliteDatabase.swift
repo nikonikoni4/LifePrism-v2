@@ -171,15 +171,27 @@ public final class SqliteDatabase: @unchecked Sendable {
     private var txSeqStart: Int64? = nil
     private var txSeqEnd: Int64? = nil
 
-    private init(readOnlyPath: String, instanceId: String, clock: any SyncClock) throws {
+    private static let backupSidecars = ["-wal", "-shm", "-journal"]
+
+    private init(readOnlyPath: String, instanceId: String, clock: any SyncClock, detached: Bool = false) throws {
         self.path = readOnlyPath
         self.clock = clock
         self.instanceId = instanceId
         self.isReadOnlySnapshotHandle = true
 
         var handle: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX
-        let rc = sqlite3_open_v2(readOnlyPath, &handle, flags, nil)
+        // immutable ignores the WAL. Only a finalized detached copy may use it.
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX | (detached ? SQLITE_OPEN_URI : 0)
+        let target: String
+        if detached {
+            guard !Self.backupSidecars.contains(where: { FileManager.default.fileExists(atPath: readOnlyPath + $0) }) else {
+                throw SyncCoreError.storage(detail: "Detached backup has SQLite sidecars")
+            }
+            target = URL(fileURLWithPath: readOnlyPath).absoluteString + "?mode=ro&immutable=1"
+        } else {
+            target = readOnlyPath
+        }
+        let rc = sqlite3_open_v2(target, &handle, flags, nil)
         guard rc == SQLITE_OK, let opened = handle else {
             let msg = handle.flatMap { String(cString: sqlite3_errmsg($0)) } ?? "sqlite3_open_v2(ro) failed (\(rc))"
             if let handle = handle { sqlite3_close(handle) }
@@ -243,7 +255,7 @@ public final class SqliteDatabase: @unchecked Sendable {
         instanceId: String = "readonly#snapshot",
         clock: any SyncClock = SystemSyncClock()
     ) throws -> SqliteDatabase {
-        try SqliteDatabase(readOnlyPath: path, instanceId: instanceId, clock: clock)
+        try SqliteDatabase(readOnlyPath: path, instanceId: instanceId, clock: clock, detached: true)
     }
 
     public func reopen() throws {
@@ -289,8 +301,9 @@ public final class SqliteDatabase: @unchecked Sendable {
         let fm = FileManager.default
         let dstURL = destinationURL.standardizedFileURL
         try fm.createDirectory(at: dstURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if fm.fileExists(atPath: dstURL.path) {
-            try fm.removeItem(at: dstURL)
+        guard !fm.fileExists(atPath: dstURL.path),
+              !Self.backupSidecars.contains(where: { fm.fileExists(atPath: dstURL.path + $0) }) else {
+            throw SyncCoreError.storage(detail: "Backup destination must be new")
         }
 
         var dstHandle: OpaquePointer?
@@ -304,7 +317,7 @@ public final class SqliteDatabase: @unchecked Sendable {
             if let dstHandle { sqlite3_close(dstHandle) }
             throw SyncCoreError.storage(detail: "Failed opening backup destination SQLite file")
         }
-        defer { sqlite3_close_v2(dst) }
+        defer { if let remaining = dstHandle { sqlite3_close_v2(remaining) } }
 
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         if path == ":memory:" {
@@ -318,18 +331,33 @@ public final class SqliteDatabase: @unchecked Sendable {
                 let src = try requireOpenHandle()
                 try Self.runSqliteBackup(src: src, dst: dst, pagesPerStep: pagesPerStep, deadline: deadline)
             }
-            return
+        } else {
+            var srcHandle: OpaquePointer?
+            let openSrcRc = sqlite3_open_v2(path, &srcHandle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
+            guard openSrcRc == SQLITE_OK, let src = srcHandle else {
+                if let srcHandle { sqlite3_close(srcHandle) }
+                throw SyncCoreError.storage(detail: "Failed opening read-only source connection for online backup")
+            }
+            defer { sqlite3_close_v2(src) }
+            sqlite3_busy_timeout(src, 5000)
+            try Self.runSqliteBackup(src: src, dst: dst, pagesPerStep: pagesPerStep, deadline: deadline)
         }
 
-        var srcHandle: OpaquePointer?
-        let openSrcRc = sqlite3_open_v2(path, &srcHandle, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil)
-        guard openSrcRc == SQLITE_OK, let src = srcHandle else {
-            if let srcHandle { sqlite3_close(srcHandle) }
-            throw SyncCoreError.storage(detail: "Failed opening read-only source connection for online backup")
+        // A persistent-WAL VFS may leave sidecars even after switching to DELETE.
+        // Only unlink our new copy's sidecars after a synchronous, successful close.
+        guard sqlite3_close(dst) == SQLITE_OK else {
+            throw SyncCoreError.storage(detail: "Backup destination is still in use")
         }
-        defer { sqlite3_close_v2(src) }
-        sqlite3_busy_timeout(src, 5000)
-        try Self.runSqliteBackup(src: src, dst: dst, pagesPerStep: pagesPerStep, deadline: deadline)
+        dstHandle = nil
+        for suffix in Self.backupSidecars {
+            let sidecar = dstURL.path + suffix
+            guard fm.fileExists(atPath: sidecar) else { continue }
+            let attributes = try fm.attributesOfItem(atPath: sidecar)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw SyncCoreError.storage(detail: "Unexpected backup sidecar type")
+            }
+            try fm.removeItem(atPath: sidecar)
+        }
     }
 
     private static func runSqliteBackup(
@@ -342,13 +370,27 @@ public final class SqliteDatabase: @unchecked Sendable {
             let msg = String(cString: sqlite3_errmsg(dst))
             throw SyncCoreError.storage(detail: "sqlite3_backup_init failed: \(msg)")
         }
-        defer { _ = sqlite3_backup_finish(backup) }
+        var finished = false
+        defer { if !finished { _ = sqlite3_backup_finish(backup) } }
         while true {
             if Date() > deadline {
                 throw SyncCoreError.conflict(code: "SNAPSHOT_BACKUP_TIMEOUT", detail: "SQLite online backup timed out")
             }
             let rc = sqlite3_backup_step(backup, pagesPerStep)
             if rc == SQLITE_DONE {
+                finished = true
+                guard sqlite3_backup_finish(backup) == SQLITE_OK,
+                      sqlite3_wal_checkpoint_v2(dst, "main", SQLITE_CHECKPOINT_TRUNCATE, nil, nil) == SQLITE_OK else {
+                    throw SyncCoreError.storage(detail: "Failed to finalize SQLite backup")
+                }
+                var stmt: OpaquePointer?
+                defer { sqlite3_finalize(stmt) }
+                guard sqlite3_prepare_v2(dst, "PRAGMA journal_mode=DELETE", -1, &stmt, nil) == SQLITE_OK,
+                      sqlite3_step(stmt) == SQLITE_ROW, let value = sqlite3_column_text(stmt, 0),
+                      String(cString: value).lowercased() == "delete",
+                      sqlite3_step(stmt) == SQLITE_DONE else {
+                    throw SyncCoreError.storage(detail: "Backup requires a self-contained database")
+                }
                 break
             } else if rc == SQLITE_OK || rc == SQLITE_BUSY || rc == SQLITE_LOCKED {
                 if rc == SQLITE_BUSY || rc == SQLITE_LOCKED {

@@ -132,7 +132,7 @@ def register_domain_error_handlers(app: FastAPI) -> None:
                 "detail": (
                     "设置格式无效。请检查接口地址、参数范围、重复名称和模型分配"
                     if _request.url.path.startswith(
-                        ("/api/v1/settings/", "/api/v1/sync/provider-transfers")
+                        ("/api/v1/settings/", "/api/v1/sync/provider-transfers", "/api/v1/sync/s3/")
                     )
                     else jsonable_encoder(exc.errors())
                 ),

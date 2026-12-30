@@ -342,6 +342,15 @@ final class S3CryptoAndTrustTests: XCTestCase {
         }
     }
 
+    func testGenesisAndManifestEvidenceMustRemainPaired() throws {
+        XCTAssertThrowsError(try CommitCheckpoint(throughSeq: 0, lastCommitId: "unexpected", lastCommitDigest: nil))
+        XCTAssertThrowsError(try FrozenSlotHead(checkpoint: .genesis(), lastManifestGeneration: 1,
+            lastManifestDigest: nil, deviceName: nil, proofKind: .manifestTicket, recoveryBaselineRef: nil))
+        XCTAssertThrowsError(try FrozenSlotHead(checkpoint: .genesis(), lastManifestGeneration: 0,
+            lastManifestDigest: String(repeating: "e", count: 64), deviceName: nil,
+            proofKind: .manifestTicket, recoveryBaselineRef: nil))
+    }
+
     func testTrustChainRosterHandoverHistoricalCommitsAndSnapshots() throws {
         let crypto = S3CryptoAdapter()
         let vaultId = String(repeating: "ab", count: 16)

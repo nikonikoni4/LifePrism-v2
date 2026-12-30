@@ -1,4 +1,5 @@
 import ActivityContext
+import BackgroundTasks
 import ChatContext
 import Combine
 import DiaryContext
@@ -185,6 +186,44 @@ final class AppStore: ObservableObject {
     private static let themePrefKey = "lifeprism.theme.phase.preference.v1"
     private let storageQueue = DispatchQueue(label: "com.lifeprism.app.storage", qos: .userInitiated)
     private var container: AppContainer?
+    var objectStorage: MobileObjectStorage? { container?.objectStorage }
+    @Published private(set) var storageReady = false
+    private var storageTask: Task<Void, Never>?
+    private var backgroundID: UIBackgroundTaskIdentifier = .invalid
+
+    func refreshStorageStatus() async {
+        storageReady = (try? await objectStorage?.status().ready) ?? false
+    }
+
+    private func startStorageLoop() {
+        guard storageTask == nil, let service = objectStorage else { return }
+        storageTask = Task { [weak self] in
+            await self?.refreshStorageStatus()
+            var activation = true
+            while !Task.isCancelled, self?.isAppActive == true {
+                await service.poll(active: activation)
+                activation = false
+                if self?.isAppActive == true { try? await Task.sleep(nanoseconds: 2_000_000_000) }
+            }
+            if !Task.isCancelled {
+                self?.storageTask = nil
+                self?.finishStorageBackgroundTask()
+            }
+        }
+    }
+
+    func scheduleStorageRefresh() {
+        guard storageReady else { return }
+        let request = BGAppRefreshTaskRequest(identifier: "com.lifeprism.app.sync")
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private func finishStorageBackgroundTask() {
+        guard backgroundID != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundID)
+        backgroundID = .invalid
+    }
     var providerImporter: ProviderImporter? { container?.providerImporter }
     var speechInput: (any SpeechInputProtocol)? { container?.speechInput }
     @Published private(set) var models: [LlmServiceSummary] = []
@@ -349,6 +388,16 @@ final class AppStore: ObservableObject {
 
     func handleAppDidLeaveActive() {
         isAppActive = false
+        scheduleStorageRefresh()
+        if storageTask != nil && storageReady && backgroundID == .invalid {
+            backgroundID = UIApplication.shared.beginBackgroundTask(withName: "LifePrism Sync") { [weak self] in
+                Task { @MainActor in
+                    self?.storageTask?.cancel()
+                    self?.storageTask = nil
+                    self?.finishStorageBackgroundTask()
+                }
+            }
+        }
         lastBackgroundedAt = Date()
         stopSyncRequestWatcher()
     }
@@ -363,6 +412,8 @@ final class AppStore: ObservableObject {
         if Self.isNavigationTest { return }
         #endif
 
+        finishStorageBackgroundTask()
+        startStorageLoop()
         let now = Date()
         let backgroundSeconds = lastBackgroundedAt.map { now.timeIntervalSince($0) } ?? 0
         let networkChanged = (lastObservedNetworkChangeAt ?? .distantPast) > (lastSilentProbeAt ?? .distantPast)
@@ -408,6 +459,7 @@ final class AppStore: ObservableObject {
                 defaultDeviceName: UIDevice.current.name
             )
             self.container = appContainer
+            startStorageLoop()
             self.registeredSyncTableCount = appContainer.syncStore.registeredTables.count
             if let profile = try? appContainer.deviceIdentity.getLocalProfile() {
                 self.localDeviceName = profile.deviceName
@@ -641,6 +693,7 @@ final class AppStore: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 self.lastObservedNetworkChangeAt = Date()
+                Task { await self.objectStorage?.networkRecovered() }
                 self.logs.append("Network path changed (satisfied=\(isSatisfied)); refreshing LAN discovery")
                 self.restartBonjourDiscovery(clearResolved: true)
                 if isSatisfied && self.pairedCredential != nil {
@@ -1309,6 +1362,16 @@ final class AppStore: ObservableObject {
     }
 
     func runSync(overrideBaseURL: String? = nil) async {
+        if overrideBaseURL == nil, storageReady, let service = objectStorage {
+            guard !isSyncing else { return }
+            isSyncing = true
+            defer { isSyncing = false }
+            do {
+                try await service.perform(.sync)
+                await refreshNodeCounters()
+            } catch { lastErrorBanner = "对象存储同步未完成，请检查连接与授权" }
+            return
+        }
         _ = await performSyncWithOutcome(overrideBaseURL: overrideBaseURL)
     }
 

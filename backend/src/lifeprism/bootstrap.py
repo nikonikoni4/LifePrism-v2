@@ -71,6 +71,7 @@ from lifeprism.contexts.sync.application import (
     SyncCoordinator,
     SyncEngine,
 )
+from lifeprism.contexts.sync.application.auto_scheduler import AutoSyncScheduler
 from lifeprism.contexts.sync.domain import (
     DEFAULT_BLOB_CHUNK_BYTES,
     DEFAULT_CHANGES_PAGE_BYTES,
@@ -110,6 +111,7 @@ from lifeprism.contexts.sync.infra import (
     WindowsDpapiS3KeyStore,
     migrate_legacy_file_keystore_if_needed,
 )
+from lifeprism.contexts.sync.infra.safety_backup import SafetyBackup
 from lifeprism.contexts.time_blocks.application import TimeBlockService
 from lifeprism.contexts.time_blocks.infra import (
     SqliteTimeBlockRepository,
@@ -127,6 +129,7 @@ from lifeprism.infra.db import BlobPartition, Database
 from lifeprism.infra.llm import Gateway, ModelService, WindowsVault, provider_api_base
 from lifeprism.infra.preferences import Preferences
 from lifeprism.infra.provider_transfer import ProviderTransfers
+from lifeprism.infra.s3_transfer import S3Transfers
 from lifeprism.infra.sync_requests import SyncRequests
 from lifeprism.infra.sync_revisions import SyncRevisions
 from lifeprism.shared import (
@@ -462,6 +465,9 @@ class AppContainer:
     classification: ClassificationWorker
     preferences: Preferences
     models: ModelService
+    auto_sync: AutoSyncScheduler
+    s3_transfers: S3Transfers
+    safety_backup: SafetyBackup
     provider_transfers: ProviderTransfers
     sync_requests: SyncRequests
     sync_revisions: SyncRevisions
@@ -955,6 +961,14 @@ class AppContainer:
                 activity_repository=ActivityRepository(db),
                 preferences=preferences,
                 models=models,
+                auto_sync=AutoSyncScheduler(time.monotonic),
+                s3_transfers=S3Transfers(),
+                safety_backup=SafetyBackup(
+                    db,
+                    settings.paths.data_dir,
+                    s3_pre_merge_verifier,
+                    (("session/chat", "*.jsonl"), ("diary", "*.md")),
+                ),
                 provider_transfers=ProviderTransfers(
                     clock=db.clock,
                     active=lambda pid: any(p.peer_id == pid for p in pairing_service.list_peers()),
@@ -1028,6 +1042,7 @@ class AppContainer:
         with self._close_lock:
             if not self._closed:
                 # Only mark closed and release dir lock AFTER db.close() succeeds.
+                self.auto_sync.stop()
                 self.classification.stop()
                 self.db.close()
                 self._data_dir_lock.release()

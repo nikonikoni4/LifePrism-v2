@@ -39,6 +39,9 @@ struct SyncAndPairingView: View {
 
                 // Fixed module order (conflicts never jump to top inside Settings)
                 deviceSection
+                settingsSection(title: "对象存储") {
+                    ObjectStorageSection(store: store).padding(16)
+                }
                 connectionSection
                 syncSection
                 conflictSection

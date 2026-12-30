@@ -123,6 +123,7 @@ def list_paired_peers(
 @router.delete("/pairing/peers/{peer_id}", response_model=PairedPeerResponse)
 def revoke_paired_peer(peer_id: str, container: ContainerDep) -> PairedPeerResponse:
     revoked = container.pairing_service.revoke_peer(peer_id)
+    container.s3_transfers.forget(peer_id)
     container.provider_transfers.forget(peer_id)
     container.sync_requests.forget_peer(peer_id)
     return PairedPeerResponse.from_domain(revoked)

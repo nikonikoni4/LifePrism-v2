@@ -19,6 +19,7 @@ from lifeprism.adapters.http.routes_habits import router as habits_router
 from lifeprism.adapters.http.routes_media import router as media_router
 from lifeprism.adapters.http.routes_mood import router as mood_router
 from lifeprism.adapters.http.routes_records import router as records_router
+from lifeprism.adapters.http.routes_s3 import router as s3_router
 from lifeprism.adapters.http.routes_settings import router as settings_router
 from lifeprism.adapters.http.routes_sync_admin import router as sync_admin_router
 from lifeprism.adapters.http.routes_time_blocks import router as time_blocks_router
@@ -26,6 +27,7 @@ from lifeprism.adapters.http.routes_values import router as values_router
 from lifeprism.adapters.http.schemas import HealthResponse, SyncHostRuntimeInfo
 from lifeprism.bootstrap import AppContainer
 from lifeprism.infra.preferences import CaptureSettings, CaptureState
+from lifeprism.s3_service import S3Service
 
 DEFAULT_LOCAL_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
 DEFAULT_LOCAL_CORS_ORIGINS: tuple[str, ...] = ()
@@ -185,14 +187,19 @@ def create_http_app(
         app=container,
     )
 
+    s3 = S3Service(container)
+
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        container.auto_sync.start(s3.poll)
         try:
             yield
         finally:
+            container.auto_sync.stop()
             await agent.close()
 
     app = FastAPI(title="LifePrism Local API", version="2.0.0", lifespan=lifespan)
+    app.state.s3 = s3
     app.state.agent = agent
     app.state.container = container
     app.state.capture_reader = capture_reader
@@ -238,6 +245,7 @@ def create_http_app(
     app.include_router(commitments_router)
     app.include_router(records_router)
     app.include_router(sync_admin_router)
+    app.include_router(s3_router)
     app.include_router(activity_router)
     app.include_router(habits_router)
     app.include_router(time_blocks_router)

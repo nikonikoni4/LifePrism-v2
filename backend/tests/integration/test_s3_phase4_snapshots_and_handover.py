@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import secrets
 import sqlite3
 import sys
 import threading
@@ -10,9 +11,13 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
+from lifeprism.adapters.http.app import create_http_app
+from lifeprism.adapters.sync import create_sync_app
 from lifeprism.adapters.sync.s3_crypto import CryptographySyncCryptoAdapter
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.custom_records.domain.model import Entry, RecordField, RecordType
@@ -26,6 +31,7 @@ from lifeprism.contexts.sync.domain.s3_models import (
     S3_ROSTER_FORMAT_V3,
     VAULT_HEADER_REL_KEY,
     CommitCheckpoint,
+    DeviceRetirementTicket,
     DeviceRoster,
     FrozenSlotHead,
     RosterDeviceEntry,
@@ -55,6 +61,7 @@ from lifeprism.contexts.sync.domain.s3_models import (
 from lifeprism.contexts.sync.domain.s3_ports import BinaryWriterPort
 from lifeprism.contexts.sync.domain.s3_trust import (
     issue_device_cert,
+    issue_retirement_ticket,
     publish_roster_update_safely,
     verify_authenticated_roster,
     verify_checkpoint_dominance_step,
@@ -73,6 +80,7 @@ from lifeprism.contexts.sync.infra import (
     migrate_legacy_file_keystore_if_needed,
 )
 from lifeprism.infra.config import Settings
+from lifeprism.infra.s3_transfer import S3Offer
 from lifeprism.shared import (
     ConflictError,
     DataIntegrityError,
@@ -2313,3 +2321,176 @@ def test_phase4_cross_platform_interop_fixture_valid(tmp_path: Path) -> None:
             is not None
         )
         store_chk.assert_zero_non_probe_deletes()
+
+
+def test_phase4_mobile_retirement_wire_from_swift() -> None:
+    fixture = (
+        Path(__file__).resolve().parents[3] / "contracts/fixtures/s3_phase4_swift_to_python_v1.json"
+    )
+    wire = fixture.read_bytes()
+    assert len(wire) == 707
+    assert wire.endswith(b"\n")
+    raw = wire[:-1]
+    ticket = DeviceRetirementTicket.from_bytes(raw)
+    assert ticket.to_canonical_bytes() == raw
+    assert ticket.role == "mobile_client"
+    assert ticket.device_name == "Interop iPhone"
+    assert ticket.final_checkpoint.through_seq == 42
+    assert ticket.final_snapshot_ref is None
+    crypto = CryptographySyncCryptoAdapter()
+    issued = issue_retirement_ticket(
+        vault_id="a" * 32,
+        slot_id="b" * 32,
+        instance_id=InstanceId("ios#interop"),
+        role="mobile_client",
+        primary_term=2,
+        roster_generation=7,
+        roster_digest=Sha256Hex("c" * 64),
+        manifest_generation=5,
+        manifest_digest=Sha256Hex("d" * 64),
+        final_checkpoint=CommitCheckpoint(42, "c42", Sha256Hex("e" * 64)),
+        final_snapshot_ref=None,
+        device_name="Interop iPhone",
+        device_seed_32b=bytes(range(32)),
+        crypto=crypto,
+    )
+    assert issued.body_dict() == ticket.body_dict()
+    assert hashlib.sha256(issued.signing_message()).hexdigest() == (
+        "04660c8b1e61ab8a4056a28f9f547aed60264837f716863535503e18ca65d2eb"
+    )
+    assert issued.to_canonical_bytes() + b"\n" == wire
+    public_key = crypto.ed25519_pubkey_from_seed(bytes(range(32)))
+    assert crypto.ed25519_verify(public_key, ticket.signing_message(), ticket.signature_bytes)
+    assert not crypto.ed25519_verify(
+        public_key, ticket.signing_message() + b"x", ticket.signature_bytes
+    )
+
+
+def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
+    """Real local/paired HTTP adapters and engine, isolated data, fake object storage."""
+    crypto = CryptographySyncCryptoAdapter()
+    store = FakeS3ObjectStore()
+    clock = _MutableClock()
+    token = secrets.token_hex(32)
+    with (
+        _open_node(tmp_path, "desktop", "win", clock) as app,
+        _open_node(tmp_path, "phone", "ios", clock, role="mobile_client") as phone,
+    ):
+        app.s3_key_store = InMemoryS3KeyStore()
+        challenge = app.pairing_service.create_challenge()
+        paired = app.pairing_service.claim_challenge(
+            pair_code=challenge.pair_code, display_name="Phone", peer_instance_id=phone.instance_id
+        )
+        cfg = _default_s3_config()
+        local = "/api/v1/sync/s3/"
+        lan = "/sync/v1/s3-config-transfers/"
+        sample = secrets.token_hex(24)
+        # Isolate credential protection on non-Windows test runners.
+        encrypted: dict[bytes, bytes] = {}
+
+        def protect(data: bytes) -> bytes:
+            identifier = secrets.token_bytes(32)
+            encrypted[identifier] = data
+            return identifier
+
+        with (
+            patch("lifeprism.s3_service.BotocoreS3Client", return_value=store),
+            patch("lifeprism.s3_service.protect_connection", side_effect=protect),
+            patch("lifeprism.s3_service.unprotect_connection", side_effect=encrypted.__getitem__),
+            TestClient(
+                create_http_app(app, local_api_token=token),
+                base_url="http://127.0.0.1",
+                headers={"X-LifePrism-Token": token},
+            ) as pc,
+            TestClient(
+                create_sync_app(app),
+                base_url="https://testserver",
+                headers={"Authorization": "Bearer " + paired.bearer_token},
+            ) as client,
+        ):
+            assert pc.post(local + "status", json={}).json()["auto"] is True
+            invalid = pc.post(local + "config", json={"secret_key": [sample]})
+            assert invalid.status_code == 422
+            assert sample not in invalid.text
+            configured = pc.post(
+                local + "config",
+                json=dict(
+                    endpoint=cfg.endpoint,
+                    bucket=cfg.bucket,
+                    prefix=cfg.prefix,
+                    region=cfg.region,
+                    access_key="fixture",
+                    secret_key=sample,
+                ),
+            )
+            assert configured.status_code == 200, configured.text
+            assert sample not in configured.text
+            assert pc.post(local + "probe", json={}).json()["writable"] is True
+            created = pc.post(local + "init", json={})
+            assert created.status_code == 200, created.text
+            rk = created.json()["recovery_key"]
+            assert rk
+            assert created.headers["cache-control"] == "no-store"
+            assert rk not in pc.post(local + "status", json={}).text
+            _save_diary(app, "2026-12-28", "sample")
+            attachment = app.media_service.attach_bytes(
+                owner_type="diary",
+                owner_id="2026-12-28",
+                media_kind="image",
+                ext="png",
+                mime_type="image/png",
+                data=b"test-media",
+            )
+            receipt = app.safety_backup.create()
+            assert receipt.blob_count == 1
+            app.safety_backup.restore(receipt, tmp_path / "isolated-restore")
+            original = app.blob_store.path_for(attachment.sha256)
+            restored = (
+                tmp_path / "isolated-restore" / original.relative_to(app.settings.paths.data_dir)
+            )
+            assert restored.read_bytes() == original.read_bytes()
+            assert not original.samefile(restored)
+            assert pc.post(local + "sync", json={}).status_code == 200
+            authorized = pc.post(
+                local + "lan-config-transfer",
+                json=dict(
+                    peer_id=paired.peer.peer_id, credentials=False, decryption=True, recovery_key=rk
+                ),
+            )
+            assert authorized.status_code == 200, authorized.text
+            raw = client.get(lan + "pending")
+            offer = S3Offer.model_validate(raw.json())
+            assert sample not in raw.text
+            assert rk not in raw.text
+            seed, pub = crypto.generate_ed25519_keypair()
+            proof = dict(
+                grant_id=offer.grant_id,
+                public_key=encode_strict_base64(pub),
+                signature=encode_strict_base64(crypto.ed25519_sign(seed, offer.challenge())),
+            )
+            delivery = client.post(lan + "claim", json=proof)
+            assert delivery.status_code == 200, delivery.text
+            assert rk not in delivery.text
+            assert sample not in delivery.text
+            assert "admin_seed" not in delivery.text
+            assert "recovery_key" not in delivery.text
+            keys = delivery.json()
+            mobile = phone.build_object_sync_engine(
+                store, crypto=crypto, key_store=InMemoryS3KeyStore()
+            )
+            mobile.configure_bucket(cfg, local_role="mobile_client")
+            mobile.probe_and_record_capabilities(cfg)
+            state = mobile.join_existing_vault(
+                local_role="mobile_client",
+                local_slot_id=keys["slot_id"],
+                device_seed_32b=seed,
+                pre_unwrapped_rdk_32b=base64.b64decode(keys["rdk"]),
+                expected_admin_pubkey_32b=base64.b64decode(keys["admin_public_key"]),
+            )
+            assert state.init_state == "READY"
+            assert not state.read_only_restore_only
+            assert client.post(lan + "claim", json=proof).status_code == 400
+            assert (
+                client.post(lan + "confirm", json={"grant_id": offer.grant_id}).status_code == 200
+            )
+            store.assert_zero_non_probe_deletes()

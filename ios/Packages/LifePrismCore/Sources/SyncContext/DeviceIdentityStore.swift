@@ -175,6 +175,20 @@ public final class DeviceIdentityStore: @unchecked Sendable {
 
     public var instanceId: String { db.instanceId }
 
+    public func refreshLocalInstanceId() throws {
+        try db.inTransaction {
+            guard try db.getMeta("instance_id") == db.instanceId else {
+                throw SyncCoreError.dataIntegrity(code: "INSTANCE_ID_MISMATCH", detail: "Database identity changed")
+            }
+            try db.execute("DELETE FROM sync_known_devices WHERE scope = 'local' AND instance_id <> ?",
+                           params: [.text(db.instanceId)])
+            let profile = try getLocalProfile()
+            try upsertInTx(KnownDevice(scope: DeviceNamePolicy.localScope, instanceId: profile.instanceId,
+                                       displayName: profile.deviceName, platform: profile.platform,
+                                       updatedAt: formatUtcMicros(db.clock.nowUtcMicros())))
+        }
+    }
+
     public func getLocalProfile() throws -> LocalDeviceProfile {
         let stored: String? = try db.inRead {
             try db.getMeta(Self.metaKey)

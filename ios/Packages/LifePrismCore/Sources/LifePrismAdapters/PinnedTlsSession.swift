@@ -623,6 +623,24 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
     enum ProviderAction: String { case pending, claim, decline, confirm }
 
     /// This route is deliberately outside SyncTransportProtocol and the background sync engine.
+    public enum S3TransferAction: String, Sendable { case create, pending, claim, confirm, decline }
+
+    public func s3Transfer(_ action: S3TransferAction, fields: [String: String] = [:]) async throws -> Data {
+        let body = action == .pending ? nil : try JSONEncoder().encode(fields)
+        guard (body?.count ?? 0) <= 4096 else {
+            throw SyncCoreError.validation(code: "TRANSFER_TOO_LARGE", detail: "授权内容过大")
+        }
+        let request = try buildRequest(path: "sync/v1/s3-config-transfers/\(action.rawValue)",
+            method: action == .pending ? "GET" : "POST", additionalHeaders: ["Cache-Control": "no-store"],
+            contentType: body == nil ? nil : "application/json", body: body)
+        let (data, response) = try await performPinnedRequest(session: session, delegate: delegate,
+            request: request, maxResponseBytes: 4096)
+        guard response.statusCode == 200 else {
+            throw SyncCoreError.network(statusCode: response.statusCode, code: "S3_TRANSFER_FAILED", detail: "授权已失效，请重新授权")
+        }
+        return data
+    }
+
     func providerTransfer(_ action: ProviderAction, grantId: String? = nil) async throws -> Data {
         let body = try grantId.map { try makeWireEncoder().encode(["grant_id": $0]) }
         let request = try buildRequest(

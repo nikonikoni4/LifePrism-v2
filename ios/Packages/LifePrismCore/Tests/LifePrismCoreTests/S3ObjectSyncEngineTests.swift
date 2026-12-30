@@ -12,7 +12,7 @@ import XCTest
 
 // MARK: - Deterministic In-Memory S3 Store with Conditional & Fault Injection
 
-private final class InMemoryS3Store: ObjectStorePort, @unchecked Sendable {
+final class InMemoryS3Store: ObjectStorePort, @unchecked Sendable {
     struct StoredObj {
         var body: Data
         var etag: String
@@ -247,7 +247,7 @@ private final class InMemoryS3Store: ObjectStorePort, @unchecked Sendable {
 // MARK: - Phase 3 Full Swift ObjectSyncEngine Tests
 
 final class S3ObjectSyncEngineTests: XCTestCase {
-    private func makeConfig() throws -> S3Config {
+    func makeConfig() throws -> S3Config {
         try S3Config(
             endpoint: "https://s3.example.test",
             region: "us-east-1",
@@ -256,7 +256,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         )
     }
 
-    private func makeNode(
+    func makeNode(
         prefix: String,
         role: SyncRole,
         name: String,
@@ -278,7 +278,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         return (container, dir)
     }
 
-    private func registerMobileSlotInRoster(
+    func registerMobileSlotInRoster(
         store: InMemoryS3Store,
         winContainer: AppContainer,
         mobileContainer: AppContainer,
@@ -288,6 +288,9 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         let vaultId = try XCTUnwrap(winState.vaultId)
         let winKeys = try XCTUnwrap(try winContainer.s3KeyStore.load(keyRef: try XCTUnwrap(winState.keyRef)))
         let crypto = winContainer.s3Crypto
+        let bytes = try XCTUnwrap(store.rawGet(relKey: "vault.json")?.body)
+        var unlocked = try crypto.unwrapVaultKeys(header: VaultHeader.fromBytes(bytes), rk16B: Data(repeating: 7, count: 16), passphrase: nil)
+        defer { unlocked.wipeAdminSeed() }
         let (mobSeed, mobPub) = try crypto.generateEd25519Keypair()
         let cpPair = try XCTUnwrap(try winContainer.s3StateStore.getRosterCheckpoint(vaultId: vaultId))
         let prevRoster = cpPair.checkpoint.verifiedRoster
@@ -304,7 +307,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
             devicePubkeyB64: mobPub.base64EncodedString(),
             role: .mobileClient,
             issuedTerm: prevRoster.primaryTerm,
-            adminSeed32B: try XCTUnwrap(winKeys.adminSeed32B),
+            adminSeed32B: unlocked.vaultAdminSeed,
             crypto: crypto
         )
         let mobEntry = try RosterDeviceEntry(
@@ -333,7 +336,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
             currentVerified: prevVerified,
             currentHeadEtag: curHeadEtag,
             nextRoster: nextRoster,
-            adminSeed32B: try XCTUnwrap(winKeys.adminSeed32B),
+            adminSeed32B: unlocked.vaultAdminSeed,
             expectedAdminPubkeyBytes: winKeys.adminPubkey32B,
             rdk: winKeys.rdk32B,
             crypto: crypto
@@ -353,7 +356,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         // Inject transient failure on vault.json PUT -> leaves VAULT_PREPARED
         store.setOnceFault(for: "PUT:vault.json", SyncCoreError.network(statusCode: 503, code: "S3_STORAGE_ERROR", detail: "temp"))
         do {
-            _ = try await engine.initVault(mKib: 16384, t: 1, p: 1)
+            _ = try await engine.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
             XCTFail("Expected 503 during vault PUT")
         } catch {}
         XCTAssertEqual(try win.s3StateStore.getState()?.initState, .vaultPrepared)
@@ -361,13 +364,13 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         // Inject transient failure on device_roster.lpe PUT -> advances through VAULT_CREATED -> ROSTER_PREPARED
         store.setOnceFault(for: "PUT:device_roster.lpe", SyncCoreError.network(statusCode: 503, code: "S3_STORAGE_ERROR", detail: "temp"))
         do {
-            _ = try await engine.initVault(mKib: 16384, t: 1, p: 1)
+            _ = try await engine.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
             XCTFail("Expected 503 during roster PUT")
         } catch {}
         XCTAssertEqual(try win.s3StateStore.getState()?.initState, .rosterPrepared)
 
         // Resume cleanly -> reaches READY!
-        let (readyState, _) = try await engine.initVault(mKib: 16384, t: 1, p: 1)
+        let (readyState, _) = try await engine.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
         XCTAssertEqual(readyState.initState, .ready)
         XCTAssertTrue(win.syncCoordinator.s3Enabled)
 
@@ -396,7 +399,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         let winEngine = win.buildObjectSyncEngine(store: store)
         _ = try winEngine.configureBucket(cfg, localRole: .windowsPrimary)
         _ = try await winEngine.probeAndRecordCapabilities(config: cfg)
-        let (winReady, _) = try await winEngine.initVault(mKib: 16384, t: 1, p: 1)
+        let (winReady, _) = try await winEngine.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
         let vaultId = try XCTUnwrap(winReady.vaultId)
 
         // Register mobile slot in roster and join on iPhone
@@ -521,7 +524,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         let winEngine = win.buildObjectSyncEngine(store: store)
         _ = try winEngine.configureBucket(cfg, localRole: .windowsPrimary)
         _ = try await winEngine.probeAndRecordCapabilities(config: cfg)
-        let (winReady, _) = try await winEngine.initVault(mKib: 16384, t: 1, p: 1)
+        let (winReady, _) = try await winEngine.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
         let vaultId = try XCTUnwrap(winReady.vaultId)
         let winSlot = try XCTUnwrap(winReady.localSlotId)
 
@@ -603,7 +606,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         let winEngine = win.buildObjectSyncEngine(store: store)
         _ = try winEngine.configureBucket(cfg, localRole: .windowsPrimary)
         _ = try await winEngine.probeAndRecordCapabilities(config: cfg)
-        let (winReady, _) = try await winEngine.initVault(mKib: 16384, t: 1, p: 1)
+        let (winReady, _) = try await winEngine.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
         let vaultId = try XCTUnwrap(winReady.vaultId)
 
         let mobSlot = "00000000000000000000000000000004"
@@ -637,9 +640,8 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         let bundleDir = backupRoot.appendingPathComponent("bk-001", isDirectory: true)
         try FileManager.default.createDirectory(at: bundleDir, withIntermediateDirectories: true)
         let dbCopy = bundleDir.appendingPathComponent("lifeprism.db", isDirectory: false)
-        let fakeDbData = Data("sqlite-backup-snapshot-bytes".utf8)
-        try fakeDbData.write(to: dbCopy)
-        let dbSha = sha256Hex(fakeDbData)
+        try mob.db.backupToFile(destinationURL: dbCopy)
+        let dbSha = sha256Hex(try Data(contentsOf: dbCopy))
         let curMobSeq = try mob.syncStore.currentSyncSeq()
         let manifestObj: [String: Any] = [
             "backup_id": "bk-001",
@@ -656,7 +658,8 @@ final class S3ObjectSyncEngineTests: XCTestCase {
             frozenSyncSeq: curMobSeq,
             dbSha256: dbSha,
             manifestSha256: sha256Hex(manifestBytes),
-            createdAt: "2026-12-30T00:00:00.000000Z"
+            createdAt: "2026-12-30T00:00:00.000000Z",
+            blobFilesDigest: try computeSnapshotRequiredBlobsDigest([]), blobCount: 0
         )
         _ = try await mobEngine.joinExistingVault(
             localRole: .mobileClient,

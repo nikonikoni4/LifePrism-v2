@@ -16,6 +16,7 @@ import type { Results } from '@bridge/settings';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Panel, Row, Switch, Load, Modal, message, useSettings } from './parts';
 import type { ShellProps } from './System';
+import { ObjectStorage } from './ObjectStorage';
 import { ProviderTransfer } from './ProviderTransfer';
 import { useSyncControl } from './useSyncControl';
 
@@ -193,7 +194,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
               onClick={() => void handleRequestSync()}
             >
               <RefreshCw />
-              立即同步
+              {ctrl.storage.data?.enabled ? '局域网备用同步' : '立即同步'}
             </button>
           )}
           <button
@@ -220,6 +221,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
         </p>
       )}
 
+      <ObjectStorage status={ctrl.storage.data} peers={ctrl.activePeers} refresh={ctrl.storage.refetch} />
       <Panel title="本机设备信息">
         {device.error ? (
           <Load error={device.error} />

@@ -16,7 +16,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
     private static let maxWalPrepareRetries = 2
 
     public let backend: any S3EngineBackendPort
-    public let store: any ObjectStorePort
+    public let store: any AppendOnlyObjectStorePort
     public let crypto: any SyncCryptoPort
     public let coordinator: SyncCoordinator
     public let keyStore: any S3KeyStorePort
@@ -27,11 +27,12 @@ public final class ObjectSyncEngine: @unchecked Sendable {
     public let clock: any SyncClock
     public let preMergeVerifier: (any PreMergeBackupVerifierPort)?
     public let preSyncHooks: [any S3PreSyncHookProtocol]
+    public let isolatedRebuildExecutor: IsolatedDivergenceRebuildExecutor?
     public let segmentSoftBudgetBytes: Int
 
     public init(
         backend: any S3EngineBackendPort,
-        store: any ObjectStorePort,
+        store: any AppendOnlyObjectStorePort,
         crypto: any SyncCryptoPort,
         coordinator: SyncCoordinator,
         keyStore: any S3KeyStorePort,
@@ -42,8 +43,10 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         clock: any SyncClock = SystemSyncClock(),
         preMergeVerifier: (any PreMergeBackupVerifierPort)? = nil,
         preSyncHooks: [any S3PreSyncHookProtocol] = [],
+        isolatedRebuildExecutor: IsolatedDivergenceRebuildExecutor? = nil,
         segmentSoftBudgetBytes: Int = S3WalConstants.segmentSoftBudgetBytes
     ) {
+        self.isolatedRebuildExecutor = isolatedRebuildExecutor
         self.backend = backend
         self.store = store
         self.crypto = crypto
@@ -192,6 +195,8 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             let rth = try self.registeredTablesHash()
             var formattedRk: String? = nil
 
+            var transientRK = rk16B ?? Data()
+            defer { transientRK.resetBytes(in: 0..<transientRK.count) }
             // Step 1: UNCONFIGURED -> VAULT_PREPARED
             if st.initState == .unconfigured {
                 let rawRk: Data
@@ -203,7 +208,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                     rawRk = generated.rk16B
                     formattedRk = generated.formatted
                 }
-                let (header, secrets) = try self.crypto.createVaultHeader(
+                var (header, secrets) = try self.crypto.createVaultHeader(
                     rk16B: rawRk,
                     passphrase: passphrase,
                     protocolVersion: S3CryptoConstants.syncProtocolVersion,
@@ -213,6 +218,8 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                     t: t,
                     p: p
                 )
+                defer { secrets.wipeAdminSeed() }
+                transientRK = rawRk
                 let slotId = localSlotId ?? Self.slotIdFromUuid()
                 let (devSeed, devPub) = try self.crypto.generateEd25519Keypair()
                 let keyRef = "vault:\(header.vaultId):slot:\(slotId)"
@@ -220,7 +227,6 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                     vaultId: header.vaultId,
                     rdk32B: secrets.rdk,
                     adminPubkey32B: secrets.vaultAdminPubkey,
-                    adminSeed32B: secrets.vaultAdminSeed,
                     localSlotId: slotId,
                     deviceSeed32B: devSeed,
                     devicePubkey32B: devPub
@@ -274,8 +280,16 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             // Step 3: VAULT_CREATED -> ROSTER_PREPARED
             if st.initState == .vaultCreated {
                 try await self.verifyRemoteVaultIdentity(st)
-                guard let adminSeed = keys.adminSeed32B, let devPub = keys.devicePubkey32B else {
+                guard transientRK.count == 16, let path = st.frozenInitVaultRelPath,
+                      let bytes = try self.staging.readFrozenFile(relPath: path),
+                      self.crypto.sha256Hex(bytes) == st.frozenInitVaultSha256,
+                      let devPub = keys.devicePubkey32B else {
                     throw SyncCoreError.dataIntegrity(code: "KEY_MATERIAL_MISSING", detail: "Missing admin/device keys for genesis roster")
+                }
+                var unlocked = try self.crypto.unwrapVaultKeys(header: VaultHeader.fromBytes(bytes), rk16B: transientRK, passphrase: passphrase)
+                defer { unlocked.wipeAdminSeed() }
+                guard unlocked.vaultId == vaultId, unlocked.rdk == keys.rdk32B, unlocked.vaultAdminPubkey == keys.adminPubkey32B else {
+                    throw SyncCoreError.dataIntegrity(code: "KEY_MATERIAL_MISMATCH", detail: "Frozen vault identity mismatch")
                 }
                 let cert = try S3TrustVerifier.issueDeviceCert(
                     vaultId: vaultId,
@@ -284,7 +298,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                     devicePubkeyB64: devPub.base64EncodedString(),
                     role: .windowsPrimary,
                     issuedTerm: 1,
-                    adminSeed32B: adminSeed,
+                    adminSeed32B: unlocked.vaultAdminSeed,
                     crypto: self.crypto
                 )
                 let entry = try RosterDeviceEntry(
@@ -315,7 +329,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                     relKey: S3CryptoConstants.deviceRosterRelKey,
                     signerKind: S3CryptoConstants.lpe2SignerAdmin,
                     signerSlotIdHex: S3CryptoConstants.lpe2AdminSlotHex,
-                    signingSeed32B: adminSeed,
+                    signingSeed32B: unlocked.vaultAdminSeed,
                     rdk: keys.rdk32B,
                     compress: true
                 )
@@ -535,12 +549,11 @@ public final class ObjectSyncEngine: @unchecked Sendable {
 
             let rdk: Data
             let adminPub: Data
-            var adminSeed: Data? = nil
             if let rk = rk16B {
-                let unwrapped = try self.crypto.unwrapVaultKeys(header: header, rk16B: rk, passphrase: passphrase)
+                var unwrapped = try self.crypto.unwrapVaultKeys(header: header, rk16B: rk, passphrase: passphrase)
                 rdk = unwrapped.rdk
                 adminPub = unwrapped.vaultAdminPubkey
-                adminSeed = unwrapped.vaultAdminSeed
+                unwrapped.wipeAdminSeed()
             } else if let preRdk = preUnwrappedRdk32B, let expAdmin = expectedAdminPubkey32B {
                 rdk = preRdk
                 adminPub = expAdmin
@@ -634,7 +647,6 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 vaultId: header.vaultId,
                 rdk32B: rdk,
                 adminPubkey32B: adminPub,
-                adminSeed32B: adminSeed,
                 localSlotId: localSlotId,
                 deviceSeed32B: deviceSeed32B,
                 devicePubkey32B: devPub
@@ -796,7 +808,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         wal: S3OutboxWalRecord
     ) async throws -> Bool {
         guard wal.walKind == .data,
-              let fc = entry.finalCheckpoint,
+              let fc = entry.effectiveFinalCheckpoint,
               let targetCid = wal.targetCommitId,
               let targetDigest = wal.targetCommitDigest,
               wal.throughSeqInclusive <= fc.throughSeq
@@ -912,7 +924,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         remoteEtagHint: String? = nil
     ) async throws -> Never {
         if let entry = entry,
-           entry.finalCheckpoint != nil,
+           entry.effectiveFinalCheckpoint != nil,
            try await isWalCoveredByFinalCheckpoint(keys: keys, verifiedRoster: verifiedRoster, entry: entry, wal: wal)
         {
             let etag = remoteEtagHint ?? state.localManifestEtag ?? "\"retired-converged\""
@@ -1094,7 +1106,33 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         }
     }
 
-    private func publishLocalChangesLeased() async throws -> S3PublishReport {
+    private enum PublishPermit { case regular, retirement }
+
+    private func ensurePublishAllowed(_ permit: PublishPermit = .regular) throws {
+        let state = try requireState()
+        guard state.handoverFreezeState == .none ||
+                (permit == .retirement && state.handoverFreezeState == .preparingRetirement) else {
+            throw SyncCoreError.conflict(code: "HANDOVER_FROZEN", detail: "Publication is frozen")
+        }
+        let phase = try backend.getRestoreState()?.phase ?? .idle
+        guard try backend.getBootstrapState() != "restoring", phase == .idle else {
+            throw SyncCoreError.conflict(code: "RESTORE_IN_PROGRESS", detail: "Restore has not completed")
+        }
+        guard !state.readOnlyRestoreOnly, state.localSlotId != nil else {
+            throw SyncCoreError.conflict(code: "READ_ONLY_RESTORE_ONLY", detail: "A writable slot is required")
+        }
+    }
+
+    public func publishSnapshot() async throws -> SnapshotAuthorizedRef {
+        guard try requireState().localRole == .windowsPrimary else {
+            throw SyncCoreError.conflict(code: "PRIMARY_REQUIRED_FOR_SNAPSHOT", detail: "Only the Windows primary may publish snapshots")
+        }
+        try ensurePublishAllowed()
+        throw SyncCoreError.conflict(code: "PRIMARY_REQUIRED_FOR_SNAPSHOT", detail: "Snapshot publication requires the Windows engine")
+    }
+
+    private func publishLocalChangesLeased(permit: PublishPermit = .regular) async throws -> S3PublishReport {
+        try ensurePublishAllowed(permit)
         for hook in preSyncHooks {
             try hook.beforeSyncRead()
         }
@@ -1420,6 +1458,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         if !wal.requiredBlobs.isEmpty {
             try backend.updateWalState(walId: wal.walId, state: .uploadingBlobs)
             for b in wal.requiredBlobs {
+                try Task.checkCancellation()
                 if try await uploadRequiredBlob(state: state, keys: keys, blob: b) {
                     blobsUploaded += 1
                 }
@@ -1431,6 +1470,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         if !wal.segments.isEmpty {
             try backend.updateWalState(walId: wal.walId, state: .uploadingSegments)
             for seg in wal.segments {
+                try Task.checkCancellation()
                 guard let frozenSeg = try staging.readFrozenFile(relPath: seg.frozenSegRelPath),
                       utf8Equal(crypto.sha256Hex(frozenSeg), seg.segBytesSha256)
                 else {
@@ -1498,6 +1538,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             )
         }
 
+        try Task.checkCancellation()
         let manifestKey = try deviceManifestRelKey(slotId: wal.slotId)
         let putRes: S3PutResult
         do {
@@ -1713,9 +1754,6 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             (blobsDownloaded, blobsInstalled, blobsDeferred) = try await processDownloadTasks(state: st, keys: keys)
         }
 
-        if restoreMode {
-            try backend.clearRestoringBootstrapState()
-        }
 
         return S3PullReport(
             rosterGeneration: verifiedRoster.roster.rosterGeneration,
@@ -1808,6 +1846,9 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             let obsCid = cursor?.observedCommitId
             let obsCdig = cursor?.observedCommitDigest
 
+            if cursor?.observedHeadKind == .finalCheckpoint {
+                throw SyncCoreError.dataIntegrity(code: "FINAL_CHECKPOINT_MUTATED", detail: "Frozen slot became active")
+            }
             if parsed.manifestGeneration < obsGen {
                 try backend.setRemoteHalt(reason: "REMOTE_MANIFEST_ROLLBACK", haltWalId: nil)
                 throw SyncCoreError.dataIntegrity(code: "REMOTE_MANIFEST_ROLLBACK", detail: "Manifest generation regressed")
@@ -1957,7 +1998,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         let appCid = cursor?.appliedCommitId
         let appCdig = cursor?.appliedCommitDigest
 
-        guard let fc = entry.finalCheckpoint else {
+        guard let fc = entry.effectiveFinalCheckpoint else {
             if obsSeq > 0 || appSeq > 0 {
                 try backend.setRemoteHalt(reason: "HISTORICAL_CHECKPOINT_CONFLICT", haltWalId: nil)
                 throw SyncCoreError.dataIntegrity(code: "HISTORICAL_CHECKPOINT_CONFLICT", detail: "Revoked slot has final_checkpoint=nil but local cursor > 0")
@@ -1977,14 +2018,52 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             try backend.setRemoteHalt(reason: "HISTORICAL_CHECKPOINT_FORK", haltWalId: nil)
             throw SyncCoreError.dataIntegrity(code: "HISTORICAL_CHECKPOINT_FORK", detail: "Observed cursor forks from final_checkpoint")
         }
+        if let cursor, cursor.observedHeadKind != .none {
+            let frozen = cursor.observedHeadKind == .finalCheckpoint
+            let old = try SnapshotCoveredCheckpoint(slotId: entry.slotId, instanceId: cursor.instanceId, role: entry.role,
+                headKind: frozen ? .finalCheckpoint : .manifest,
+                manifestGeneration: frozen ? (cursor.frozenManifestGeneration ?? 0) : cursor.observedManifestGeneration,
+                manifestDigest: frozen ? cursor.frozenManifestDigest : cursor.observedManifestDigest,
+                throughSeq: obsSeq, commitId: obsCid, commitDigest: obsCdig)
+            _ = try S3TrustVerifier.verifyCheckpointDominanceStep(old: old, new: frozenCoverage(entry), rosterEntry: entry)
+        }
         if appSeq == fc.throughSeq {
+            _ = try backend.saveObservedFinalCheckpoint(vaultId: vaultId, slotId: entry.slotId, instanceId: entry.instanceId,
+                throughSeq: fc.throughSeq, lastCommitId: fc.lastCommitId, lastCommitDigest: fc.lastCommitDigest,
+                frozenManifestGeneration: entry.finalHead?.lastManifestGeneration ?? 0,
+                frozenManifestDigest: entry.finalHead?.lastManifestDigest, deviceName: entry.finalHead?.deviceName)
             return (0, 0)
         }
+        do {
+            return try await replayFrozenSuffix(state: state, keys: keys, verifiedRoster: verifiedRoster,
+                entry: entry, restoreMode: restoreMode, fc: fc, cursor: cursor)
+        } catch where Self.isDataIntegrityOrValidation(error) || Self.isNotFound(error) {
+            guard let ref = entry.finalHead?.recoveryBaselineRef ?? entry.finalSnapshotRef,
+                  let header = try await snapshotHeader(verifiedRoster, keys: keys, expected: ref),
+                  let cp = header.meta.coveredBySlot(entry.slotId), cp.throughSeq > appSeq else { throw error }
+            throw SnapshotBaselineRebaseRequiredError(snapshotRef: ref, slotId: entry.slotId,
+                unprovableLocalAnchor: appSeq > 0 || obsSeq > 0, detail: "Cannot establish ancestry to authorized snapshot")
+        }
+    }
 
+    private func replayFrozenSuffix(state: S3SyncStateRecord, keys: S3KeyMaterial, verifiedRoster: VerifiedRoster,
+        entry: RosterDeviceEntry, restoreMode: Bool, fc: CommitCheckpoint,
+        cursor: S3DeviceCursorRecord?) async throws -> (applied: Int, mutated: Int) {
+        let vaultId = try requireVaultId(state)
+        let obsSeq = cursor?.observedThroughSeq ?? 0
+        let obsCid = cursor?.observedCommitId
+        let obsCdig = cursor?.observedCommitDigest
+        let appSeq = cursor?.appliedThroughSeq ?? 0
+        let appCid = cursor?.appliedCommitId
+        let appCdig = cursor?.appliedCommitDigest
         var envelopesDesc: [(String, Data)] = []
         var curId: String? = fc.lastCommitId
         var sawObserved = (obsSeq == appSeq)
+        var visited = Set<String>()
         while let cid = curId, cid != appCid {
+            guard visited.insert(cid).inserted else {
+                throw SyncCoreError.dataIntegrity(code: "HISTORICAL_CHAIN_INVALID", detail: "Cycle in frozen history")
+            }
             let relKey = try deviceSegmentRelKey(slotId: entry.slotId, commitId: cid)
             guard let got = try await store.getObject(
                 relKey: relKey,
@@ -2043,7 +2122,10 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             instanceId: entry.instanceId,
             throughSeq: fc.throughSeq,
             lastCommitId: fc.lastCommitId,
-            lastCommitDigest: fc.lastCommitDigest
+            lastCommitDigest: fc.lastCommitDigest,
+            frozenManifestGeneration: entry.finalHead?.lastManifestGeneration ?? 0,
+            frozenManifestDigest: entry.finalHead?.lastManifestDigest,
+            deviceName: entry.finalHead?.deviceName
         )
         return try applyVerifiedSegmentsForward(
             state: state,
@@ -3092,7 +3174,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                             commitDigest: nil
                         )
                     }
-                } else if let fc = entry.finalCheckpoint {
+                } else if let fc = entry.effectiveFinalCheckpoint {
                     if cur == nil
                         || cur?.appliedThroughSeq != fc.throughSeq
                         || cur?.appliedCommitId != fc.lastCommitId
@@ -3147,7 +3229,9 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             ) {
                 do {
                     let vh = try VaultHeader.fromBytes(vObj.body)
-                    if vh.vaultId != vaultId {
+                    if vh.vaultId != vaultId || vh.vaultAdminPubkeyBytes != keys.adminPubkey32B ||
+                        vh.protocolVersion != roster.protocolVersion || vh.schemaVersion != roster.schemaVersion ||
+                        vh.registeredTablesHash != roster.registeredTablesHash {
                         historyOk = false
                         failureReason = "VAULT_HEADER_MISMATCH"
                     }
@@ -3160,19 +3244,33 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 failureReason = "VAULT_HEADER_MISSING"
             }
 
-            if historyOk && roster.rosterGeneration > 1 {
+            if historyOk {
+                var archives: [(String, Data)] = []
                 for gen in 1..<roster.rosterGeneration {
-                    let arcKey = try rosterArchiveRelKey(generation: gen)
-                    if try await self.store.getObject(
-                        relKey: arcKey,
-                        ifNoneMatch: nil,
-                        ifMatch: nil,
-                        byteRange: nil,
-                        maxBytes: S3WalConstants.controlMaxGetBytes
-                    ) == nil {
+                    let key = try rosterArchiveRelKey(generation: gen)
+                    guard let object = try await self.store.getObject(relKey: key, ifNoneMatch: nil, ifMatch: nil,
+                            byteRange: nil, maxBytes: S3WalConstants.controlMaxGetBytes) else {
                         historyOk = false
                         failureReason = "MISSING_ROSTER_ARCHIVE"
                         break
+                    }
+                    archives.append((key, object.body))
+                }
+                if historyOk {
+                    let head = try await self.readControl(S3CryptoConstants.deviceRosterRelKey)
+                    do {
+                        let fresh = try S3TrustVerifier.verifyAuthenticatedRoster(prevCheckpoint: nil,
+                            targetRosterEnvelope: head, expectedVaultId: vaultId, expectedAdminPubkeyBytes: keys.adminPubkey32B,
+                            expectedProtocolVersion: roster.protocolVersion, expectedSchemaVersion: roster.schemaVersion,
+                            expectedRegisteredTablesHash: roster.registeredTablesHash, rdk: keys.rdk32B, crypto: self.crypto,
+                            intermediateEnvelopes: archives)
+                        if fresh.rosterDigest != verifiedRoster.rosterDigest {
+                            historyOk = false
+                            failureReason = "REMOTE_STATE_CHANGED_DURING_VERIFY"
+                        }
+                    } catch {
+                        historyOk = false
+                        failureReason = "ROSTER_CHAIN_BROKEN"
                     }
                 }
             }
@@ -3203,6 +3301,33 @@ public final class ObjectSyncEngine: @unchecked Sendable {
             }
 
             // 4. Verify all required active blobs
+            var proofRef: SnapshotAuthorizedRef?
+            if failureReason == "MISSING_OR_CORRUPT_HISTORY_SEGMENT",
+               let header = try await self.snapshotHeader(verifiedRoster, keys: keys) {
+                let session = try await self.stageSnapshot(header, roster: verifiedRoster, keys: keys)
+                defer { session.closeAndCleanup() }
+                var valid = true
+                var suffixCount = 0
+                for entry in roster.devices {
+                    let stop = header.meta.coveredBySlot(entry.slotId)
+                    guard let info = slotCheckpoints[entry.slotId], info.throughSeq >= (stop?.throughSeq ?? 0) else {
+                        valid = false
+                        break
+                    }
+                    if info.throughSeq == 0 { continue }
+                    guard let cid = info.commitId, let digest = info.commitDigest else { valid = false; break }
+                    let (ok, count) = try await self.verifyFullSlotHistoryFromGenesis(state: st, keys: keys,
+                        verifiedRoster: verifiedRoster, entry: entry, headCommitId: cid, headCommitDigest: digest,
+                        headThroughSeq: info.throughSeq, stop: stop)
+                    if !ok { valid = false; break }
+                    suffixCount += count
+                }
+                if valid {
+                    proofRef = try SnapshotAuthorizedRef(primaryTerm: header.term, snapshotId: header.snapshotId, metaDigest: header.metaDigest)
+                    failureReason = nil
+                    historySegmentsVerified = suffixCount
+                }
+            }
             let requiredRefs = try self.backend.activeBlobRefs()
             let reqDeclsVal: JSONValue = .array(requiredRefs.map { r in
                 .object([
@@ -3367,9 +3492,12 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 rosterGeneration: roster.rosterGeneration,
                 rosterDigest: verifiedRoster.rosterDigest,
                 activePrimarySlotId: roster.activePrimarySlotId,
-                checkpointId: checkpointId,
-                commitDigest: commitDigest,
+                checkpointKind: proofRef == nil ? "commit" : "snapshot",
+                checkpointId: proofRef?.snapshotId ?? checkpointId,
+                commitDigest: proofRef?.metaDigest ?? commitDigest,
                 slotCheckpointsJson: slotCheckpointsJson,
+                recoveryProofKind: proofRef == nil ? .genesisChain : .snapshotBaseline,
+                snapshotBaselineRefJson: try proofRef?.toCanonicalString(),
                 historySegmentsVerified: historySegmentsVerified,
                 historyChainComplete: historyOk,
                 frozenRequiredBlobsDigest: frozenBlobsDigest,
@@ -3381,7 +3509,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 unconsumedRemoteCommits: unconsumedRemote,
                 remoteDriftedDuringVerify: remoteDrifted,
                 sideEffectsReport: sideEffects,
-                runningSessionsNow: runningNow,
+                runningSessionsCount: runningNow,
                 failureReason: failureReason
             )
             return S3BackupVerificationReport(
@@ -3399,7 +3527,8 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         entry: RosterDeviceEntry,
         headCommitId: String,
         headCommitDigest: String,
-        headThroughSeq: Int64
+        headThroughSeq: Int64,
+        stop: SnapshotCoveredCheckpoint? = nil
     ) async throws -> (Bool, Int) {
         let vaultId = try requireVaultId(state)
         var curId: String? = headCommitId
@@ -3408,6 +3537,9 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         var count = 0
 
         while let cid = curId {
+            if let stop, curThrough <= stop.throughSeq {
+                return (curThrough == stop.throughSeq && cid == stop.commitId && curDigest == stop.commitDigest, count)
+            }
             let relKey = try deviceSegmentRelKey(slotId: entry.slotId, commitId: cid)
             guard let got = try await store.getObject(
                 relKey: relKey,
@@ -3441,7 +3573,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 return (false, count)
             }
         }
-        return (curId == nil && curDigest == nil && curThrough == 0, count)
+        return (curId == nil && curDigest == nil && curThrough == 0 && (stop?.throughSeq ?? 0) == 0, count)
     }
 
     private func streamVerifyRemoteBlob(
@@ -3514,6 +3646,385 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 self.staging.removeWalDir(relDir: relDir)
             }
             try await self.coordinator.setS3Enabled(false)
+        }
+    }
+}
+
+extension ObjectSyncEngine {
+    private func readControl(_ key: String, limit: Int64 = S3WalConstants.controlMaxGetBytes) async throws -> Data {
+        guard let got = try await store.getObject(relKey: key, ifNoneMatch: nil, ifMatch: nil, byteRange: nil, maxBytes: limit)
+        else { throw SyncCoreError.dataIntegrity(code: "MISSING_REMOTE_OBJECT", detail: key) }
+        return got.body
+    }
+
+    private func snapshotHeader(_ verified: VerifiedRoster, keys: S3KeyMaterial,
+                                expected: SnapshotAuthorizedRef? = nil) async throws -> VerifiedSnapshotHeader? {
+        let roster = verified.roster
+        let term = expected?.primaryTerm ?? roster.primaryTerm
+        let limit = S3CryptoConstants.snapshotMetaMaxEnvelopeBytes
+        var latest: Data?
+        let id: String
+        if let expected {
+            id = expected.snapshotId
+        } else {
+            let key = try snapshotLatestRelKey(term: term)
+            guard let obj = try await store.getObject(relKey: key, ifNoneMatch: nil, ifMatch: nil, byteRange: nil, maxBytes: limit) else {
+                let refs = roster.devices.flatMap { [$0.finalSnapshotRef, $0.finalHead?.recoveryBaselineRef].compactMap { $0 } }
+                guard let ref = refs.max(by: { $0.primaryTerm < $1.primaryTerm }) else { return nil }
+                return try await snapshotHeader(verified, keys: keys, expected: ref)
+            }
+            guard let primary = roster.deviceBySlot(roster.activePrimarySlotId) else {
+                throw SyncCoreError.dataIntegrity(code: "UNKNOWN_SLOT", detail: "No primary")
+            }
+            latest = obj.body
+            let (_, plain) = try crypto.openLpe2(envelopeBytes: obj.body, vaultId: roster.vaultId, relKey: key,
+                expectedSignerKind: S3CryptoConstants.lpe2SignerDevice, expectedSignerSlotIdHex: primary.slotId,
+                signerPubkey32B: primary.cert.devicePubkeyBytes, rdk: keys.rdk32B)
+            id = try SnapshotLatestPointer.fromBytes(plain).snapshotId
+        }
+        let envelope = try await readControl(snapshotMetaRelKey(term: term, snapshotId: id), limit: limit)
+        let header = try S3TrustVerifier.verifySnapshotHeader(verifiedRoster: verified, term: term, metaEnvelope: envelope,
+            latestEnvelope: latest, expectedSnapshotRef: expected, allowHistoricalTerm: true, rdk: keys.rdk32B, crypto: crypto)
+        let meta = header.meta
+        guard meta.rosterGeneration <= roster.rosterGeneration else {
+            throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_ROSTER_MISMATCH", detail: "Snapshot claims a future roster")
+        }
+        var historical = verified
+        var atCapture = verified.roster
+        if meta.rosterGeneration < roster.rosterGeneration {
+            for gen in meta.rosterGeneration..<roster.rosterGeneration {
+                let key = try rosterArchiveRelKey(generation: gen)
+                let bytes = try await readControl(key)
+                let item = try S3TrustVerifier.verifyAuthenticatedRoster(prevCheckpoint: nil, targetRosterEnvelope: bytes,
+                    expectedVaultId: roster.vaultId, expectedAdminPubkeyBytes: keys.adminPubkey32B,
+                    expectedProtocolVersion: roster.protocolVersion, expectedSchemaVersion: roster.schemaVersion,
+                    expectedRegisteredTablesHash: roster.registeredTablesHash, rdk: keys.rdk32B, crypto: crypto, targetRelKey: key)
+                guard item.roster.rosterGeneration == gen,
+                      gen == meta.rosterGeneration ? item.rosterDigest == meta.rosterDigest : item.roster.prevRosterDigest == historical.rosterDigest
+                else { throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_ROSTER_MISMATCH", detail: "Broken snapshot roster ancestry") }
+                if gen == meta.rosterGeneration { atCapture = item.roster }
+                historical = item
+            }
+            guard roster.prevRosterDigest == historical.rosterDigest else {
+                throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_ROSTER_MISMATCH", detail: "Snapshot roster fork")
+            }
+        } else if meta.rosterDigest != verified.rosterDigest {
+            throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_ROSTER_MISMATCH", detail: "Snapshot roster fork")
+        }
+        guard atCapture.primaryTerm == term, atCapture.activePrimarySlotId == header.signerSlotId,
+              Set(meta.coveredCheckpoints.map(\.slotId)) == Set(atCapture.devices.map(\.slotId)),
+              meta.coveredCheckpoints.count == atCapture.devices.count else {
+            throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_ROSTER_MISMATCH", detail: "Incomplete checkpoint coverage")
+        }
+        for cp in meta.coveredCheckpoints {
+            guard let captured = atCapture.deviceBySlot(cp.slotId), captured.instanceId == cp.instanceId, captured.role == cp.role,
+                  let device = roster.deviceBySlot(cp.slotId), device.instanceId == cp.instanceId, device.role == cp.role else {
+                throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_SLOT_MISMATCH", detail: "Snapshot covers an unknown device")
+            }
+            if captured.status != .active {
+                let frozen = try frozenCoverage(captured)
+                guard cp.headKind == frozen.headKind, cp.commitId == frozen.commitId, cp.commitDigest == frozen.commitDigest,
+                      cp.throughSeq == frozen.throughSeq, cp.manifestDigest == frozen.manifestDigest,
+                      cp.manifestGeneration == frozen.manifestGeneration else {
+                    throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_SLOT_MISMATCH", detail: "Snapshot altered frozen slot")
+                }
+            } else if cp.headKind == .finalCheckpoint {
+                throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_SLOT_MISMATCH", detail: "Active slot frozen at capture")
+            }
+            if device.status != .active {
+                let target = try frozenCoverage(device)
+                _ = try S3TrustVerifier.verifyCheckpointDominanceStep(old: cp, new: target, rosterEntry: device)
+            } else if cp.headKind == .finalCheckpoint {
+                throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_SLOT_MISMATCH", detail: "Active slot has a frozen checkpoint")
+            }
+        }
+        return header
+    }
+
+    private func frozenCoverage(_ entry: RosterDeviceEntry) throws -> SnapshotCoveredCheckpoint {
+        let fc = entry.effectiveFinalCheckpoint
+        return try SnapshotCoveredCheckpoint(slotId: entry.slotId, instanceId: entry.instanceId, role: entry.role,
+            headKind: fc == nil ? .none : .finalCheckpoint, manifestGeneration: entry.finalHead?.lastManifestGeneration ?? 0,
+            manifestDigest: entry.finalHead?.lastManifestDigest, throughSeq: fc?.throughSeq ?? 0,
+            commitId: fc?.lastCommitId, commitDigest: fc?.lastCommitDigest, deviceName: entry.finalHead?.deviceName,
+            proofKind: entry.finalHead?.proofKind)
+    }
+
+    private func verifiedPart(_ bytes: Data, index: Int64, header: VerifiedSnapshotHeader,
+                              roster: VerifiedRoster, keys: S3KeyMaterial) throws -> SnapshotPartPayload {
+        let plain = try S3TrustVerifier.verifySnapshotPart(header: header, verifiedRoster: roster, partIndex: index,
+            partEnvelope: bytes, rdk: keys.rdk32B, crypto: crypto)
+        return try SnapshotPartPayload.fromBytes(plain)
+    }
+
+    private func stageSnapshot(_ header: VerifiedSnapshotHeader, roster: VerifiedRoster,
+                               keys: S3KeyMaterial) async throws -> any S3SnapshotRestoreVerifierSessionProtocol {
+        let session = try backend.beginSnapshotRestoreVerification(vaultId: keys.vaultId, snapshotId: header.snapshotId)
+        do {
+            for i in 0..<header.meta.partCount {
+                try Task.checkCancellation()
+                let part = header.meta.parts[Int(i)]
+                let bytes = try await readControl(part.relKey, limit: S3CryptoConstants.snapshotPartMaxEnvelopeBytes)
+                let decoded = try verifiedPart(bytes, index: i, header: header, roster: roster, keys: keys)
+                try session.recordVerifiedPart(partIndex: i, payload: decoded)
+                _ = try session.stagePartCiphertext(partIndex: i, envelopeBytes: bytes)
+            }
+            try session.finalizeAndVerifyMeta(header.meta, registeredTables: backend.registeredTables)
+            return session
+        } catch {
+            session.closeAndCleanup()
+            throw error
+        }
+    }
+
+    public func restoreFromSnapshot(allowNonEmptyCatchup: Bool = false, downloadBlobs: Bool = true) async throws -> S3SnapshotRestoreReport {
+        try await coordinator.withS3Lease(ownerId: "s3-restore:\(backend.instanceId)") { _ in
+            try await self.restoreLeased(allowNonEmptyCatchup: allowNonEmptyCatchup, downloadBlobs: downloadBlobs)
+        }
+    }
+
+    private func restoreLeased(allowNonEmptyCatchup: Bool, downloadBlobs: Bool) async throws -> S3SnapshotRestoreReport {
+        let st = try requireState()
+        let vault = try requireVaultId(st)
+        let fp = try requireBucketFp(st)
+        let keys = try loadKeysVerified(st)
+        let (verified, _) = try await refreshAndAuthorizeLocalSlot(action: .pull, state: st, keys: keys)
+        let rs = try backend.getRestoreState()
+        let nonEmpty = try backend.currentSyncSeq() > 0
+        let blind: (String) throws -> String = { try self.crypto.computeBlindedBlobRelKey(vaultId: vault, plainSha256: $0, rdk: keys.rdk32B) }
+        var applied: SnapshotAuthorizedRef?
+        var count = 0
+        if rs?.phase == .snapshotAppliedCatchingUp {
+            if let term = rs?.snapshotTerm, let id = rs?.snapshotId, let digest = rs?.snapshotMetaDigest {
+                applied = try SnapshotAuthorizedRef(primaryTerm: term, snapshotId: id, metaDigest: digest)
+            }
+        } else {
+            guard !nonEmpty || allowNonEmptyCatchup || rs?.phase == .awaitingSnapshot else {
+                throw SyncCoreError.conflict(code: "NON_EMPTY_RESTORE_NOT_ALLOWED", detail: "Non-empty database")
+            }
+            if rs?.phase != .awaitingSnapshot {
+                _ = try backend.setRestoreStateAtomic(phase: .awaitingSnapshot, vaultId: vault, bucketFingerprint: fp, snapshotRef: nil)
+            }
+            let header = try await snapshotHeader(verified, keys: keys)
+            if let last = try backend.getSnapshotState(vaultId: vault), let oldTerm = last.lastRestoredTerm {
+                var candidate = header
+                var visited = Set<String>()
+                while let item = candidate, item.metaDigest != last.lastRestoredMetaDigest {
+                    guard visited.insert(item.metaDigest).inserted, let previous = item.meta.prevSnapshotRef,
+                          previous.primaryTerm >= oldTerm else {
+                        throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_ROLLBACK", detail: "Previous snapshot not anchored")
+                    }
+                    if previous.primaryTerm == oldTerm, previous.snapshotId == last.lastRestoredSnapshotId,
+                       previous.metaDigest == last.lastRestoredMetaDigest { break }
+                    candidate = try await snapshotHeader(verified, keys: keys, expected: previous)
+                }
+                guard candidate != nil else {
+                    throw SyncCoreError.dataIntegrity(code: "SNAPSHOT_ROLLBACK", detail: "Snapshot disappeared")
+                }
+            }
+            // Existing rows and local anchors must be proved by incremental replay. Never replace them with a later snapshot.
+            if let header, !nonEmpty {
+                let session = try await stageSnapshot(header, roster: verified, keys: keys)
+                defer { session.closeAndCleanup() }
+                let result = try backend.applyStagedSnapshotAtomic(vaultId: vault, bucketFingerprint: fp,
+                    signerSlotId: header.signerSlotId, signerInstanceId: header.signerInstanceId, meta: header.meta,
+                    metaDigest: header.metaDigest, localSlotId: st.localSlotId, decryptPartFn: { i in
+                        try self.verifiedPart(session.readStagedPartCiphertext(partIndex: i), index: i, header: header, roster: verified, keys: keys)
+                    }, blindedKeyFn: blind, restoreMode: true, advanceRestoreState: true)
+                count = result.mutated
+                applied = try SnapshotAuthorizedRef(primaryTerm: header.term, snapshotId: header.snapshotId, metaDigest: header.metaDigest)
+                for cp in header.meta.coveredCheckpoints where cp.instanceId != backend.instanceId {
+                    if let name = cp.deviceName {
+                        try deviceProfile.recordS3DeviceName(vaultId: vault, instanceId: cp.instanceId, deviceName: name, role: cp.role)
+                    }
+                }
+                _ = try backend.drainDeferredRows(dependsOnFilter: result.changedKeysByTable)
+                _ = try reconciler.runPostSyncHooks(changedKeysByTable: result.changedKeysByTable)
+            } else {
+                _ = try backend.setRestoreStateAtomic(phase: .snapshotAppliedCatchingUp, vaultId: vault, bucketFingerprint: fp, snapshotRef: nil)
+            }
+        }
+        let pull = try await pullRemoteChangesLeased(restoreMode: !allowNonEmptyCatchup, downloadBlobs: false)
+        try backend.reconcileDownloadTasksWithActiveRefs(vaultId: vault, bucketFingerprint: fp, blindedKeyFn: blind)
+        let downloads = downloadBlobs ? try await processDownloadTasks(state: st, keys: keys) : (0, 0, 0)
+        let effects = reconciler.reconcileOnline()
+        let (latest, _) = try await syncLatestRoster(st, keys: keys)
+        var caught = latest.roster.rosterGeneration == pull.rosterGeneration
+        for entry in latest.roster.devices where entry.slotId != st.localSlotId {
+            let cursor = try backend.getDeviceCursor(vaultId: vault, slotId: entry.slotId)
+            if entry.status == .active {
+                let head = try await store.headObject(relKey: deviceManifestRelKey(slotId: entry.slotId))
+                if head?.etag != cursor?.observedManifestEtag { caught = false }
+            } else if (entry.effectiveFinalCheckpoint?.throughSeq ?? 0) != (cursor?.appliedThroughSeq ?? 0) { caught = false }
+            if cursor?.observedThroughSeq != cursor?.appliedThroughSeq || cursor?.observedCommitDigest != cursor?.appliedCommitDigest { caught = false }
+        }
+        let completion = try backend.evaluateRestoreCompletionAtomic(vaultId: vault, bucketFingerprint: fp,
+            allSlotsCaughtUp: caught, sideEffectsCompleted: effects.status == .completed && effects.remainingCount == 0,
+            runningSessionsCount: reconciler.countRunningSessions(), downloadBlobsEnabled: downloadBlobs)
+        return S3SnapshotRestoreReport(snapshotRef: applied, rowsApplied: count + pull.rowsMutated, deltaSegmentsApplied: pull.segmentsApplied,
+            blobsDownloaded: downloads.0, blobsInstalled: downloads.1, blobsDeferred: downloads.2,
+            restoreCompleted: completion.completed, incompleteReason: completion.reason)
+    }
+}
+
+extension ObjectSyncEngine {
+    public func prepareMobileRetirement() async throws -> DeviceRetirementTicket {
+        try await coordinator.withS3Lease(ownerId: "s3-retire:\(backend.instanceId)") { _ in
+            let initial = try self.requireState()
+            guard initial.localRole == .mobileClient else {
+                throw SyncCoreError.conflict(code: "MOBILE_REQUIRED", detail: "Mobile retirement only")
+            }
+            try self.ensurePublishAllowed()
+            let keys = try self.loadKeysVerified(initial)
+            let slot = try self.requireSlotId(initial)
+            guard let seed = keys.deviceSeed32B else { throw S3KeyStoreUnavailableError(detail: "No device key") }
+            _ = try self.backend.setHandoverFreezeState(.preparingRetirement, ticketJson: nil)
+            do {
+                let effects = self.reconciler.reconcileOnline()
+                guard effects.status == .completed, effects.remainingCount == 0, self.reconciler.countRunningSessions() == 0 else {
+                    throw SyncCoreError.conflict(code: "RETIREMENT_SIDE_EFFECTS_PENDING", detail: "Finish active sessions first")
+                }
+                _ = try await self.pullRemoteChangesLeased(restoreMode: false, downloadBlobs: true)
+                _ = try await self.publishLocalChangesLeased(permit: .retirement)
+                let st = try self.requireState()
+                let (vr, wal) = try await self.refreshAndAuthorizeLocalSlot(action: .publish, state: st, keys: keys)
+                guard wal == nil, try self.backend.countUnresolvedDeferred() == 0 else {
+                    throw SyncCoreError.conflict(code: "RETIREMENT_PENDING", detail: "Unconfirmed local changes")
+                }
+                var digest: String?
+                if st.localManifestGeneration > 0 {
+                    let key = try deviceManifestRelKey(slotId: slot)
+                    let bytes = try await self.readControl(key)
+                    guard self.crypto.sha256Hex(bytes) == st.localManifestBytesSha256 else {
+                        throw SyncCoreError.dataIntegrity(code: "REMOTE_MANIFEST_FORK", detail: "Manifest changed during retirement")
+                    }
+                    let auth = try S3TrustVerifier.verifyAndAuthorizeActiveEnvelope(envelopeBytes: bytes, relKey: key,
+                        objectKind: .deviceManifest, verifiedRoster: vr, rdk: keys.rdk32B, crypto: self.crypto)
+                    digest = self.crypto.sha256Hex(try DeviceManifestPayload.fromBytes(auth.plaintext).toCanonicalBytes())
+                }
+                let fc = try CommitCheckpoint(throughSeq: st.localLastPushedSeq, lastCommitId: st.localLastCommitId, lastCommitDigest: st.localLastCommitDigest)
+                let ticket = try S3TrustVerifier.issueRetirementTicket(vaultId: keys.vaultId, slotId: slot,
+                    instanceId: self.backend.instanceId, role: .mobileClient, primaryTerm: vr.roster.primaryTerm,
+                    rosterGeneration: vr.roster.rosterGeneration, rosterDigest: vr.rosterDigest,
+                    manifestGeneration: st.localManifestGeneration, manifestDigest: digest, finalCheckpoint: fc,
+                    finalSnapshotRef: nil, deviceName: self.deviceProfile.getLocalDeviceName(), deviceSeed32B: seed, crypto: self.crypto)
+                _ = try self.backend.setHandoverFreezeState(.frozenForRetirement,
+                    ticketJson: String(decoding: ticket.toCanonicalBytes(), as: UTF8.self))
+                return ticket
+            } catch {
+                if try self.requireState().handoverFreezeState == .preparingRetirement {
+                    _ = try self.backend.setHandoverFreezeState(.none, ticketJson: nil)
+                }
+                throw error
+            }
+        }
+    }
+
+    public func cancelRetirementFreeze(rk16B: Data, passphrase: String? = nil) async throws {
+        try await coordinator.withS3Lease(ownerId: "s3-cancel:\(backend.instanceId)") { _ in
+            let st = try self.requireState()
+            guard st.handoverFreezeState == .frozenForRetirement, let raw = st.handoverFreezeTicketJson else {
+                throw SyncCoreError.conflict(code: "NOT_FROZEN", detail: "No retirement ticket")
+            }
+            let ticket = try DeviceRetirementTicket.fromBytes(Data(raw.utf8))
+            let keys = try self.loadKeysVerified(st)
+            let slot = try self.requireSlotId(st)
+            guard ticket.slotId == slot, ticket.instanceId == self.backend.instanceId, ticket.vaultId == keys.vaultId,
+                  ticket.role == st.localRole else { throw SyncCoreError.storage(detail: "Invalid stored retirement ticket") }
+            for _ in 0..<3 {
+                let (vr, etag) = try await self.syncLatestRoster(st, keys: keys)
+                let roster = vr.roster
+                guard self.isEntryActiveAuthorizedLocal(state: st, keys: keys, verifiedRoster: vr).0,
+                      st.localRole == .mobileClient || ticket.primaryTerm == roster.primaryTerm else {
+                    try self.backend.setRemoteHalt(reason: "LOCAL_SLOT_REVOKED_OR_RETIRED", haltWalId: nil)
+                    throw SyncCoreError.conflict(code: "LOCAL_SLOT_REVOKED_OR_RETIRED", detail: "Cannot unfreeze inactive slot")
+                }
+                if roster.rosterGeneration > ticket.rosterGeneration {
+                    _ = try self.backend.setHandoverFreezeState(.none, ticketJson: nil)
+                    return
+                }
+                try S3TrustVerifier.verifyRetirementTicket(ticket, verifiedRoster: vr, expectedSlotId: slot,
+                                                         expectedRole: st.localRole, crypto: self.crypto)
+                guard let etag, !etag.isEmpty else { throw SyncCoreError.storage(detail: "Missing roster ETag") }
+                let bytes = try await self.readControl(S3WalConstants.vaultHeaderRelKey)
+                var unlocked = try self.crypto.unwrapVaultKeys(header: VaultHeader.fromBytes(bytes), rk16B: rk16B, passphrase: passphrase)
+                defer { unlocked.wipeAdminSeed() }
+                guard unlocked.vaultId == keys.vaultId, unlocked.rdk == keys.rdk32B,
+                      unlocked.vaultAdminPubkey == keys.adminPubkey32B else { throw S3KeyStoreUnavailableError(detail: "Wrong vault") }
+                let next = try DeviceRoster(format: roster.format, vaultId: roster.vaultId, protocolVersion: roster.protocolVersion,
+                    schemaVersion: roster.schemaVersion, registeredTablesHash: roster.registeredTablesHash,
+                    rosterGeneration: roster.rosterGeneration + 1, prevRosterDigest: vr.rosterDigest, primaryTerm: roster.primaryTerm,
+                    activePrimarySlotId: roster.activePrimarySlotId, devices: roster.devices)
+                do {
+                    let result = try await S3TrustVerifier.publishRosterUpdateSafely(store: self.store, currentVerified: vr,
+                        currentHeadEtag: etag, nextRoster: next, adminSeed32B: unlocked.vaultAdminSeed,
+                        expectedAdminPubkeyBytes: keys.adminPubkey32B, rdk: keys.rdk32B, crypto: self.crypto)
+                    try self.backend.saveRosterCheckpoint(vaultId: keys.vaultId, bucketFingerprint: self.requireBucketFp(st),
+                        checkpoint: result.verified.checkpoint, rosterEtag: result.etag)
+                    _ = try self.backend.setHandoverFreezeState(.none, ticketJson: nil)
+                    return
+                } catch where Self.isPreconditionOrConflict(error) { continue }
+            }
+            throw SyncCoreError.conflict(code: "ROSTER_CAS_CONFLICT", detail: "Retirement is still frozen")
+        }
+    }
+
+    public func completeRetirementFreezeIfRetired() async throws -> Bool {
+        try await coordinator.withS3Lease(ownerId: "s3-retire-check:\(backend.instanceId)") { _ in
+            let st = try self.requireState()
+            guard st.handoverFreezeState == .frozenForRetirement else { return false }
+            let keys = try self.loadKeysVerified(st)
+            let (vr, _) = try await self.syncLatestRoster(st, keys: keys)
+            if self.isEntryActiveAuthorizedLocal(state: st, keys: keys, verifiedRoster: vr).0 { return false }
+            try self.backend.setRemoteHalt(reason: "LOCAL_SLOT_REVOKED_OR_RETIRED", haltWalId: nil)
+            return true
+        }
+    }
+}
+
+extension ObjectSyncEngine {
+    public func rejoinAfterHistoricalDivergence(preMergeReceipt: PreMergeSafetyBackupReceipt) async throws -> S3DivergenceRejoinReport {
+        try await coordinator.withS3Lease(ownerId: "s3-rebuild:\(backend.instanceId)") { _ in
+            let original = try self.requireState()
+            let keys = try self.loadKeysVerified(original)
+            guard let executor = self.isolatedRebuildExecutor, self.reconciler.countRunningSessions() == 0 else {
+                throw SyncCoreError.conflict(code: "REBUILD_NOT_READY", detail: "Rebuild unavailable or sessions active")
+            }
+            let report = try await self.backend.runIsolatedDivergenceRebuild(preMergeReceipt: preMergeReceipt,
+                rebuildExecutor: executor, replacementSlotId: nil, replacementDeviceSeed32B: nil, replacementDevicePubkey32B: nil
+            ) { cp, slot, id in
+                let (vr, _) = try await self.syncLatestRoster(original, keys: keys)
+                guard vr.checkpoint == cp, let entry = vr.roster.deviceBySlot(slot), entry.instanceId == id,
+                      entry.role == original.localRole, entry.cert.devicePubkeyBytes == keys.devicePubkey32B else {
+                    throw SyncCoreError.dataIntegrity(code: "REBUILD_IDENTITY_CHANGED", detail: "Roster or local slot changed")
+                }
+                guard entry.status == .active else { return (false, 0, nil, nil, 0, nil, nil, nil) }
+                let wal = try self.backend.getActiveWal(vaultId: keys.vaultId, slotId: slot)
+                let key = try deviceManifestRelKey(slotId: slot)
+                guard let object = try await self.store.getObject(relKey: key, ifNoneMatch: nil, ifMatch: nil, byteRange: nil,
+                                                                  maxBytes: S3WalConstants.controlMaxGetBytes) else {
+                    guard original.localManifestGeneration == 0, wal == nil else {
+                        throw SyncCoreError.dataIntegrity(code: "REMOTE_MANIFEST_DISAPPEARED", detail: "Missing own manifest")
+                    }
+                    return (true, 0, nil, nil, 0, nil, nil, nil)
+                }
+                let auth = try S3TrustVerifier.verifyAndAuthorizeActiveEnvelope(envelopeBytes: object.body, relKey: key,
+                    objectKind: .deviceManifest, verifiedRoster: vr, rdk: keys.rdk32B, crypto: self.crypto)
+                let mp = try DeviceManifestPayload.fromBytes(auth.plaintext)
+                try self.validateManifestBindings(vaultId: keys.vaultId, entry: entry, verifiedRoster: vr, manifest: mp)
+                let digest = self.crypto.sha256Hex(object.body)
+                let committed = digest == original.localManifestBytesSha256 && mp.manifestGeneration == original.localManifestGeneration &&
+                    mp.throughSeq == original.localLastPushedSeq && mp.lastCommitDigest == original.localLastCommitDigest &&
+                    mp.lastCommitId == original.localLastCommitId
+                let confirmedWal = digest == wal?.frozenManifestBytesSha256 && mp.manifestGeneration == wal?.targetManifestGeneration &&
+                    mp.throughSeq == wal?.throughSeqInclusive && mp.lastCommitId == wal?.targetCommitId && mp.lastCommitDigest == wal?.targetCommitDigest
+                guard object.etag != nil, committed || confirmedWal else {
+                    throw SyncCoreError.dataIntegrity(code: "REMOTE_ROLLBACK_OR_CLONE_DETECTED", detail: "Unrecognized own manifest")
+                }
+                return (true, mp.manifestGeneration, object.etag, digest, mp.throughSeq, mp.lastCommitId, mp.lastCommitDigest, mp.deviceName)
+            }
+            self.coordinator.setS3EnabledImmediate(report.restoredOwnSlot)
+            return report
         }
     }
 }

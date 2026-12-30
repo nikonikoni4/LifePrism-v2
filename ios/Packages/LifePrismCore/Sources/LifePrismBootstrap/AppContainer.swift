@@ -34,6 +34,8 @@ public final class AppContainer: @unchecked Sendable {
     public let s3KeyStore: any S3KeyStorePort
     public let s3PreMergeVerifier: any PreMergeBackupVerifierPort
     public let s3Crypto: S3CryptoAdapter
+    public let safetyBackup: S3SafetyBackup
+    public lazy var objectStorage = MobileObjectStorage(container: self)
 
     public let diary: DiaryService
     public let media: MediaService
@@ -82,6 +84,8 @@ public final class AppContainer: @unchecked Sendable {
         runRecovery: Bool = true
     ) throws {
         self.paths = paths
+        let s3Staging = try LocalS3FileStaging(dataDirURL: paths.rootURL)
+        try SqliteS3EngineBackend.recoverDatabaseSwapBeforeOpen(staging: s3Staging)
         let db = try SqliteDatabase(path: paths.dbURL.path, devicePrefix: devicePrefix, clock: clock)
         self.db = db
 
@@ -132,18 +136,13 @@ public final class AppContainer: @unchecked Sendable {
         let resolvedRole: SyncRole = localSyncRole ?? (devicePrefix == "win" ? .windowsPrimary : .mobileClient)
         let syncOutbox = SyncPublishOutboxStore(db: db)
         let syncCoordinator = SyncCoordinator(clock: clock, s3Enabled: false)
-        let s3StateStore = SqliteS3StateStore(db: db)
-        let s3Staging = try LocalS3FileStaging(dataDirURL: paths.rootURL)
-        let resolvedS3KeyStore: any S3KeyStorePort
-        if let provided = s3KeyStore {
-            resolvedS3KeyStore = provided
-        } else {
-            resolvedS3KeyStore = try LocalFileS3KeyStore(
-                rootURL: paths.rootURL.appendingPathComponent(".s3-keys", isDirectory: true)
-            )
-        }
+        let deviceIdentity = DeviceIdentityStore(db: db, localPlatform: devicePrefix == "win" ? .windows : .ios,
+                                                 defaultDeviceName: defaultDeviceName)
+        let s3StateStore = SqliteS3StateStore(db: db, staging: s3Staging, partitionBlobs: syncBlobs)
+        let resolvedS3KeyStore: any S3KeyStorePort = s3KeyStore ?? KeychainS3KeyStore()
         let resolvedPreMergeVerifier = s3PreMergeVerifier ?? FailClosedPreMergeBackupVerifier(
-            backupRootURL: paths.rootURL.appendingPathComponent("pre_merge_backups", isDirectory: true)
+            backupRootURL: paths.rootURL.appendingPathComponent("pre_merge_backups", isDirectory: true),
+            blobProviders: [mediaAdapter, chatAdapter]
         )
         let s3Crypto = S3CryptoAdapter()
 
@@ -161,8 +160,14 @@ public final class AppContainer: @unchecked Sendable {
             db: db,
             syncStore: syncStore,
             stateStore: s3StateStore,
-            outboxStore: syncOutbox
+            outboxStore: syncOutbox, backupVerifier: resolvedPreMergeVerifier,
+            onDatabaseReopened: { try deviceIdentity.refreshLocalInstanceId() }
         )
+        try s3EngineBackend.recoverIncompleteFreezeOnStartup()
+        if s3KeyStore == nil {
+            try migrateLegacyFileKeyStoreIfNeeded(stateStore: s3StateStore, staging: s3Staging,
+                keyStore: resolvedS3KeyStore, crypto: s3Crypto)
+        }
 
         // Late-bind Phase 3 cross-module protections without introducing cyclic imports.
         sessionFiles.setSnapshotPinChecker { txDb, sha in
@@ -175,6 +180,12 @@ public final class AppContainer: @unchecked Sendable {
             try s3StateStore.onSyncMutationInTx(db: txDb, reason: reason)
         }
         db.registerBeforeCommitSyncSeqHook { txDb, prevSeq, lastSeq in
+            if let st = try s3StateStore.getStateInTx(), st.handoverFreezeState != .none {
+                throw SyncCoreError.conflict(code: "HANDOVER_FROZEN", detail: "Device writes are frozen")
+            }
+            if try txDb.getMeta("bootstrap_state") == "restoring" {
+                throw SyncCoreError.conflict(code: "RESTORE_IN_PROGRESS", detail: "Device is restoring")
+            }
             try syncStore.recordLocalSyncSeqOutboxInTx(db: txDb, prevSeq: prevSeq, lastSeq: lastSeq)
             try s3StateStore.onLocalSyncSeqCommittedInTx(db: txDb, prevSeq: prevSeq, lastSeq: lastSeq)
         }
@@ -203,17 +214,15 @@ public final class AppContainer: @unchecked Sendable {
             localRole: resolvedRole,
             coordinator: syncCoordinator
         )
-        self.deviceIdentity = DeviceIdentityStore(
-            db: db,
-            localPlatform: devicePrefix == "win" ? .windows : .ios,
-            defaultDeviceName: defaultDeviceName
-        )
+        self.deviceIdentity = deviceIdentity
         self.s3StateStore = s3StateStore
         self.s3Staging = s3Staging
         self.s3EngineBackend = s3EngineBackend
         self.s3KeyStore = resolvedS3KeyStore
         self.s3PreMergeVerifier = resolvedPreMergeVerifier
         self.s3Crypto = s3Crypto
+        self.safetyBackup = S3SafetyBackup(root: paths.rootURL, db: db,
+            providers: [mediaAdapter, chatAdapter], mutable: ["session/chat": ".jsonl", "diary": ".md"])
 
         self.diary = DiaryService(db: db)
         let media = MediaService(db: db, blobs: mediaBlobs)
@@ -263,7 +272,7 @@ public final class AppContainer: @unchecked Sendable {
     }
 
     public func buildObjectSyncEngine(
-        store: any ObjectStorePort,
+        store: any AppendOnlyObjectStorePort,
         crypto: (any SyncCryptoPort)? = nil,
         activeChatRunCount: (@Sendable () -> Int)? = nil,
         segmentSoftBudgetBytes: Int = S3WalConstants.segmentSoftBudgetBytes
@@ -286,6 +295,40 @@ public final class AppContainer: @unchecked Sendable {
             deviceProfile: devProfile,
             clock: db.clock,
             preMergeVerifier: s3PreMergeVerifier,
+            isolatedRebuildExecutor: { [weak self] dir, vault, fp, seed, etag in
+                guard let self, let state = try self.s3StateStore.getState(), let ref = state.keyRef,
+                      let keys = try self.s3KeyStore.load(keyRef: ref), keys.vaultId == vault,
+                      state.bucketFingerprint == fp else { throw S3KeyStoreUnavailableError(detail: "Missing rebuild keys") }
+                let isolatedKeys = InMemoryS3KeyStore()
+                let isolated = try AppContainer(paths: LifePrismDataPaths(rootURL: dir), clock: self.db.clock,
+                    localSyncRole: state.localRole, s3KeyStore: isolatedKeys, runRecovery: false)
+                defer { isolated.close() }
+                let readRef = "vault:" + vault + ":restore"
+                let material = try S3KeyMaterial(vaultId: vault, rdk32B: keys.rdk32B, adminPubkey32B: keys.adminPubkey32B)
+                try isolatedKeys.save(keyRef: readRef, material: material)
+                try isolated.db.inTransaction {
+                    try isolated.db.execute("""
+                        INSERT INTO s3_sync_state(id,config_revision,bucket_fingerprint,local_role,primary_term,
+                          init_state,read_only_restore_only,backup_status,updated_at)
+                        VALUES (1,?,?,?,?,'UNCONFIGURED',1,'unconfigured',?)
+                        """, params: [.int(state.configRevision), .text(fp), .text(state.localRole.rawValue),
+                            .int(seed.primaryTerm), .text(formatUtcMicros(self.db.clock.nowUtcMicros()))])
+                }
+                _ = try isolated.s3EngineBackend.completeJoinReadyAtomic(vaultId: vault, localSlotId: nil,
+                    localRole: state.localRole, primaryTerm: seed.primaryTerm, keyRef: readRef, readOnlyRestoreOnly: true,
+                    checkpoint: seed, rosterEtag: etag, restoreMode: true)
+                let engine = isolated.buildObjectSyncEngine(store: store, crypto: crypto)
+                let report = try await engine.restoreFromSnapshot()
+                guard let latest = try isolated.s3StateStore.getRosterCheckpoint(vaultId: vault) else {
+                    throw SyncCoreError.storage(detail: "Missing isolated roster")
+                }
+                if let current = try self.s3KeyStore.load(keyRef: readRef) {
+                    guard current == material else { throw S3KeyStoreUnavailableError(detail: "Read-only key conflict") }
+                } else {
+                    try self.s3KeyStore.save(keyRef: readRef, material: material)
+                }
+                return (report, latest.checkpoint, latest.etag)
+            },
             segmentSoftBudgetBytes: segmentSoftBudgetBytes
         )
     }

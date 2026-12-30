@@ -37,7 +37,6 @@ public final class LocalFileS3KeyStore: S3KeyStorePort, @unchecked Sendable {
         let vaultId: String
         let rdkB64: String
         let adminPubkeyB64: String
-        let adminSeedB64: String?
         let localSlotId: String?
         let deviceSeedB64: String?
         let devicePubkeyB64: String?
@@ -46,7 +45,6 @@ public final class LocalFileS3KeyStore: S3KeyStorePort, @unchecked Sendable {
             case vaultId = "vault_id"
             case rdkB64 = "rdk_b64"
             case adminPubkeyB64 = "admin_pubkey_b64"
-            case adminSeedB64 = "admin_seed_b64"
             case localSlotId = "local_slot_id"
             case deviceSeedB64 = "device_seed_b64"
             case devicePubkeyB64 = "device_pubkey_b64"
@@ -62,7 +60,7 @@ public final class LocalFileS3KeyStore: S3KeyStorePort, @unchecked Sendable {
         try fm.createDirectory(at: self.rootURL, withIntermediateDirectories: true)
     }
 
-    private func fileURL(for keyRef: String) throws -> URL {
+    func fileURL(for keyRef: String) throws -> URL {
         let checked = try requireIdentifier(keyRef, label: "key_ref")
         let digest = sha256Hex(checked)
         let target = rootURL.appendingPathComponent("\(digest).key.json", isDirectory: false)
@@ -78,7 +76,6 @@ public final class LocalFileS3KeyStore: S3KeyStorePort, @unchecked Sendable {
             vaultId: material.vaultId,
             rdkB64: material.rdk32B.base64EncodedString(),
             adminPubkeyB64: material.adminPubkey32B.base64EncodedString(),
-            adminSeedB64: material.adminSeed32B?.base64EncodedString(),
             localSlotId: material.localSlotId,
             deviceSeedB64: material.deviceSeed32B?.base64EncodedString(),
             devicePubkeyB64: material.devicePubkey32B?.base64EncodedString()
@@ -108,12 +105,19 @@ public final class LocalFileS3KeyStore: S3KeyStorePort, @unchecked Sendable {
         defer { lock.unlock() }
         guard fm.fileExists(atPath: url.path) else { return nil }
         let raw = try Data(contentsOf: url)
+        return try Self.decode(raw, migrating: false)
+    }
+
+    static func decode(_ raw: Data, migrating: Bool) throws -> S3KeyMaterial {
+        if !migrating, let obj = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
+           obj.keys.contains("admin_seed_b64") {
+            throw SyncCoreError.dataIntegrity(code: "ADMIN_SEED_PERSISTENCE_FORBIDDEN", detail: "Legacy key requires migration")
+        }
         let wire = try JSONDecoder().decode(Wire.self, from: raw)
         return try S3KeyMaterial(
             vaultId: wire.vaultId,
             rdk32B: try decodeStrictBase64(wire.rdkB64, field: "rdk_b64", expectedLen: 32),
             adminPubkey32B: try decodeStrictBase64(wire.adminPubkeyB64, field: "admin_pubkey_b64", expectedLen: 32),
-            adminSeed32B: try wire.adminSeedB64.map { try decodeStrictBase64($0, field: "admin_seed_b64", expectedLen: 32) },
             localSlotId: wire.localSlotId,
             deviceSeed32B: try wire.deviceSeedB64.map { try decodeStrictBase64($0, field: "device_seed_b64", expectedLen: 32) },
             devicePubkey32B: try wire.devicePubkeyB64.map { try decodeStrictBase64($0, field: "device_pubkey_b64", expectedLen: 32) }
@@ -132,7 +136,10 @@ public final class FailClosedPreMergeBackupVerifier: PreMergeBackupVerifierPort,
     private let rootURL: URL
     private let fm = FileManager.default
 
-    public init(backupRootURL: URL) {
+    private let blobProviders: [any SqliteBlobReferenceProviderProtocol]
+
+    public init(backupRootURL: URL, blobProviders: [any SqliteBlobReferenceProviderProtocol] = []) {
+        self.blobProviders = blobProviders
         self.rootURL = backupRootURL.standardizedFileURL
     }
 
@@ -155,7 +162,8 @@ public final class FailClosedPreMergeBackupVerifier: PreMergeBackupVerifierPort,
             throw SyncCoreError.validation(code: "PRE_MERGE_SAFETY_BACKUP_INVALID", detail: "Backup path must be relative")
         }
         let bundleURL = rootURL.appendingPathComponent(cleaned, isDirectory: true).standardizedFileURL
-        guard bundleURL.path.hasPrefix(rootURL.path + "/") || bundleURL.path == rootURL.path else {
+        guard bundleURL.path.hasPrefix(rootURL.path + "/"),
+              bundleURL.resolvingSymlinksInPath().path == rootURL.resolvingSymlinksInPath().appendingPathComponent(cleaned).standardizedFileURL.path else {
             throw SyncCoreError.validation(code: "PRE_MERGE_SAFETY_BACKUP_INVALID", detail: "Backup path escapes root")
         }
         var isDir: ObjCBool = false
@@ -190,18 +198,67 @@ public final class FailClosedPreMergeBackupVerifier: PreMergeBackupVerifierPort,
         guard utf8Equal(actualDbSha, receipt.dbSha256) else {
             throw SyncCoreError.validation(code: "PRE_MERGE_SAFETY_BACKUP_INVALID", detail: "Pre-merge backup SQLite SHA-256 mismatch")
         }
+        let copy = try SqliteDatabase.openReadOnly(path: dbCopyURL.path)
+        defer { copy.close() }
+        let blobs = try copy.inRead {
+            guard try copy.getMeta("instance_id") == expectedInstanceId,
+                  try copy.getMeta("current_sync_seq") == String(expectedSyncSeq),
+                  (try copy.queryOne("PRAGMA quick_check") { $0.text(0) }) == "ok" else {
+                throw SyncCoreError.validation(code: "PRE_MERGE_SAFETY_BACKUP_INVALID", detail: "SQLite identity or sequence mismatch")
+            }
+            return try backupBlobInventory(db: copy, providers: blobProviders)
+        }
+        for blob in blobs {
+            let file = backupBlobURL(bundleURL, blob)
+            let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+            guard file.resolvingSymlinksInPath().path == bundleURL.resolvingSymlinksInPath().appendingPathComponent(backupBlobPath(blob)).path,
+                  values?.isRegularFile == true, values?.fileSize == Int(exactly: blob.sizeBytes),
+                  try streamingSha256Hex(fileURL: file) == blob.sha256 else {
+                throw SyncCoreError.validation(code: "PRE_MERGE_SAFETY_BACKUP_BLOBS_INCOMPLETE", detail: "Blob missing or corrupt")
+            }
+        }
+        let digest = try computeSnapshotRequiredBlobsDigest(blobs)
+        guard receipt.blobCount == blobs.count, receipt.blobFilesDigest == digest else {
+            throw SyncCoreError.validation(code: "PRE_MERGE_SAFETY_BACKUP_BLOBS_INCOMPLETE", detail: "Blob inventory mismatch")
+        }
     }
+}
+
+func backupBlobInventory(db: SqliteDatabase, providers: [any SqliteBlobReferenceProviderProtocol]) throws -> [SnapshotRequiredBlob] {
+    var result: [String: SnapshotRequiredBlob] = [:]
+    for provider in providers {
+        for ref in try provider.activeBlobRefs(db: db) {
+            let key = ref.partition.rawValue + "/" + ref.sha256
+            let blob = try SnapshotRequiredBlob(partition: ref.partition.rawValue, sha256: ref.sha256, sizeBytes: ref.sizeBytes)
+            if let old = result[key], old != blob {
+                throw SyncCoreError.dataIntegrity(code: "BLOB_SIZE_CONFLICT", detail: "Inconsistent backup blob size")
+            }
+            result[key] = blob
+        }
+    }
+    return Array(result.values)
+}
+
+func backupBlobPath(_ blob: SnapshotRequiredBlob) -> String {
+    let dir = blob.partition == "media" ? "media" : "session/snapshots"
+    return "\(dir)/\(blob.sha256.prefix(2))/\(blob.sha256)"
+}
+
+func backupBlobURL(_ root: URL, _ blob: SnapshotRequiredBlob) -> URL {
+    root.appendingPathComponent(backupBlobPath(blob))
 }
 
 // MARK: - Isolated `.s3-wal/` and `.s3-partial/` File Staging
 
 public final class LocalS3FileStaging: S3WalFileStagingPort, @unchecked Sendable {
+    public let dataDirURL: URL
     public let walRootURL: URL
     public let partialRootURL: URL
     private let fm = FileManager.default
 
     public init(dataDirURL: URL) throws {
         let base = dataDirURL.standardizedFileURL
+        self.dataDirURL = base
         self.walRootURL = base.appendingPathComponent(".s3-wal", isDirectory: true)
         self.partialRootURL = base.appendingPathComponent(".s3-partial", isDirectory: true)
         try fm.createDirectory(at: walRootURL, withIntermediateDirectories: true)
@@ -214,13 +271,24 @@ public final class LocalS3FileStaging: S3WalFileStagingPort, @unchecked Sendable
             throw SyncCoreError.validation(code: "INVALID_PATH", detail: "Unsafe relative staging path '\(relPath)'")
         }
         let target = base.appendingPathComponent(cleaned, isDirectory: false).standardizedFileURL
-        guard target.path.hasPrefix(base.path + "/") else {
+        guard target.path.hasPrefix(base.path + "/"),
+              target.resolvingSymlinksInPath().path == base.resolvingSymlinksInPath().path + String(target.path.dropFirst(base.path.count)),
+              base.resolvingSymlinksInPath().deletingLastPathComponent().path == dataDirURL.resolvingSymlinksInPath().path else {
             throw SyncCoreError.dataIntegrity(code: "PATH_TRAVERSAL", detail: "Staging path escapes root")
         }
         if let vals = try? target.resourceValues(forKeys: [.isSymbolicLinkKey]), vals.isSymbolicLink == true {
             throw SyncCoreError.dataIntegrity(code: "SYMLINK_FORBIDDEN", detail: "Symlink forbidden in staging path")
         }
         return target
+    }
+
+    public func resolveWalURL(relPath: String) throws -> URL {
+        try safeResolve(base: walRootURL, relPath: relPath)
+    }
+
+    public func removePartialDir(relDir: String) {
+        guard let dir = try? resolvePartialURL(relPath: relDir) else { return }
+        try? fm.removeItem(at: dir)
     }
 
     public func resolvePartialURL(relPath: String) throws -> URL {
@@ -337,7 +405,12 @@ public final class LocalS3FileStaging: S3WalFileStagingPort, @unchecked Sendable
 public final class SqliteS3StateStore: @unchecked Sendable {
     public let db: SqliteDatabase
 
-    public init(db: SqliteDatabase) {
+    let staging: LocalS3FileStaging?
+    let partitionBlobs: (any S3PartitionBlobStorePort)?
+
+    public init(db: SqliteDatabase, staging: LocalS3FileStaging? = nil, partitionBlobs: (any S3PartitionBlobStorePort)? = nil) {
+        self.staging = staging
+        self.partitionBlobs = partitionBlobs
         self.db = db
     }
 
@@ -378,7 +451,9 @@ public final class SqliteS3StateStore: @unchecked Sendable {
             capabilityReportJson: stmt.optionalText(26),
             remoteHaltReason: stmt.optionalText(27),
             backupStatus: S3BackupStatus(rawValue: stmt.text(28)) ?? .unconfigured,
-            updatedAt: stmt.text(29)
+            updatedAt: stmt.text(29),
+            handoverFreezeState: S3HandoverFreezeState(rawValue: stmt.text(30)) ?? .preparingHandover,
+            handoverFreezeTicketJson: stmt.optionalText(31)
         )
     }
 
@@ -391,7 +466,7 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                frozen_init_roster_rel_path, frozen_init_roster_sha256, frozen_init_roster_digest,
                frozen_init_roster_etag, read_only_restore_only, probe_config_revision,
                probe_bucket_fingerprint, last_capability_probe_at, capability_report_json,
-               remote_halt_reason, backup_status, updated_at
+               remote_halt_reason, backup_status, updated_at, handover_freeze_state, handover_freeze_ticket_json
         FROM s3_sync_state WHERE id = 1
         """
 
@@ -412,7 +487,9 @@ public final class SqliteS3StateStore: @unchecked Sendable {
             appliedCommitId: stmt.optionalText(12),
             appliedCommitDigest: stmt.optionalText(13),
             deviceNameCached: stmt.optionalText(14),
-            updatedAt: stmt.text(15)
+            updatedAt: stmt.text(15),
+            frozenManifestGeneration: stmt.optionalInt64(16),
+            frozenManifestDigest: stmt.optionalText(17)
         )
     }
 
@@ -421,7 +498,7 @@ public final class SqliteS3StateStore: @unchecked Sendable {
         observed_manifest_etag, observed_manifest_generation, observed_manifest_digest,
         observed_through_seq, observed_commit_id, observed_commit_digest,
         cached_manifest_json, applied_through_seq, applied_commit_id,
-        applied_commit_digest, device_name_cached, updated_at
+        applied_commit_digest, device_name_cached, updated_at, frozen_manifest_generation, frozen_manifest_digest
         """
 
     private static func mapWal(_ stmt: SqliteStatement) throws -> S3OutboxWalRecord {
@@ -529,6 +606,8 @@ public final class SqliteS3StateStore: @unchecked Sendable {
             checkpointId: stmt.text(6),
             commitDigest: stmt.text(7),
             slotCheckpointsJson: stmt.text(8),
+            recoveryProofKind: S3RecoveryProofKind(rawValue: stmt.text(20)) ?? .genesisChain,
+            snapshotBaselineRefJson: stmt.optionalText(21),
             historySegmentsVerified: Int(stmt.int64(9)),
             historyChainComplete: stmt.int64(10) != 0,
             requiredBlobsDigest: stmt.text(11),
@@ -885,9 +964,9 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                 ]
             )
             if restoreMode {
-                try db.setMeta("bootstrap_state", value: "restoring")
+                _ = try setRestoreStateInTx(phase: .awaitingSnapshot, vaultId: vaultId, bucketFingerprint: fp, snapshotRef: nil)
             }
-            if !readOnlyRestoreOnly && localSlotId != nil {
+            if !restoreMode && !readOnlyRestoreOnly && localSlotId != nil {
                 _ = try outboxStore.rescanDestinationInTx(
                     destinationKey: "s3:\(vaultId)",
                     sinceSeq: 0,
@@ -989,6 +1068,13 @@ public final class SqliteS3StateStore: @unchecked Sendable {
         rosterEtag: String?,
         now: String
     ) throws {
+        if let old = try getRosterCheckpoint(vaultId: vaultId)?.checkpoint {
+            guard checkpoint.rosterGeneration >= old.rosterGeneration,
+                  checkpoint.primaryTerm >= old.primaryTerm,
+                  checkpoint.rosterGeneration != old.rosterGeneration || checkpoint.rosterDigest == old.rosterDigest else {
+                throw SyncCoreError.dataIntegrity(code: "ROSTER_ROLLBACK_OR_FORK", detail: "Refusing stale roster checkpoint")
+            }
+        }
         let canonical = String(decoding: try checkpoint.verifiedRoster.toCanonicalBytes(), as: UTF8.self)
         try db.execute(
             """
@@ -1147,8 +1233,11 @@ public final class SqliteS3StateStore: @unchecked Sendable {
         slotId: String,
         instanceId: String,
         throughSeq: Int64,
-        lastCommitId: String,
-        lastCommitDigest: String
+        lastCommitId: String?,
+        lastCommitDigest: String?,
+        frozenManifestGeneration: Int64?,
+        frozenManifestDigest: String?,
+        deviceName: String?
     ) throws -> S3DeviceCursorRecord {
         let now = nowStr()
         return try db.inTransaction {
@@ -1161,11 +1250,16 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                     observed_commit_id, observed_commit_digest,
                     cached_manifest_json, applied_through_seq,
                     applied_commit_id, applied_commit_digest,
-                    device_name_cached, updated_at
-                ) VALUES (?, ?, ?, 'final_checkpoint', NULL, 0, NULL, ?, ?, ?, NULL, 0, NULL, NULL, NULL, ?)
+                    device_name_cached, updated_at, frozen_manifest_generation, frozen_manifest_digest
+                ) VALUES (?, ?, ?, 'final_checkpoint', NULL, 0, NULL, ?, ?, ?, NULL, 0, NULL, NULL, ?, ?, ?, ?)
                 ON CONFLICT(vault_id, slot_id) DO UPDATE SET
                     instance_id = excluded.instance_id,
                     observed_head_kind = 'final_checkpoint',
+                    observed_manifest_etag = NULL, observed_manifest_generation = 0,
+                    observed_manifest_digest = NULL, cached_manifest_json = NULL,
+                    device_name_cached = COALESCE(excluded.device_name_cached, device_name_cached),
+                    frozen_manifest_generation = excluded.frozen_manifest_generation,
+                    frozen_manifest_digest = excluded.frozen_manifest_digest,
                     observed_through_seq = excluded.observed_through_seq,
                     observed_commit_id = excluded.observed_commit_id,
                     observed_commit_digest = excluded.observed_commit_digest,
@@ -1173,7 +1267,11 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                 """,
                 params: [
                     .text(vaultId), .text(slotId), .text(instanceId),
-                    .int(throughSeq), .text(lastCommitId), .text(lastCommitDigest), .text(now),
+                    .int(throughSeq), lastCommitId.map(SqliteValue.text) ?? .null,
+                    lastCommitDigest.map(SqliteValue.text) ?? .null,
+                    deviceName.map(SqliteValue.text) ?? .null, .text(now),
+                    frozenManifestGeneration.map(SqliteValue.int) ?? .null,
+                    frozenManifestDigest.map(SqliteValue.text) ?? .null,
                 ]
             )
             let maybeRow = try db.queryOne(
@@ -1508,11 +1606,19 @@ public final class SqliteS3StateStore: @unchecked Sendable {
         ) { Self.mapBlobTask($0) }
 
         if let ex = existing {
-            if reactivateIfFailedOrCorrupt && (ex.state == .failed || ex.state == .corrupt) {
+            var resetDownload = direction == .download && ex.state == .obsolete
+            if direction == .download, ex.state == .installed, let partitionBlobs {
+                resetDownload = try !partitionBlobs.hasVerifiedInPartition(partition, sha256: plainSha256, expectedSize: expectedSize)
+            }
+            if resetDownload, let path = ex.stagedRelPath { staging?.deletePartialFile(relPath: path) }
+            if resetDownload || (reactivateIfFailedOrCorrupt && (ex.state == .failed || ex.state == .corrupt)) {
                 try db.execute(
                     """
                     UPDATE s3_blob_tasks
                     SET expected_size = ?, blinded_rel_key = ?, state = 'pending',
+                        remote_etag = CASE WHEN state IN ('obsolete','installed') THEN NULL ELSE remote_etag END,
+                        staged_rel_path = CASE WHEN state IN ('obsolete','installed') THEN NULL ELSE staged_rel_path END,
+                        bytes_transferred = CASE WHEN state IN ('obsolete','installed') THEN 0 ELSE bytes_transferred END,
                         last_error = NULL, updated_at = ?
                     WHERE task_id = ?
                     """,
@@ -1660,6 +1766,7 @@ public final class SqliteS3StateStore: @unchecked Sendable {
         blindedKeyFn: (String) throws -> String
     ) throws {
         let now = nowStr()
+        var releasedPairs = Set<String>()
         var winningByOwner: [String: Set<String>] = [:]
         for ref in winningRefs {
             let ownerId = "\(ref.ownerTable):\(ref.ownerPk)"
@@ -1679,6 +1786,7 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                     params: [.text(vaultId), .text(ownerId)]
                 ) { ($0.text(0), "\($0.text(1))|\($0.text(2))") }
                 for p in pins where !activePairs.contains(p.pair) {
+                    releasedPairs.insert(p.pair)
                     try db.execute(
                         "UPDATE s3_blob_pins SET state = 'released', updated_at = ? WHERE pin_id = ?",
                         params: [.text(now), .text(p.pinId)]
@@ -1724,6 +1832,23 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                     .text(now), .text(now),
                 ]
             )
+        }
+        // Check only changed owners here. A full inventory and file audit belongs to restore.
+        for pair in releasedPairs {
+            let pieces = pair.split(separator: "|")
+            guard pieces.count == 2, let partition = BlobPartition(rawValue: String(pieces[0])) else { continue }
+            let sha = String(pieces[1])
+            let pinned = try db.queryOne("""
+                SELECT 1 FROM s3_blob_pins WHERE vault_id=? AND direction='download' AND partition=?
+                  AND plain_sha256=? AND state='active' LIMIT 1
+                """, params: [.text(vaultId), .text(partition.rawValue), .text(sha)]) { $0.int64(0) }
+            guard pinned == nil, let task = try getBlobTask(vaultId: vaultId, bucketFingerprint: bucketFingerprint,
+                direction: .download, partition: partition, plainSha256: sha), task.state != .installed else { continue }
+            if let path = task.stagedRelPath { staging?.deletePartialFile(relPath: path) }
+            try db.execute("""
+                UPDATE s3_blob_tasks SET state='obsolete',remote_etag=NULL,staged_rel_path=NULL,
+                  last_error=NULL,bytes_transferred=0,updated_at=? WHERE task_id=?
+                """, params: [.text(now), .text(task.taskId)])
         }
     }
 
@@ -1871,8 +1996,8 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                 history_chain_complete, required_blobs_digest,
                 required_blob_count, verified_blob_count,
                 missing_blob_count, corrupt_blob_count,
-                missing_blobs_json, is_complete, invalidation_reason, verified_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                missing_blobs_json, is_complete, invalidation_reason, verified_at, recovery_proof_kind, snapshot_baseline_ref_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             params: [
                 .text(record.verificationId), .text(record.vaultId), .text(record.bucketFingerprint),
@@ -1884,7 +2009,8 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                 .int(Int64(record.missingBlobCount)), .int(Int64(record.corruptBlobCount)),
                 .text(record.missingBlobsJson), .int(record.isComplete ? 1 : 0),
                 record.invalidationReason.map { .text($0) } ?? .null,
-                .text(record.verifiedAt),
+                .text(record.verifiedAt), .text(record.recoveryProofKind.rawValue),
+                record.snapshotBaselineRefJson.map(SqliteValue.text) ?? .null,
             ]
         )
         try db.execute(
@@ -1904,7 +2030,7 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                        history_chain_complete, required_blobs_digest,
                        required_blob_count, verified_blob_count,
                        missing_blob_count, corrupt_blob_count,
-                       missing_blobs_json, is_complete, invalidation_reason, verified_at
+                       missing_blobs_json, is_complete, invalidation_reason, verified_at, recovery_proof_kind, snapshot_baseline_ref_json
                 FROM s3_backup_verifications
                 WHERE vault_id = ?
                 ORDER BY verified_at DESC, verification_id DESC
@@ -1955,13 +2081,19 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
     public let syncStore: SqliteSyncStore
     public let stateStore: SqliteS3StateStore
     public let outboxStore: SyncPublishOutboxStore
+    let backupVerifier: (any PreMergeBackupVerifierPort)?
+    let onDatabaseReopened: (@Sendable () throws -> Void)?
 
     public init(
         db: SqliteDatabase,
         syncStore: SqliteSyncStore,
         stateStore: SqliteS3StateStore,
-        outboxStore: SyncPublishOutboxStore
+        outboxStore: SyncPublishOutboxStore,
+        backupVerifier: (any PreMergeBackupVerifierPort)? = nil,
+        onDatabaseReopened: (@Sendable () throws -> Void)? = nil
     ) {
+        self.backupVerifier = backupVerifier
+        self.onDatabaseReopened = onDatabaseReopened
         self.db = db
         self.syncStore = syncStore
         self.stateStore = stateStore
@@ -2143,8 +2275,11 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
         slotId: String,
         instanceId: String,
         throughSeq: Int64,
-        lastCommitId: String,
-        lastCommitDigest: String
+        lastCommitId: String?,
+        lastCommitDigest: String?,
+        frozenManifestGeneration: Int64?,
+        frozenManifestDigest: String?,
+        deviceName: String?
     ) throws -> S3DeviceCursorRecord {
         try stateStore.saveObservedFinalCheckpoint(
             vaultId: vaultId,
@@ -2152,7 +2287,8 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
             instanceId: instanceId,
             throughSeq: throughSeq,
             lastCommitId: lastCommitId,
-            lastCommitDigest: lastCommitDigest
+            lastCommitDigest: lastCommitDigest, frozenManifestGeneration: frozenManifestGeneration,
+            frozenManifestDigest: frozenManifestDigest, deviceName: deviceName
         )
     }
 
@@ -2458,9 +2594,12 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
         rosterGeneration: Int64,
         rosterDigest: String,
         activePrimarySlotId: String,
+        checkpointKind: String,
         checkpointId: String,
         commitDigest: String,
         slotCheckpointsJson: String,
+        recoveryProofKind: S3RecoveryProofKind,
+        snapshotBaselineRefJson: String?,
         historySegmentsVerified: Int,
         historyChainComplete: Bool,
         frozenRequiredBlobsDigest: String,
@@ -2472,7 +2611,7 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
         unconsumedRemoteCommits: Bool,
         remoteDriftedDuringVerify: Bool,
         sideEffectsReport: SideEffectReconcileReport,
-        runningSessionsNow: Int,
+        runningSessionsCount: Int,
         failureReason: String?
     ) throws -> (S3BackupVerificationRecord, S3BackupStatus) {
         let nowTs = formatUtcMicros(db.clock.nowUtcMicros())
@@ -2507,17 +2646,29 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
                 }
             }
 
+            var unpublished = false
+            if let st, !st.readOnlyRestoreOnly, st.localLastPushedSeq < curSeq {
+                let page = try syncStore.getChangesPage(on: db, sinceSeq: st.localLastPushedSeq,
+                    targetPeerId: "s3#\(vaultId)", upperSeq: curSeq, forPush: true, publishRole: st.localRole)
+                unpublished = page.batch.tables.values.contains { !$0.isEmpty }
+            }
+            let proofValid = recoveryProofKind == .genesisChain
+                ? historyChainComplete && snapshotBaselineRefJson == nil
+                : !historyChainComplete && snapshotBaselineRefJson != nil
+            let restoring = try db.getMeta("bootstrap_state") == "restoring"
             var invalidation = failureReason
             if invalidation == nil {
                 if st == nil || st?.initState != .ready {
                     invalidation = "NOT_READY"
                 } else if let halt = st?.remoteHaltReason {
                     invalidation = halt
+                } else if restoring {
+                    invalidation = "RESTORE_IN_PROGRESS"
                 } else if mode != .certify {
                     invalidation = "PATROL_ONLY"
                 } else if sideEffectsReport.status != .completed || sideEffectsReport.remainingCount > 0 {
                     invalidation = "SIDE_EFFECTS_PENDING"
-                } else if runningSessionsNow > 0 {
+                } else if runningSessionsCount > 0 {
                     invalidation = "ACTIVE_CHAT_SESSION_RUNNING"
                 } else if remoteDriftedDuringVerify {
                     invalidation = "REMOTE_STATE_CHANGED_DURING_VERIFY"
@@ -2525,7 +2676,7 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
                     invalidation = "UNCONSUMED_REMOTE_COMMITS"
                 } else if curSeq != startSeq {
                     invalidation = "LOCAL_WRITE_DURING_VERIFY"
-                } else if st?.localLastPushedSeq != curSeq {
+                } else if unpublished {
                     invalidation = "UNPUBLISHED_LOCAL_SEQ"
                 } else if pendingOutbox > 0 {
                     invalidation = "OUTBOX_PENDING"
@@ -2537,7 +2688,7 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
                     invalidation = "PRIMARY_FIRST_PUBLISH_REQUIRED"
                 } else if !utf8Equal(recomputedBlobsDigest, frozenRequiredBlobsDigest) {
                     invalidation = "REQUIRED_BLOBS_CHANGED_DURING_VERIFY"
-                } else if !historyChainComplete {
+                } else if !proofValid {
                     invalidation = "HISTORY_CHAIN_INCOMPLETE"
                 } else if verifiedBlobCount != requiredBlobCount || missingBlobCount != 0 || corruptBlobCount != 0 {
                     invalidation = "BLOBS_INCOMPLETE_OR_CORRUPT"
@@ -2554,7 +2705,7 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
                 newStatus = .backupComplete
             } else if missingBlobCount > 0 || corruptBlobCount > 0 {
                 newStatus = .blobsPending
-            } else if verifiedBlobCount == requiredBlobCount && historyChainComplete {
+            } else if verifiedBlobCount == requiredBlobCount && proofValid {
                 newStatus = .blobsVerified
             } else {
                 newStatus = .metadataPublished
@@ -2566,10 +2717,11 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
                 bucketFingerprint: bucketFingerprint,
                 rosterGeneration: rosterGeneration,
                 rosterDigest: rosterDigest,
-                checkpointKind: "commit",
+                checkpointKind: checkpointKind,
                 checkpointId: checkpointId,
                 commitDigest: commitDigest,
                 slotCheckpointsJson: slotCheckpointsJson,
+                recoveryProofKind: recoveryProofKind, snapshotBaselineRefJson: snapshotBaselineRefJson,
                 historySegmentsVerified: historySegmentsVerified,
                 historyChainComplete: historyChainComplete,
                 requiredBlobsDigest: frozenRequiredBlobsDigest,

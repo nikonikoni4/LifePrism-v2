@@ -115,6 +115,11 @@ export function useSyncControl(preferredAddress?: string) {
   const backendStatus = useBackendStatusStore((s) => s.status);
   const ready = backendStatus.state === 'ready';
 
+  const storage = useQuery({
+    queryKey: ['settings', 's3', backendStatus.connectionGen],
+    queryFn: () => requestSettings({kind:'s3', action:'status', data:{}}),
+    enabled: ready, retry: false, refetchInterval: 15000,
+  });
   const host = useSettings('host');
   const peers = useSettings('peers', 5000);
   const history = useSettings('history', 12000);
@@ -293,6 +298,7 @@ export function useSyncControl(preferredAddress?: string) {
 
   return {
     ready,
+    storage,
     host,
     peers,
     history,

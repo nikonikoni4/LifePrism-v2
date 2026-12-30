@@ -296,3 +296,11 @@ def wipe_and_unlink_legacy_key_file(path: Path) -> None:
     except OSError:
         pass
     path.unlink(missing_ok=True)
+
+
+def protect_connection(data: bytes) -> bytes:
+    return _dpapi_protect(data, b"LifePrism-S3-connection-v1")
+
+
+def unprotect_connection(data: bytes) -> bytes:
+    return _dpapi_unprotect(data, b"LifePrism-S3-connection-v1")

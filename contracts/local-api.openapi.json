@@ -5151,6 +5151,227 @@
         "title": "RunTotals",
         "type": "object"
       },
+      "S3Input": {
+        "additionalProperties": false,
+        "properties": {
+          "access_key": {
+            "default": "",
+            "format": "password",
+            "maxLength": 4096,
+            "title": "Access Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "auto": {
+            "default": true,
+            "title": "Auto",
+            "type": "boolean"
+          },
+          "backup_id": {
+            "default": "",
+            "maxLength": 4096,
+            "pattern": "^([a-f0-9]{32})?$",
+            "title": "Backup Id",
+            "type": "string"
+          },
+          "bucket": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Bucket",
+            "type": "string"
+          },
+          "credentials": {
+            "default": false,
+            "title": "Credentials",
+            "type": "boolean"
+          },
+          "decryption": {
+            "default": false,
+            "title": "Decryption",
+            "type": "boolean"
+          },
+          "endpoint": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "passphrase": {
+            "default": "",
+            "format": "password",
+            "maxLength": 4096,
+            "title": "Passphrase",
+            "type": "string",
+            "writeOnly": true
+          },
+          "peer_id": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Peer Id",
+            "type": "string"
+          },
+          "prefix": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Prefix",
+            "type": "string"
+          },
+          "recovery_key": {
+            "default": "",
+            "format": "password",
+            "maxLength": 4096,
+            "title": "Recovery Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "region": {
+            "default": "",
+            "maxLength": 4096,
+            "title": "Region",
+            "type": "string"
+          },
+          "secret_key": {
+            "default": "",
+            "format": "password",
+            "maxLength": 4096,
+            "title": "Secret Key",
+            "type": "string",
+            "writeOnly": true
+          },
+          "ticket": {
+            "default": "",
+            "maxLength": 32768,
+            "title": "Ticket",
+            "type": "string"
+          }
+        },
+        "title": "S3Input",
+        "type": "object"
+      },
+      "S3Result": {
+        "properties": {
+          "auto": {
+            "title": "Auto",
+            "type": "boolean"
+          },
+          "backup": {
+            "title": "Backup",
+            "type": "string"
+          },
+          "backup_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backup Id"
+          },
+          "corrupt": {
+            "default": 0,
+            "title": "Corrupt",
+            "type": "integer"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "freeze": {
+            "title": "Freeze",
+            "type": "string"
+          },
+          "halt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Halt"
+          },
+          "missing": {
+            "default": 0,
+            "title": "Missing",
+            "type": "integer"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "integer"
+          },
+          "pushed": {
+            "title": "Pushed",
+            "type": "integer"
+          },
+          "recovery_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Key"
+          },
+          "restore": {
+            "title": "Restore",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "ticket": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ticket"
+          },
+          "verified_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Verified At"
+          },
+          "writable": {
+            "title": "Writable",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "state",
+          "backup",
+          "restore",
+          "freeze",
+          "paused",
+          "auto",
+          "enabled",
+          "writable",
+          "pending",
+          "pushed"
+        ],
+        "title": "S3Result",
+        "type": "object"
+      },
       "SaveCategory": {
         "additionalProperties": false,
         "properties": {
@@ -10658,6 +10879,949 @@
         "summary": "Get Current Sync Request",
         "tags": [
           "sync-pairing-admin"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/auto": {
+      "post": {
+        "operationId": "s3_auto_api_v1_sync_s3_auto_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Auto",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/backup-verify": {
+      "post": {
+        "operationId": "s3_backup_verify_api_v1_sync_s3_backup_verify_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Backup Verify",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/cancel-retirement": {
+      "post": {
+        "operationId": "s3_cancel_retirement_api_v1_sync_s3_cancel_retirement_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Cancel Retirement",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/complete-retirement": {
+      "post": {
+        "operationId": "s3_complete_retirement_api_v1_sync_s3_complete_retirement_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Complete Retirement",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/config": {
+      "post": {
+        "operationId": "s3_config_api_v1_sync_s3_config_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Config",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/emergency-handover": {
+      "post": {
+        "operationId": "s3_emergency_handover_api_v1_sync_s3_emergency_handover_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Emergency Handover",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/handover": {
+      "post": {
+        "operationId": "s3_handover_api_v1_sync_s3_handover_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Handover",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/init": {
+      "post": {
+        "operationId": "s3_init_api_v1_sync_s3_init_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Init",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/join": {
+      "post": {
+        "operationId": "s3_join_api_v1_sync_s3_join_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Join",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/lan-config-transfer": {
+      "post": {
+        "operationId": "s3_lan_config_transfer_api_v1_sync_s3_lan_config_transfer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Lan Config Transfer",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/pre-merge-backup": {
+      "post": {
+        "operationId": "s3_pre_merge_backup_api_v1_sync_s3_pre_merge_backup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Pre Merge Backup",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/prepare-retirement": {
+      "post": {
+        "operationId": "s3_prepare_retirement_api_v1_sync_s3_prepare_retirement_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Prepare Retirement",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/probe": {
+      "post": {
+        "operationId": "s3_probe_api_v1_sync_s3_probe_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Probe",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/recovery-key": {
+      "post": {
+        "operationId": "s3_recovery_key_api_v1_sync_s3_recovery_key_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Recovery Key",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/rejoin": {
+      "post": {
+        "operationId": "s3_rejoin_api_v1_sync_s3_rejoin_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Rejoin",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/restore": {
+      "post": {
+        "operationId": "s3_restore_api_v1_sync_s3_restore_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Restore",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/restore-backup": {
+      "post": {
+        "operationId": "s3_restore_backup_api_v1_sync_s3_restore_backup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Restore Backup",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/resume-handover": {
+      "post": {
+        "operationId": "s3_resume_handover_api_v1_sync_s3_resume_handover_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Resume Handover",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/retire-mobile": {
+      "post": {
+        "operationId": "s3_retire_mobile_api_v1_sync_s3_retire_mobile_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Retire Mobile",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/revoke-transfer": {
+      "post": {
+        "operationId": "s3_revoke_transfer_api_v1_sync_s3_revoke_transfer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Revoke Transfer",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/snapshot": {
+      "post": {
+        "operationId": "s3_snapshot_api_v1_sync_s3_snapshot_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Snapshot",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/status": {
+      "post": {
+        "operationId": "s3_status_api_v1_sync_s3_status_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Status",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/sync": {
+      "post": {
+        "operationId": "s3_sync_api_v1_sync_s3_sync_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Sync",
+        "tags": [
+          "object-storage"
         ]
       }
     },

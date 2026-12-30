@@ -55,6 +55,7 @@ from lifeprism.infra.provider_transfer import (
     ProviderOffer,
     TransferStatus,
 )
+from lifeprism.infra.s3_transfer import MobileProof, S3Delivery, S3Offer, TransferBody
 from lifeprism.infra.sync_requests import (
     MAX_WAIT_SECONDS,
     SyncRequestCompleteRequest,
@@ -162,7 +163,7 @@ class _SyncBodyLimitMiddleware:
             path == "/sync/v1/pair/claim"
             or path == "/sync/v1/device-profile"
             or path.startswith("/sync/v1/sessions/")
-            or path.startswith("/sync/v1/provider-transfers/")
+            or path.startswith(("/sync/v1/provider-transfers/", "/sync/v1/s3-config-transfers/"))
             or path.startswith("/sync/v1/sync-requests/")
         ):
             return _PAIR_CLAIM_MAX_BYTES
@@ -483,7 +484,9 @@ def create_sync_app(
             content={
                 "code": "REQUEST_VALIDATION_ERROR",
                 "detail": "Invalid transfer request"
-                if _request.url.path.startswith("/sync/v1/provider-transfers/")
+                if _request.url.path.startswith(
+                    ("/sync/v1/provider-transfers/", "/sync/v1/s3-config-transfers/")
+                )
                 else exc.errors(),
             },
         )
@@ -545,6 +548,33 @@ def create_sync_app(
             platform=body.platform,
         )
         return DeviceProfileExchangeResponse.from_domain(profile)
+
+    # A remote create can only request a locally authorized challenge.
+    @app.post("/sync/v1/s3-config-transfers/create")
+    @app.get("/sync/v1/s3-config-transfers/pending")
+    def pending_s3_transfer(peer: TransferPeerDep, app_container: ContainerDep) -> S3Offer | None:
+        return app_container.s3_transfers.pending(peer)
+
+    @app.post("/sync/v1/s3-config-transfers/claim")
+    def claim_s3_transfer(
+        peer: TransferPeerDep, body: MobileProof, app_container: ContainerDep
+    ) -> S3Delivery:
+        try:
+            return app_container.s3_transfers.claim(peer, body)
+        except Exception:
+            raise _SyncHttpError(400, "Invalid transfer", code="INVALID_S3_TRANSFER") from None
+
+    @app.post("/sync/v1/s3-config-transfers/decline")
+    def decline_s3_transfer(
+        peer: TransferPeerDep, body: TransferBody, app_container: ContainerDep
+    ) -> None:
+        app_container.s3_transfers.finish(peer, body, "decline")
+
+    @app.post("/sync/v1/s3-config-transfers/confirm")
+    def confirm_s3_transfer(
+        peer: TransferPeerDep, body: TransferBody, app_container: ContainerDep
+    ) -> None:
+        app_container.s3_transfers.finish(peer, body, "confirm")
 
     @app.get("/sync/v1/provider-transfers/pending")
     def pending_provider_transfer(

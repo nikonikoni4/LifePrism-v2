@@ -183,6 +183,17 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('revoke'), peer: z.string().regex(/^[a-zA-Z0-9_#-]{1,128}$/) }),
   z.strictObject({ kind: z.literal('pair'), address: z.string().min(1).max(128) }),
   z.strictObject({ kind: z.literal('probeSync'), address: z.string().min(1).max(128).optional() }),
+  z.strictObject({
+    kind: z.literal('s3'),
+    action: z.enum(["status","config","probe","recovery-key","init","join","sync","snapshot","restore","backup-verify","prepare-retirement","handover","resume-handover","complete-retirement","rejoin","emergency-handover","cancel-retirement","retire-mobile","lan-config-transfer","revoke-transfer","pre-merge-backup","restore-backup","auto"]),
+    data: z.strictObject({
+      endpoint: z.string().max(1024), region: z.string().max(128), bucket: z.string().max(256),
+      prefix: z.string().max(1024), access_key: z.string().max(1024), secret_key: z.string().max(1024),
+      recovery_key: z.string().max(256), passphrase: z.string().max(1024), ticket: z.string().max(32768),
+      peer_id: id, credentials: z.boolean(), decryption: z.boolean(), auto: z.boolean(),
+      backup_id: z.string().regex(/^[a-f0-9]{32}$/),
+    }).partial(),
+  }),
   z.strictObject({ kind: z.literal('requestSync') }),
   z.strictObject({ kind: z.literal('syncRequestStatus') }),
   z.strictObject({ kind: z.literal('cancelSyncRequest') }),
@@ -212,6 +223,7 @@ export type Results = {
   revoke: Api['PairedPeerResponse'];
   pair: Api['PairingImage'];
   probeSync: SyncProbeResult;
+  s3: Api['S3Result'];
   requestSync: SyncRequestStatus;
   syncRequestStatus: SyncRequestStatus | null;
   cancelSyncRequest: SyncRequestStatus | null;

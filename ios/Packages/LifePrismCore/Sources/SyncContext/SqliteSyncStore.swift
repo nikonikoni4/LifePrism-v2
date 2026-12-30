@@ -565,7 +565,7 @@ public final class SqliteSyncStore: @unchecked Sendable {
         return grouped
     }
 
-    private func recomputeInboundWatermarkInTx(
+    public func recomputeInboundWatermarkInTx(
         sourceScope: String,
         sourceActorId: String,
         receivedSeq: Int64?,
@@ -757,6 +757,58 @@ public final class SqliteSyncStore: @unchecked Sendable {
     }
 
     /// Pure in-transaction batch merge with ZERO internal commit, deferred drain, or post-hooks.
+    public func exportAllSnapshotTables(on source: SqliteDatabase) throws -> [String: [SyncRow]] {
+        var result: [String: [SyncRow]] = [:]
+        for adapter in orderedAdapters {
+            let cursor = try adapter.openSnapshotCursor(db: source)
+            defer { cursor.close() }
+            var rows: [SyncRow] = []
+            while let row = try cursor.next() { rows.append(row) }
+            result[adapter.tableName] = rows
+        }
+        return result
+    }
+
+    public func listAllAcceptedCreations(on source: SqliteDatabase) throws -> [AcceptedMobileTypeCreationRecord] {
+        try acceptedCreationRegistries.flatMap { try $0.listAllAccepted(db: source) }
+    }
+
+    public func applySnapshotInTransaction(
+        tables: [String: [SyncRow]],
+        acceptedCreationRecords: [AcceptedMobileTypeCreationRecord],
+        applyContext: SyncApplyContext
+    ) throws -> BatchApplyResult {
+        guard applyContext.trustedRole == .windowsPrimary,
+              Set(tables.keys).isSubset(of: Set(registeredTables)) else {
+            throw SyncCoreError.dataIntegrity(code: "INVALID_SNAPSHOT", detail: "Unexpected signer or table")
+        }
+        return try db.suppressSyncSeqOutboxHook {
+            var changed: [String: Set<String>] = [:]
+            var mutations = 0
+            var merges = 0
+            func apply(_ adapter: any SqliteSyncTableAdapterProtocol) throws {
+                for row in tables[adapter.tableName] ?? [] {
+                    try adapter.validateRow(row)
+                    let result = try adapter.applyRowWithContext(
+                        db: db, row: row, context: applyContext, nextSyncSeq: { try self.db.nextSyncSeq() }
+                    )
+                    mutations += result.mutated
+                    merges += result.generatedLocalMerges
+                    for (name, keys) in result.changedKeysByTable { changed[name, default: []].formUnion(keys) }
+                }
+            }
+            if let types = adaptersByTable["custom_record_types"] { try apply(types) }
+            for registry in acceptedCreationRegistries {
+                try registry.restoreAcceptedInTx(db: db, records: acceptedCreationRecords)
+            }
+            for adapter in orderedAdapters where adapter.tableName != "custom_record_types" { try apply(adapter) }
+            if mutations > 0 { try onMutatedInTx?(db, "SNAPSHOT_APPLIED") }
+            return BatchApplyResult(mutated: mutations, generatedLocalMerges: merges,
+                                    localSyncSeq: try db.currentSyncSeq(), deferredCount: 0,
+                                    quarantinedCount: 0, changedKeysByTable: changed)
+        }
+    }
+
     public func applyBatchInTransaction(
         _ batch: SyncChangesBatch,
         advancePullCursor: Bool = false,

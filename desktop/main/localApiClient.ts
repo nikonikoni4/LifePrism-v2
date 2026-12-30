@@ -410,6 +410,7 @@ export class LocalApiClient {
       host: ['GET', 'sync/host-info'],
       network: ['POST', 'sync/refresh-network'],
       peers: ['GET', 'sync/pairing/peers'],
+      s3: ['POST', 'sync/s3'],
       requestSync: ['POST', 'sync/requests'],
       syncRequestStatus: ['GET', 'sync/requests/current'],
       cancelSyncRequest: ['POST', 'sync/requests/cancel'],
@@ -422,13 +423,13 @@ export class LocalApiClient {
     } as const;
     const [method, path] = routes[cmd.kind];
     const suffix =
-      cmd.kind === 'revoke' || cmd.kind === 'transferStatus'
+      cmd.kind === 's3' ? '/' + cmd.action : cmd.kind === 'revoke' || cmd.kind === 'transferStatus'
         ? '/' + encodeURIComponent(cmd.peer)
         : cmd.kind === 'pair'
           ? '?address=' + encodeURIComponent(cmd.address)
           : '';
     const timeout =
-      cmd.kind === 'probe'
+      cmd.kind === 's3' ? 600000 : cmd.kind === 'probe'
         ? 30000 + 1000 * cmd.data.provider.timeout * (1 + cmd.data.provider.retries)
         : 30000;
     const result = await this.requestJson<unknown>(

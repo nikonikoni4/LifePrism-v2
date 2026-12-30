@@ -1,3 +1,5 @@
+import { useState } from 'react';
+import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Activity, RefreshCw, X } from 'lucide-react';
 import type { CardProps } from '@renderer/shared/widgets';
 import { Loading, clock } from '@renderer/shared/ui/Summary';
@@ -90,6 +92,18 @@ function SyncHomeBody({
   wide: boolean;
   openSync: () => void;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState('');
+  const s3 = ctrl.storage.data;
+  if (s3?.enabled) {
+    return <div><p>对象存储 · 待发布 {s3.pending}</p>
+      <button className="lp-pill lp-primary" disabled={busy} onClick={() => {
+        setBusy(true);
+        void requestSettings({kind:'s3', action:'sync', data:{}})
+          .then(() => {setResult('同步完成'); void ctrl.storage.refetch();})
+          .catch(() => setResult('未能同步，请检查设置')).finally(() => setBusy(false));
+      }}>{busy ? '同步中…' : '立即同步'}</button><p>{result}</p></div>;
+  }
   if (!ctrl.host.data && !ctrl.host.isError) {
     return <Loading failed={false} retry={ctrl.host.refetch} />;
   }

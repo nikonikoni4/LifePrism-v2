@@ -289,6 +289,34 @@
         "title": "MissingBlobsResponse",
         "type": "object"
       },
+      "MobileProof": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "maxLength": 64,
+            "minLength": 32,
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "public_key": {
+            "maxLength": 44,
+            "title": "Public Key",
+            "type": "string"
+          },
+          "signature": {
+            "maxLength": 88,
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_id",
+          "public_key",
+          "signature"
+        ],
+        "title": "MobileProof",
+        "type": "object"
+      },
       "MobileTypeCreationProofWire": {
         "additionalProperties": false,
         "properties": {
@@ -550,6 +578,142 @@
           "type_schema_digest"
         ],
         "title": "RecordTypeDependencyHintWire",
+        "type": "object"
+      },
+      "S3Delivery": {
+        "properties": {
+          "access_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Key Id"
+          },
+          "admin_public_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Admin Public Key"
+          },
+          "grant_id": {
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "rdk": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rdk"
+          },
+          "secret_access_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Secret Access Key"
+          },
+          "slot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slot Id"
+          }
+        },
+        "required": [
+          "grant_id"
+        ],
+        "title": "S3Delivery",
+        "type": "object"
+      },
+      "S3Offer": {
+        "properties": {
+          "bucket": {
+            "title": "Bucket",
+            "type": "string"
+          },
+          "config_revision": {
+            "title": "Config Revision",
+            "type": "integer"
+          },
+          "credentials": {
+            "title": "Credentials",
+            "type": "boolean"
+          },
+          "decryption": {
+            "title": "Decryption",
+            "type": "boolean"
+          },
+          "endpoint": {
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "grant_id": {
+            "title": "Grant Id",
+            "type": "string"
+          },
+          "host_id": {
+            "title": "Host Id",
+            "type": "string"
+          },
+          "mobile_id": {
+            "title": "Mobile Id",
+            "type": "string"
+          },
+          "peer_id": {
+            "title": "Peer Id",
+            "type": "string"
+          },
+          "prefix": {
+            "title": "Prefix",
+            "type": "string"
+          },
+          "region": {
+            "title": "Region",
+            "type": "string"
+          },
+          "vault_id": {
+            "title": "Vault Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_id",
+          "peer_id",
+          "host_id",
+          "mobile_id",
+          "vault_id",
+          "config_revision",
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix",
+          "credentials",
+          "decryption"
+        ],
+        "title": "S3Offer",
         "type": "object"
       },
       "State": {
@@ -1077,6 +1241,22 @@
           "updated_by"
         ],
         "title": "SyncRowWire",
+        "type": "object"
+      },
+      "TransferBody": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "maxLength": 64,
+            "minLength": 32,
+            "title": "Grant Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "grant_id"
+        ],
+        "title": "TransferBody",
         "type": "object"
       },
       "TransferProvider": {
@@ -2346,6 +2526,278 @@
         "summary": "Pending Provider Transfer"
       }
     },
+    "/sync/v1/s3-config-transfers/claim": {
+      "post": {
+        "operationId": "claim_s3_transfer_sync_v1_s3_config_transfers_claim_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MobileProof"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Delivery"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Claim S3 Transfer"
+      }
+    },
+    "/sync/v1/s3-config-transfers/confirm": {
+      "post": {
+        "operationId": "confirm_s3_transfer_sync_v1_s3_config_transfers_confirm_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm S3 Transfer"
+      }
+    },
+    "/sync/v1/s3-config-transfers/create": {
+      "post": {
+        "operationId": "pending_s3_transfer_sync_v1_s3_config_transfers_create_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/S3Offer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Pending S3 Transfer Sync V1 S3 Config Transfers Create Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pending S3 Transfer"
+      }
+    },
+    "/sync/v1/s3-config-transfers/decline": {
+      "post": {
+        "operationId": "decline_s3_transfer_sync_v1_s3_config_transfers_decline_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Decline S3 Transfer"
+      }
+    },
+    "/sync/v1/s3-config-transfers/pending": {
+      "get": {
+        "operationId": "pending_s3_transfer_sync_v1_s3_config_transfers_pending_get",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/S3Offer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Pending S3 Transfer Sync V1 S3 Config Transfers Pending Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Pending S3 Transfer"
+      }
+    },
     "/sync/v1/sessions/acquire": {
       "post": {
         "operationId": "acquire_lan_session_sync_v1_sessions_acquire_post",
@@ -2748,6 +3200,10 @@
         "POST /sync/v1/provider-transfers/claim": 4096,
         "POST /sync/v1/provider-transfers/confirm": 4096,
         "POST /sync/v1/provider-transfers/decline": 4096,
+        "POST /sync/v1/s3-config-transfers/claim": 4096,
+        "POST /sync/v1/s3-config-transfers/confirm": 4096,
+        "POST /sync/v1/s3-config-transfers/create": 4096,
+        "POST /sync/v1/s3-config-transfers/decline": 4096,
         "POST /sync/v1/sync-requests/complete": 4096,
         "PUT /sync/v1/blobs/{sha256}/chunks": 4194304
       }

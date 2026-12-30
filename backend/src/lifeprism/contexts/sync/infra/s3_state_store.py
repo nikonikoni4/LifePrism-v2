@@ -233,6 +233,10 @@ class FailClosedPreMergeBackupVerifier:
         self._root = backup_root_dir.expanduser().resolve()
         self._blob_providers = tuple(blob_providers)
 
+    @property
+    def providers(self) -> tuple[SqliteBlobReferenceProvider, ...]:
+        return self._blob_providers
+
     def verify_receipt(
         self,
         receipt: Any,
@@ -305,7 +309,7 @@ class FailClosedPreMergeBackupVerifier:
         required_blobs: dict[tuple[str, str], int] = {}
         try:
             ro_conn = sqlite3.connect(
-                f"file:{db_copy.as_posix()}?mode=ro",
+                db_copy.as_uri() + "?mode=ro&immutable=1",
                 uri=True,
                 isolation_level=None,
             )
@@ -718,7 +722,9 @@ class LocalS3FileStaging:
     def write_frozen_file(self, rel_path: str, data: bytes) -> Sha256Hex:
         target = self._safe_resolve(self._wal_root, rel_path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(f".{target.name}.{new_uuid7()}.tmp")
+        # Keep atomic replacement in this directory without duplicating the
+        # segment filename, which can push an otherwise valid Windows path over MAX_PATH.
+        tmp = target.with_name(f".{new_uuid7()}.tmp")
         try:
             with tmp.open("wb") as fp:
                 fp.write(data)
@@ -3520,7 +3526,7 @@ class _SqliteSnapshotRestoreVerifierSession:
 
     def stage_part_ciphertext(self, part_index: int, envelope_bytes: bytes) -> str:
         target = self._part_path(part_index)
-        tmp = target.with_name(f".{target.name}.{new_uuid7()}.tmp")
+        tmp = target.with_name(f".{new_uuid7()}.tmp")
         try:
             with tmp.open("wb") as fp:
                 fp.write(envelope_bytes)
