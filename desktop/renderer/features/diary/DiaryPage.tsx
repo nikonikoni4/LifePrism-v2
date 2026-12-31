@@ -273,18 +273,26 @@ export const DiaryPage: React.FC<PageComponentProps<'diary.day'>> = ({ params, n
         nextText = appendMarkdownBlock(s.contentMd, latestText);
       }
 
-      session.acceptNewBaseline({
-        state: targetState,
-        syncSeq: targetSeq,
-        savedContentMd: latestText,
-        nextContentMd: nextText,
-      });
+      setResolvingConflict(true);
+      setResolutionError(null);
+      try {
+        session.acceptNewBaseline({
+          state: targetState,
+          syncSeq: targetSeq,
+          savedContentMd: latestText,
+          nextContentMd: nextText,
+        });
 
-      if (action !== 'use_latest') {
-        await session.flushSaveNow();
+        if (action !== 'use_latest') {
+          await session.flushSaveNow();
+        }
+        invalidateDiaryQueries(queryClient, s.instanceId, s.date);
+        if (!session.isPausedForConflict()) setConflictDrawerOpen(false);
+      } catch (err) {
+        setResolutionError(err instanceof Error ? err.message : '保存日记失败，请重试');
+      } finally {
+        setResolvingConflict(false);
       }
-      invalidateDiaryQueries(queryClient, s.instanceId, s.date);
-      setConflictDrawerOpen(false);
     },
     [queryClient],
   );

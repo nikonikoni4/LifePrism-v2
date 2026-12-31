@@ -1,3 +1,5 @@
+import type { ComponentProps } from 'react';
+import { DiaryConflictDrawer } from '@renderer/features/diary/DiaryConflictDrawer';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -245,5 +247,73 @@ describe('DiaryPage integration with mock desktop bridge', () => {
         }),
       );
     });
+  });
+});
+
+describe('Diary version comparison', () => {
+  const date = '2026-12-15';
+  const timestamp = date + 'T12:00:00.000000Z';
+  const copy = {
+    id: 'copy-a', diary_date: date, source_device: '测试手机', content_md: '另一份正文',
+    content_hash: 'test', source_updated_at: timestamp, created_at: timestamp, updated_at: timestamp,
+    is_resolved: false, resolved_at: null,
+  };
+  const base: ComponentProps<typeof DiaryConflictDrawer> = {
+    isOpen: true, dateKey: date, currentContentMd: '本地正文', conflictCopies: [],
+    occConflict: null, divergedEntry: null, recoveryConflict: null, resolutionError: null,
+    resolving: false, onResolveOcc: vi.fn(), onResolveCopy: vi.fn(),
+    onResolveRecoveryConflict: vi.fn(), onClose: vi.fn(),
+  };
+
+  beforeEach(() => {
+    Object.assign(HTMLDialogElement.prototype, {
+      showModal(this: HTMLDialogElement) { this.open = true; },
+      close(this: HTMLDialogElement) { this.open = false; },
+    });
+    vi.clearAllMocks();
+  });
+
+  const button = (name: string) => screen.getByRole('button', { name });
+
+  it('does not replace the diary on the first click and acts on the selected copy only', () => {
+    const other = { ...copy, id: 'copy-b', source_device: '测试电脑', content_md: '另一台电脑的正文' };
+    render(<DiaryConflictDrawer {...base} conflictCopies={[copy, other]} />);
+    expect(screen.getByRole('dialog', { name: '日记版本对照' }).tagName).toBe('DIALOG');
+    fireEvent.click(button('副本 2 · 测试电脑'));
+    expect(button('副本 2 · 测试电脑')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(other.content_md)).toBeVisible();
+    fireEvent.click(button('用副本替换正文'));
+    expect(base.onResolveCopy).not.toHaveBeenCalled();
+    fireEvent.click(button('返回对照'));
+    expect(base.onResolveCopy).not.toHaveBeenCalled();
+    fireEvent.click(button('将副本追加到正文末尾'));
+    fireEvent.click(button('确认追加'));
+    expect(base.onResolveCopy).toHaveBeenCalledExactlyOnceWith(other, 'append');
+    expect(base.onClose).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a deleted diary from a newer version when recovering a draft', () => {
+    render(<DiaryConflictDrawer {...base} recoveryConflict={{
+      draft: { instanceId: 'test', sessionId: 'session', date, revision: 2, contentMd: '本地正文',
+        baseState: 'active', baseSyncSeq: 11, updatedAt: timestamp, protectedByOs: true },
+      serverContentMd: '', serverState: 'deleted', serverSyncSeq: 12,
+    }} />);
+    expect(screen.queryByText(/sync_seq/)).toBeNull();
+    expect(screen.getByText('原日记已删除')).toBeVisible();
+    expect(screen.queryByRole('button', { name: '将草稿追加到正文末尾' })).toBeNull();
+    fireEvent.click(button('用草稿重新创建日记'));
+    expect(base.onResolveRecoveryConflict).not.toHaveBeenCalled();
+    fireEvent.click(button('确认重新创建'));
+    expect(base.onResolveRecoveryConflict).toHaveBeenCalledExactlyOnceWith('overwrite_server');
+  });
+
+  it('keeps a pending conflict open while a save is in progress and surfaces a failure', () => {
+    render(<DiaryConflictDrawer {...base} conflictCopies={[copy]} resolving resolutionError="本次保存失败" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('本次保存失败');
+    expect(button('关闭冲突对照')).toBeDisabled();
+    expect(button('保留当前正文')).toBeDisabled();
+    expect(button('用副本替换正文')).toBeDisabled();
+    fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
+    expect(base.onClose).not.toHaveBeenCalled();
   });
 });
