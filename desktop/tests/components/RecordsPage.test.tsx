@@ -84,7 +84,7 @@ it('uses one calendar range picker instead of two native date inputs', async () 
   fireEvent.click(screen.getByRole('button', { name: '最近7天' }));
   expect(screen.getByRole('button', { name: '完成 · 7天' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: '完成 · 7天' }));
-  expect(screen.getByText('日期范围')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /\d{4}-\d{2}-\d{2} – \d{4}-\d{2}-\d{2}/ })).toBeVisible();
 });
 
 function mountRecords(
@@ -211,4 +211,29 @@ it('only reports a missing entry after a successful lookup and permits a failed 
   expect(await screen.findByText(/记录已删除或不存在/)).toBeInTheDocument();
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.getByText('旧书评')).toBeInTheDocument();
+});
+
+it('keeps imported records visible and counts matching rows in each scope', async () => {
+  const imported = { ...reading, source_kind: 'external', id: 'steps', name: '步数' } as const;
+  mountRecords(async () => ({
+    types: [reading, imported],
+    entries: [note, {
+      ...note, source_kind: 'external', type_id: imported.id, id: 'walk', content_md: '晚间散步',
+    }],
+  }));
+  expect(await screen.findByText('晚间散步')).toBeInTheDocument();
+  expect(screen.getByText('旧书评')).toBeInTheDocument();
+  expect(screen.getByText('外部导入 · 只读')).toBeInTheDocument();
+  const scope = (name: string) => screen.getByRole('button', { name });
+  expect(scope('全部记录')).toHaveTextContent('2');
+  fireEvent.click(scope('手动记录'));
+  expect(screen.queryByText('晚间散步')).toBeNull();
+  fireEvent.change(screen.getByRole('searchbox'), { target: { value: '散步' } });
+  expect(scope('手动记录')).toHaveTextContent('0');
+  expect(scope('外部导入')).toHaveTextContent('1');
+  fireEvent.click(scope('外部导入'));
+  expect(screen.getByText('晚间散步')).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: '新建记录' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '表格' }));
+  expect(screen.getByText('晚间散步')).toBeInTheDocument();
 });

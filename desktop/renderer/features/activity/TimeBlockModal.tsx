@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, FileText, Save, Trash2, X } from 'lucide-react';
 import { TIME_BLOCK_PALETTE, clockToSeconds } from './timeBlockModel';
 
@@ -41,6 +41,13 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const dirty = content !== initial.content || startClock !== initial.startClock ||
+    endClock !== initial.endClock || color !== initial.color ||
+    startSeconds !== (initial.startSeconds ?? 0) || endSeconds !== (initial.endSeconds ?? 0);
+  const requestClose = useCallback(() => {
+    if (!busy && (!dirty || window.confirm('放弃未保存的时段修改？'))) onCancel();
+  }, [busy, dirty, onCancel]);
+
   const inputRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
 
@@ -51,8 +58,11 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busy) {
-        onCancel();
+      if (e.isComposing || e.defaultPrevented) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (confirmDelete) setConfirmDelete(false);
+        else requestClose();
       }
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !busy) {
         e.preventDefault();
@@ -61,7 +71,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [busy, onCancel]);
+  }, [busy, confirmDelete, requestClose]);
 
   const startSec = clockToSeconds(startClock, startSeconds);
   const endSec = clockToSeconds(endClock, endSeconds);
@@ -99,9 +109,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
       {/* 遮罩层 */}
       <div
         className="fixed inset-0 bg-black/20 z-[999]"
-        onClick={() => {
-          if (!busy) onCancel();
-        }}
+        onClick={requestClose}
       />
 
       {/* 居中弹出框 */}
@@ -110,7 +118,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={mode === 'create' ? '新建时段记录' : '编辑时段记录'}
-          className="w-[380px] max-w-[90vw] bg-white rounded-xl shadow-2xl border border-gray-200 overflow-hidden animate-fade-in pointer-events-auto"
+          className="w-[380px] max-w-[90vw] bg-white rounded-xl shadow-2xl border border-gray-200 max-h-full overflow-y-auto animate-fade-in pointer-events-auto"
         >
           {/* 标题栏 */}
           <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-indigo-50 to-purple-50 border-b border-gray-100">
@@ -123,7 +131,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
             <button
               type="button"
               disabled={busy}
-              onClick={onCancel}
+              onClick={requestClose}
               aria-label="关闭"
               className="p-1.5 hover:bg-white/80 rounded-lg transition-colors disabled:opacity-50"
             >
@@ -153,7 +161,8 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
                     setContent(e.target.value);
                     setLocalError(null);
                   }}
-                  placeholder="输入活动描述..."
+                  aria-label="时段内容"
+                placeholder="输入活动描述..."
                   className="w-full px-3 py-2.5 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300 placeholder:text-gray-400 transition-all"
                 />
               </div>
@@ -268,7 +277,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={onCancel}
+                  onClick={requestClose}
                   className="px-4 py-2 text-xs font-medium text-gray-600 hover:bg-gray-100 rounded-lg transition-colors disabled:opacity-50"
                 >
                   取消

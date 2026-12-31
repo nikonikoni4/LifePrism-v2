@@ -201,12 +201,12 @@ function Workspace({
 
   const { types, items, counts } = useMemo(() => {
     const counts = new Map<string, number>();
-    const items = displayItems(data, attachments.data);
+    const items = filterItems(displayItems(data, attachments.data), query, from, to);
     for (const { type } of items) {
       counts.set(type.id, (counts.get(type.id) ?? 0) + 1);
     }
     return { types: data?.types.filter((t) => t.source_kind === 'manual') ?? [], items, counts };
-  }, [data, attachments.data]);
+  }, [data, attachments.data, query, from, to]);
 
   const [requestedId, setRequestedId] = useState(params.entryId);
   const detail = useRecords(instance, { entryId: requestedId }, !!requestedId);
@@ -226,15 +226,15 @@ function Workspace({
 
   const selected = types.find((t) => t.id === scope);
   const external = scope === '@external';
+  const manual = scope === '@manual';
   const filtered = useMemo(() => {
-    const subset = items.filter((i) =>
-      external
-        ? i.type.source_kind === 'external'
-        : i.type.source_kind === 'manual' && (!selected || i.type.id === selected.id),
-    );
-    const result = filterItems(subset, query, from, to);
+    const result = items.filter(({ type }) => {
+      if (external) return type.source_kind === 'external';
+      if (selected) return type.id === selected.id && type.source_kind === 'manual';
+      return !manual || type.source_kind === 'manual';
+    });
     return ascending ? result.reverse() : result;
-  }, [items, selected, external, query, from, to, ascending]);
+  }, [items, selected, manual, external, ascending]);
 
   const change: Change = async (id, syncSeq, command) => {
     await recordsAdapter.change({
@@ -266,17 +266,17 @@ function Workspace({
     setLoadedWeeks(1);
     setDates(false);
   };
-  const active = !!(from || to || query);
-  const emptyTitle = active ? '没有匹配的记录' : external ? '暂无外部导入记录' : '还没有记录';
+  const active = !!(from || to || query.trim());
+  const emptyTitle = active ? '没有匹配的记录' : external ? '暂无外部导入记录' : manual ? '还没有手动记录' : '还没有记录';
   const searchNotice = query.trim() && !attachments.isSuccess
     ? attachments.isError ? '附件未加载，搜索结果可能不完整' : '正在搜索记录…'
     : undefined;
-  const total = items.filter((i) => i.type.source_kind === 'manual').length;
+  const manualCount = items.filter((i) => i.type.source_kind === 'manual').length;
   const viewTypes = external
     ? (data?.types.filter((t) => t.source_kind === 'external') ?? [])
     : selected
       ? [selected]
-      : types;
+      : manual ? types : (data?.types ?? []);
   const canLoadEarlier = !from && !to && (data?.hasEarlier ?? false);
   const loadEarlier = canLoadEarlier ? (
     <button className="cr-tool cr-more" onClick={() => setLoadedWeeks((weeks) => weeks + 1)}>
@@ -294,11 +294,21 @@ function Workspace({
         </div>
         <button
           className="cr-item"
-          aria-pressed={!selected && !external}
+          aria-label="全部记录"
+          aria-description={`${items.length} 条`}
+          aria-pressed={!selected && !external && !manual}
           onClick={() => setScope('')}
         >
           <Layers size={18} />
-          全部记录<small>{total}</small>
+          全部记录<small>{items.length}</small>
+        </button>
+        <button className="cr-item" aria-label="手动记录" aria-description={`${manualCount} 条`} aria-pressed={manual} onClick={() => setScope('@manual')}>
+          <Feather size={18} />
+          手动记录<small>{manualCount}</small>
+        </button>
+        <button className="cr-item" aria-label="外部导入" aria-description={`${items.length - manualCount} 条，只读`} aria-pressed={external} onClick={() => setScope('@external')}>
+          <Import size={18} />
+          外部导入<small>{items.length - manualCount}</small>
         </button>
         <div className="cr-group">
           记录类型
@@ -321,11 +331,6 @@ function Workspace({
             </button>
           ))}
         </div>
-        <hr />
-        <button className="cr-item" aria-pressed={external} onClick={() => setScope('@external')}>
-          <Import size={18} />
-          外部导入
-        </button>
         <button
           className="cr-item cr-manage"
           onClick={() => edit({ mode: 'type', initial: selected ?? types[0] })}
@@ -342,15 +347,16 @@ function Workspace({
                 <ArrowLeft size={18} />
               </button>
             )}
-            <button aria-label="切换侧栏" onClick={() => toggle(!collapsed)}>
+            <button aria-label="切换侧栏" aria-expanded={!collapsed} onClick={() => toggle(!collapsed)}>
               <PanelLeft size={18} />
             </button>
-            <h1>{external ? '外部导入' : (selected?.name ?? '全部记录')}</h1>
+            <h1>{external ? '外部导入 · 只读' : (selected?.name ?? (manual ? '手动记录' : '全部记录'))}</h1>
             <small>{filtered.length} 条</small>
             <label className="cr-tool cr-search">
               <Search size={17} />
               <input
                 type="search"
+                aria-label="搜索记录"
                 placeholder="搜索记录"
                 value={query}
                 onChange={(e) => search(e.target.value)}
@@ -363,7 +369,7 @@ function Workspace({
                 onClick={() => setDates(!dateOpen)}
               >
                 <CalendarDays size={17} />
-                {from || to ? '日期范围' : `最近 ${loadedWeeks * 7} 天`}
+                {from && to ? (from === to ? from : `${from} – ${to}`) : `最近 ${loadedWeeks * 7} 天`}
                 <ChevronDown size={15} />
               </button>
               {dateOpen && (
@@ -442,34 +448,27 @@ function Workspace({
             </button>
           )}
           {isError ? (
-            <div className="cr-empty">
+            <div className="cr-empty" role="alert">
               加载记录失败
               <button className="cr-tool" onClick={() => void refetch()}>
                 重试
               </button>
             </div>
           ) : !data ? (
-            <div className="cr-empty">正在读取记录…</div>
+            <div className="cr-empty" role="status">正在读取记录…</div>
           ) : tab === '图表' ? (
             <>
-              <Trends types={viewTypes} items={filtered} />
+              <Trends types={viewTypes} items={filtered} external={external} />
               {loadEarlier}
             </>
           ) : !filtered.length ? (
             <div className="cr-empty">
               <Feather size={32} />
               <h2>{searchNotice ?? emptyTitle}</h2>
-              {active ? (
+              {active && (
                 <button className="cr-tool" onClick={clear}>
                   清除筛选
                 </button>
-              ) : (
-                !external &&
-                !selected?.archived && (
-                  <button className="cr-tool" onClick={create}>
-                    {types.some((t) => !t.archived) ? '写下第一条记录' : '创建记录类型'}
-                  </button>
-                )
               )}
               {loadEarlier}
             </div>

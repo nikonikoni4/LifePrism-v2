@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, useMemo } from 'react';
 import {
+  Plus,
   ChevronLeft,
   ChevronRight,
   Calendar,
@@ -470,7 +471,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     <div className="flex flex-col h-full">
       {/* Top Filter Bar */}
       <div className="flex-shrink-0 bg-white border-b border-gray-200 px-5 py-3 flex flex-wrap justify-between items-center gap-x-3 gap-y-2 z-20 sticky top-0">
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3">
           {/* 日期导航 */}
           <div className="flex items-center gap-2 bg-gray-50 p-1 rounded-lg border border-gray-200 relative">
             <button
@@ -481,11 +482,12 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               <ChevronLeft size={16} className="text-gray-500" />
             </button>
             <div
-              className="flex items-center gap-2 px-2 relative cursor-pointer"
+              className="flex items-center gap-2 px-2 relative cursor-pointer rounded focus-within:ring-2 focus-within:ring-indigo-500"
               onClick={handleCalendarClick}
             >
               <input
                 ref={dateInputRef}
+                aria-label="时间线日期"
                 type="date"
                 value={currentDate}
                 onChange={handleDateChange}
@@ -505,19 +507,31 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
             </button>
           </div>
 
-          {/* 缩放控制 */}
-          <div className="flex items-center gap-2 bg-gray-100 px-3 py-1.5 rounded-lg whitespace-nowrap">
-            <span className="text-xs font-medium text-gray-600">缩放</span>
-            <span className="text-xs font-bold text-gray-800 min-w-[3rem] text-center">{zoomPercentage}%</span>
-            <button
-              onClick={() => setHourHeight(DEFAULT_HOUR_HEIGHT)}
-              className="text-xs text-indigo-600 hover:text-indigo-800 font-medium px-2 py-0.5 hover:bg-indigo-50 rounded transition-colors"
-              title="重置缩放"
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+            onClick={() => {
+              const now = new Date();
+              const end = Math.max(5, now.getHours() * 60 + now.getMinutes());
+              openCreateBlockModal(Math.max(0, end - 30), end);
+            }}
+          >
+            <Plus size={16} />添加时段
+          </button>
+
+          <label className="flex items-center gap-1.5 text-xs text-slate-600" title="也可以用 Ctrl + 滚轮缩放">
+            缩放
+            <select
+              className="rounded-md border border-gray-200 bg-white p-1.5"
+              value={zoomPercentage}
+              onChange={(e) => setHourHeight(DEFAULT_HOUR_HEIGHT * Number(e.target.value) / 100)}
             >
-              重置
-            </button>
-            <span className="text-[10px] text-gray-400 hidden lg:inline">Ctrl+滚轮缩放</span>
-          </div>
+              {[...new Set([50, 75, 100, 125, 150, 200, 300, zoomPercentage])]
+                .sort((a, b) => a - b).map((zoom) => (
+                  <option key={zoom} value={zoom}>{zoom}%</option>
+                ))}
+            </select>
+          </label>
 
           {/* 时间过滤器 - 仅在非缩略图模式下显示 */}
           {!thumbnailConfig.enabled && (
@@ -526,6 +540,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               <input
                 type="number"
                 min={0}
+                aria-label="忽略短于多少分钟的活动"
                 value={minDurationFilter}
                 onChange={(e) => {
                   setMinDurationFilter(Math.max(0, Number(e.target.value)));
@@ -545,6 +560,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
             <>
               {/* 时间粒度 */}
               <select
+                aria-label="缩略图时间间隔"
                 value={thumbnailConfig.hourGranularity}
                 onChange={(e) =>
                   setThumbnailConfig((prev) => ({
@@ -563,6 +579,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
 
               {/* 分类级别 */}
               <select
+                aria-label="缩略图分类层级"
                 value={thumbnailConfig.categoryLevel}
                 onChange={(e) =>
                   setThumbnailConfig((prev) => ({
@@ -688,7 +705,6 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                   currentDate={currentDate}
                   positionedBlocks={positionedBlocks}
                   hourHeight={HOUR_HEIGHT}
-                  isLoading={timeBlocksQuery.isPending}
                   onCreateAtMinute={openCreateAtMinute}
                   onCreateRange={openCreateBlockModal}
                   onEditBlock={openEditBlockModal}
@@ -1010,10 +1026,10 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mb-4">
                 <Smartphone size={24} className="text-gray-300" />
               </div>
-              <h3 className="text-slate-900 font-bold mb-1">尚未选择时段</h3>
-              <p className="text-sm max-w-[200px]">
+              <h3 className="text-slate-900 font-semibold mb-1">尚未选择时段</h3>
+              <p className="text-sm text-slate-600 max-w-[220px] leading-relaxed">
                 {thumbnailConfig.enabled
-                  ? '点击左侧缩略图查看时间段概览，或切换到详情视图编辑事件。'
+                  ? '选择缩略图查看概览，关闭缩略图可编辑活动。'
                   : '点击左侧活动块查看详情或修改分类。'}
               </p>
             </div>

@@ -271,7 +271,7 @@ function Workspace({ instance }: { instance: string | null }) {
               </button>
             ))}
           </nav>
-          <div className="railgroup">
+          {chains.length > 0 && <div className="railgroup">
             <div className="between railhead">
               我的链条
               <button className="icon" title="新建链条" onClick={() => open({ kind: 'chain' })}>
@@ -287,9 +287,9 @@ function Workspace({ instance }: { instance: string | null }) {
                 </small>
               </button>
             ))}
-          </div>
+          </div>}
           <div className="railfoot">
-            <div className="hidefold">仅此设备 · {b.zone}</div>
+            <div className="hidefold" title={b.zone}>按本机时区打卡</div>
           </div>
         </aside>
         <main id="habit-main">
@@ -309,10 +309,9 @@ function Workspace({ instance }: { instance: string | null }) {
                 )}
               </div>
               <div className="actions">
-                {page === 0 && (
+                {page === 0 && cards.some((h) => h.eligible.length) && (
                   <button
                     className="btn"
-                    disabled={!cards.some((h) => h.eligible.length)}
                     onClick={() => open({ kind: 'backfill' })}
                   >
                     <CalendarPlus size={16} />
@@ -350,7 +349,7 @@ function Workspace({ instance }: { instance: string | null }) {
                         <Meter percent={pct} />
                       </>
                     ) : (
-                      '今天没有安排'
+                      cards.length ? '今天没有安排' : '从一个小习惯开始'
                     )}
                   </div>
                 </div>
@@ -377,7 +376,7 @@ function Workspace({ instance }: { instance: string | null }) {
                   <section className="panel">
                     <div className="head between">
                       <h2>习惯清单</h2>
-                      <Tabs items={['全部', '待打卡', '已完成']} index={tab} select={setTab} />
+                      {planned.length > 0 && <Tabs items={['全部', '待打卡', '已完成']} index={tab} select={setTab} />}
                     </div>
                     <div className="hlist">
                       {list.length ? (
@@ -385,16 +384,14 @@ function Workspace({ instance }: { instance: string | null }) {
                       ) : (
                         <div className="empty">
                           {!planned.length
-                            ? '今日没有计划中的习惯'
+                            ? cards.length ? '今天是休息日' : '新建习惯后，在这里打卡'
                             : tab === 1
                               ? '今天的计划都完成了'
                               : '还没有打卡'}
-                          {tab ? (
+                          {tab !== 0 && planned.length > 0 && (
                             <button className="textbtn" onClick={() => setTab(0)}>
                               查看全部
                             </button>
-                          ) : (
-                            create
                           )}
                         </div>
                       )}
@@ -477,7 +474,7 @@ function Workspace({ instance }: { instance: string | null }) {
                       ) : (
                         <div className="empty">
                           <button className="light" onClick={() => open({ kind: 'lesson', lesson: 0 })}>
-                            设置一个日常锚点
+                            了解习惯链条
                           </button>
                         </div>
                       )}
@@ -575,7 +572,7 @@ function Workspace({ instance }: { instance: string | null }) {
                     </div>
                   );
                 })}
-                {!rows.length && <div className="empty">没有匹配的习惯</div>}
+                {!rows.length && <div className="empty">{cards.length ? '没有匹配的习惯' : '还没有习惯'}</div>}
               </section>
             )}
             {page === 2 && (
@@ -633,7 +630,7 @@ function Workspace({ instance }: { instance: string | null }) {
                     </section>
                   ))}
                   {!chains.length && (
-                    <div className="panel empty">把新习惯接在稳定的日常动作之后。{newChain}</div>
+                    <div className="panel empty">还没有链条。可以把新习惯接在固定的日常动作之后。</div>
                   )}
                 </div>
                 <h2>养成方法</h2>

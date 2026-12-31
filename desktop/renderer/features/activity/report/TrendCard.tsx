@@ -80,7 +80,7 @@ export default function TrendCard(props: CardProps) {
     observer.observe(el);
     return () => observer.disconnect();
   }, [loaded]);
-  if (!loaded) return frame({ children: <Empty result={result} /> });
+  if (!loaded) return frame({ children: <Empty result={result} label="这段时间没有电脑活动记录" /> });
   const filtered = series.filter((g) => !hidden.includes(g.id));
   const visible = filtered.length ? filtered : series;
   const count = hourly ? 24 : days.length;

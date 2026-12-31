@@ -257,6 +257,21 @@ describe('Window-wide chat', () => {
     expect(screen.queryByText('旧分支')).toBeNull();
   });
 
+  it('offers model setup from an unsent chat and keeps the draft', async () => {
+    vi.mocked(chatAdapter.history).mockResolvedValue({
+      turns: [], has_more: false, instance_id: 'test', revision: 1,
+      session_generation: 0, bot_name: '小屿', target: null,
+    });
+    const { visit } = mount(720);
+    click('打开全屏聊天');
+    type('待发送的消息');
+    expect(screen.getByRole('button', { name: '发送消息' })).toBeDisabled();
+    fireEvent.click(await screen.findByRole('button', { name: '设置默认模型' }));
+    expect(visit).toHaveBeenCalledWith({ targetId: 'settings.home', params: { tab: 'providers' } });
+    click('打开全屏聊天');
+    expect(input()).toHaveValue('待发送的消息');
+  });
+
   it('keeps the Dock inside full chat and leaves only after successful navigation', async () => {
     const { select } = mount();
     click('打开全屏聊天');
@@ -265,8 +280,8 @@ describe('Window-wide chat', () => {
     expect(dock.closest('[inert]')).toBeNull();
     expect(screen.getByRole('dialog')).toContainElement(dock);
     expect(screen.getByTestId('dock-item-chat')).toHaveAttribute('aria-current', 'page');
-    fireEvent.focus(screen.getByRole('button', { name: '展开顶部导航 Dock' }));
-    expect(dock).toHaveClass('pointer-events-auto');
+    expect(dock).toBeVisible();
+    expect(within(dock).getByText('设置')).toBeVisible();
     select.mockReturnValueOnce(false);
     fireEvent.click(screen.getByTestId('dock-item-settings'));
     expect(select).toHaveBeenCalledWith('settings');
@@ -282,6 +297,8 @@ describe('Window-wide chat', () => {
 
   it('shares one draft across both entry points and page changes without pushing a navigation visit', () => {
     const { select, changePage } = mount();
+    expect(screen.getByTestId('module-dock')).toContainElement(screen.getByLabelText('打开聊天侧栏'));
+    expect(screen.getByLabelText('打开聊天侧栏')).toHaveAttribute('aria-keyshortcuts', 'Control+J');
     const diary = screen.getByLabelText('日记正文');
     fireEvent.change(diary, { target: { value: '日记未完成' } });
     click('打开聊天侧栏');

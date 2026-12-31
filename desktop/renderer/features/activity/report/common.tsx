@@ -16,12 +16,12 @@ export function useChartState({ nav, instance, widget, date }: CardProps) {
   return [value, update] as const;
 }
 
-export function Empty({ result }: { result: ReturnType<typeof useReportActivity> }) {
+export function Empty({ result, label }: { result: ReturnType<typeof useReportActivity>; label: string }) {
   if (result.pending || result.error) return <Loading failed={result.error} retry={result.retry} />;
   return (
     <div className="rp-no-data">
       <Monitor size={26} />
-      这段时间没有电脑活动记录
+      {label}
     </div>
   );
 }

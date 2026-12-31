@@ -2,9 +2,7 @@ import { useEffect, useRef, useState, type FC } from 'react';
 import {
   Activity,
   ArrowLeft,
-  AudioLines,
   Boxes,
-  Camera,
   CodeXml,
   HardDrive,
   Monitor,
@@ -32,10 +30,9 @@ const tabs = {
     HardDrive,
     '查看本机空间占用，管理日记镜像。',
     '系统',
-    '空间 数据库 日记 镜像',
+    '空间 数据库 日记 镜像 屏幕截图',
   ],
   providers: ['模型服务', Boxes, '', 'AI 服务', 'LLM provider 服务商 密钥 API 分类'],
-  voice: ['语音转文字', AudioLines, '', 'AI 服务', 'ASR'],
   activity: [
     '活动采集',
     Monitor,
@@ -43,7 +40,6 @@ const tabs = {
     '电脑活动',
     '监控 轮询 idle 数据处理 自动分类 处理间隔 多用途应用',
   ],
-  screen: ['屏幕截图', Camera, '', '电脑活动', '清理'],
   developer: ['开发者中心', CodeXml, '', '诊断', 'Agent 评测 日常监控 工具 调用 用量 分类监控'],
   status: [
     '服务与诊断',
@@ -60,9 +56,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
       ? 'developer'
       : params.activitySettings
         ? 'activity'
-        : params.tab === 'sync'
-          ? 'sync'
-          : 'providers',
+        : (params.tab ?? 'general'),
   );
   const [compact, collapse] = useState(false),
     [search, filter] = useState('');
@@ -72,11 +66,11 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
     main = useRef<HTMLElement>(null);
   const status = useBackendStatusStore((s) => s.status);
   const shell = useSettings('shell');
-  const [title, Icon, description] = tabs[tab];
+  const [title] = tabs[tab];
   useEffect(() => {
     if (params.classificationRun) setTab('developer');
     else if (params.activitySettings) setTab('activity');
-    else if (params.tab === 'sync') setTab('sync');
+    else if (params.tab) setTab(params.tab);
   }, [params.activitySettings, params.classificationRun, params.tab]);
   useEffect(() => {
     function focus(e: KeyboardEvent) {
@@ -90,8 +84,11 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
     return () => window.removeEventListener('keydown', focus);
   }, []);
   function go(k: Tab) {
+    if (k === tab) {
+      filter('');
+      return;
+    }
     if (
-      k === tab ||
       busy ||
       !window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }))
     )
@@ -137,6 +134,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
         key={k}
         aria-current={k === tab ? 'page' : undefined}
         title={name}
+        aria-label={name}
         onClick={() => go(k)}
       >
         <Symbol />
@@ -155,7 +153,8 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
           <span>设置</span>
           <button
             className="icon"
-            title="折叠或展开导航"
+            title={compact ? '展开导航' : '折叠导航'}
+            aria-expanded={!compact}
             onClick={() => {
               collapse(!compact);
               filter('');
@@ -171,22 +170,25 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
             ref={input}
             value={search}
             onChange={(e) => filter(e.target.value)}
+            aria-label="搜索设置"
             placeholder="搜索设置"
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Escape') filter('');
               if (e.key === 'Enter' && entries[0]) go(entries[0]);
             }}
           />
           <kbd>Ctrl K</kbd>
         </label>
         <nav>
-          {nav.canGoBack && (params.classificationRun || params.activitySettings || params.tab === 'sync') && (
+          {nav.canGoBack && (params.classificationRun || params.activitySettings || params.tab) && (
             <button
               className="nav"
               onClick={nav.goBack}
-              title={params.tab === 'sync' ? '返回上一页' : '返回电脑监控'}
+              title={params.tab ? '返回上一页' : '返回电脑监控'}
             >
               <ArrowLeft />
-              <span>{params.tab === 'sync' ? nav.backLabel ?? '返回' : '返回电脑监控'}</span>
+              <span>{params.tab ? nav.backLabel ?? '返回' : '返回电脑监控'}</span>
             </button>
           )}
           {['系统', 'AI 服务', '电脑活动'].map((g) => {
@@ -198,7 +200,12 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
               </div>
             ) : null;
           })}
-          {!entries.length && <div className="group">没有匹配的设置</div>}
+          {!entries.length && (
+            <div>
+              <div className="group" role="status">没有匹配的设置</div>
+              <button className="nav" onClick={() => { filter(''); input.current?.focus(); }}>清除搜索</button>
+            </div>
+          )}
         </nav>
         <div className="asideFoot">
           {entries.includes('developer') && item('developer')}
@@ -206,8 +213,6 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
           <div className="service">
             <i className={'dot ' + (ready ? '' : 'amber')} />
             {ready ? '本地服务正常' : '本地服务未就绪'}
-            <span className="grow" />
-            Windows
           </div>
         </div>
       </aside>
@@ -217,7 +222,6 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
             <header>
               <div>
                 <h1>{title}</h1>
-                <p>{description}</p>
               </div>
             </header>
           )}
@@ -229,11 +233,6 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
           {busy && <p role="status">正在应用设置…</p>}
           {tab === 'status' ? (
             <Diagnostics />
-          ) : tab === 'voice' || tab === 'screen' ? (
-            <div className="empty">
-              <Icon />
-              暂未开放
-            </div>
           ) : !props ? (
             <Load error={shell.error} />
           ) : tab === 'general' ? (

@@ -14,7 +14,6 @@ interface TimeBlockLayerProps {
   currentDate: string;
   positionedBlocks: readonly PositionedTimeBlock[];
   hourHeight: number;
-  isLoading: boolean;
   onCreateAtMinute: (startMin: number) => void;
   onCreateRange: (startMin: number, endMin: number) => void;
   onEditBlock: (block: TimeBlockDto) => void;
@@ -24,7 +23,6 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
   currentDate,
   positionedBlocks,
   hourHeight,
-  isLoading,
   onCreateAtMinute,
   onCreateRange,
   onEditBlock,
@@ -156,6 +154,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
       {/* 左侧标签列 (left-16 w-20, z-[3]) */}
       <div
         data-testid="time-blocks-label-area"
+        title="点击添加时段，或拖动选择时间范围"
         className="absolute left-16 top-0 bottom-0 w-20 z-[3] select-none"
         onMouseMove={handleLabelAreaMouseMove}
         onMouseLeave={handleLabelAreaMouseLeave}
@@ -267,19 +266,6 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
         </div>
       </div>
 
-      {/* 空状态提示 - 当日无时段记录且未悬停 */}
-      {positionedBlocks.length === 0 && !isLoading && !labelAreaHover && !dragSelection && (
-        <div className="absolute left-16 top-0 bottom-0 w-20 pointer-events-none z-[2]">
-          <div className="sticky top-1/2 -translate-y-1/2 flex flex-col items-center justify-center gap-1 text-gray-300 py-8">
-            <Plus size={18} />
-            <span className="text-[10px] font-medium text-center leading-tight">
-              移动到此处
-              <br />
-              添加时段记录
-            </span>
-          </div>
-        </div>
-      )}
     </>
   );
 };

@@ -329,10 +329,12 @@ export function ChatPanel({
                 <span className="chat-sb-dirty" aria-label="有未保存更改" title="有未保存更改" />
               )}
             </button>
-            <div className="chat-sb-model">
-              <strong>{target ? `${target.name} · ${target.model}` : '未选择默认模型'}</strong>
-              <span>在系统「模型服务」切换模型</span>
-            </div>
+            {target && (
+              <button type="button" className="chat-sb-model" title="切换默认模型"
+                onClick={() => visit({ targetId: 'settings.home', params: { tab: 'providers' } })}>
+                <strong>切换默认模型</strong>
+              </button>
+            )}
           </div>
         </aside>
       )}
@@ -510,8 +512,13 @@ export function ChatPanel({
             </div>
             <p id="chat-hint" role="status">
               {preparing ? '正在处理图片…' : photoWarning || (example ? '示例对话不会发送给模型' : !ready ? '本地服务未连接，草稿已保留' :
-                chat.error || (target ? target.name + ' · ' + target.model : chat.page ? '请在设置的「模型服务」中选择默认模型' : '正在读取聊天记录…'))}
-              {ready && !example && (chat.error || (chat.page && !target)) &&
+                chat.error || (target ? target.name + ' · ' + target.model : chat.page ? (
+                  <>发送前请先<button className="chat-reload" type="button"
+                    onClick={() => visit({ targetId: 'settings.home', params: { tab: 'providers' } })}>
+                    设置默认模型
+                  </button></>
+                ) : '正在读取聊天记录…'))}
+              {ready && !example && chat.error &&
                 <button className="chat-reload" type="button" onClick={() => void chat.refresh()}>刷新</button>}
             </p>
           </footer>

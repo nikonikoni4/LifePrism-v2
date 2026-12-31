@@ -48,6 +48,31 @@ const show = () =>
   );
 
 describe('Computer activity', () => {
+  it('opens a valid time range without hovering and guards unsaved text', async () => {
+    ready();
+    vi.mocked(requestActivity).mockImplementation(async (cmd) =>
+      cmd.kind === 'categories' ? [] : { items: [], total: 0 },
+    );
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: '添加时段' }));
+    const dialog = screen.getByRole('dialog', { name: '新建时段记录' });
+    const field = within(dialog).getByPlaceholderText('输入活动描述...');
+    expect((within(dialog).getByLabelText('开始时间') as HTMLInputElement).value <
+      (within(dialog).getByLabelText('结束时间') as HTMLInputElement).value).toBe(true);
+    fireEvent.change(field, { target: { value: '改到一半' } });
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(confirm).toHaveBeenCalled();
+      expect(field).toHaveValue('改到一半');
+      confirm.mockReturnValue(true);
+      fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+      expect(dialog).not.toBeInTheDocument();
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+
   it('waits for a ready backend on cold start', async () => {
     vi.mocked(requestActivity).mockImplementation(async (cmd) =>
       cmd.kind === 'categories' ? [] : { items: [], total: 0 },
@@ -397,17 +422,15 @@ describe('Computer activity', () => {
     show();
     expect(screen.getByText('时间')).toBeInTheDocument();
     expect(screen.queryByText('电脑监控')).toBeNull();
-    // Top toolbar must stay clean single-row without an extra "+ 新建时段记录" button
-    expect(screen.queryByRole('button', { name: '新建时段记录' })).toBeNull();
+    expect(screen.getByRole('button', { name: '添加时段' })).toBeEnabled();
 
     // Navigate to yesterday (2026-12-20) while wall-clock is 2026-12-21 14:23:47
     fireEvent.click(await screen.findByLabelText('前一天'));
     expect(await screen.findByText('2026年12月20日')).toBeInTheDocument();
 
-    // Empty hint is visible in the left label column before hovering
+    // The rail still supports the precise pointer shortcut.
     const labelArea = await screen.findByTestId('time-blocks-label-area');
-    expect(screen.getByText(/移动到此处/)).toBeInTheDocument();
-    expect(screen.getByText(/添加时段记录/)).toBeInTheDocument();
+    expect(labelArea).toHaveAttribute('title', '点击添加时段，或拖动选择时间范围');
 
     // Hover in the left label column at y=950 (09:30 with 100px/h) -> small HH:MM + pill appears
     vi.spyOn(labelArea, 'getBoundingClientRect').mockReturnValue({

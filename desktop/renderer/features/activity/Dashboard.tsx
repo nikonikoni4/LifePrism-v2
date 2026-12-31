@@ -40,18 +40,11 @@ export function Dashboard({ classification }: { classification: React.ReactNode 
   const label = parseLocalDate(day).toLocaleDateString('zh-CN', { dateStyle: 'full' });
 
   return (
-    <div className="h-full overflow-y-auto bg-[#F9FAFB] px-6 xl:px-16 pt-10 pb-[60px]">
+    <div className="h-full overflow-y-auto bg-[#F9FAFB] px-6 xl:px-16 py-5 lg:py-7">
       <div className="max-w-7xl mx-auto">
-        <header className="mb-6">
-          <h1 className="text-3xl font-bold text-slate-900 tracking-tight">概览</h1>
-          <p className="text-slate-500 mt-1 font-medium">查看每天的电脑使用情况和时间分布。</p>
-        </header>
+        <h1 className="mb-4 text-2xl font-bold text-slate-900 tracking-tight">概览</h1>
         <section className="bg-white rounded-3xl p-6 lg:p-8 shadow-sm border border-gray-100 mb-8 animate-fade-in w-full">
-          <h2 className="text-2xl font-bold text-slate-900 tracking-tight flex flex-wrap items-center gap-3">
-            活动摘要
-            <span className="text-slate-300 font-light hidden md:inline">|</span>
-            <span className="text-slate-500 font-medium text-lg">{label}</span>
-          </h2>
+          <h2 className="text-lg font-semibold text-slate-900">活动摘要</h2>
           <div className="flex items-center gap-2 mt-2 mb-6 font-semibold" style={{ color: blue }}>
             <Clock size={16} />
             {category ? category.name + '时长' : '总活跃时长'}
@@ -68,9 +61,9 @@ export function Dashboard({ classification }: { classification: React.ReactNode 
               >
                 <ChevronLeft size={20} />
               </button>
-              <label className="px-4 flex items-center justify-center gap-2 border-x border-gray-200/50 mx-1 relative">
+              <label className="px-4 flex items-center justify-center gap-2 border-x border-gray-200/50 mx-1 relative focus-within:ring-2 focus-within:ring-blue-500">
                 <Calendar size={18} color={blue} />
-                <span className="text-sm font-bold text-slate-700 whitespace-nowrap">{day}</span>
+                <span className="text-sm font-bold text-slate-700 whitespace-nowrap">{label}</span>
                 <input
                   type="date"
                   aria-label="概览日期"
@@ -177,7 +170,7 @@ export function Dashboard({ classification }: { classification: React.ReactNode 
           </div>
         </section>
         {daily.isPending || query.isPending ? (
-          <p>正在加载活动…</p>
+          <p role="status">正在加载活动…</p>
         ) : (
           daily.data &&
           query.data && (

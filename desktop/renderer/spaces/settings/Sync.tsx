@@ -145,17 +145,16 @@ export function Sync({ shell, update, busy }: ShellProps) {
       <header>
         <div>
           <h1>设备与同步</h1>
-          <p>用 iPhone 扫描二维码即可完成局域网配对与加密同步。</p>
         </div>
-        <div className="flex">
+        {(shell.sync || data?.enabled || notice?.action) && <div className="flex">
           {notice?.action ? (
             <button disabled={loading || busy} onClick={() => void handleCancelSync()}>
               <XCircle />
               {notice.action}
             </button>
-          ) : (
+          ) : hasPairedPeers && (
             <button
-              className={hasPairedPeers ? 'primary' : undefined}
+              className="primary"
               disabled={!canSync || isSyncInFlight}
               title={
                 !data?.enabled
@@ -185,7 +184,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
             <QrCode />
             扫码配对
           </button>
-        </div>
+        </div>}
       </header>
 
       {problem && (
@@ -200,9 +199,9 @@ export function Sync({ shell, update, busy }: ShellProps) {
           description={
             data?.enabled
               ? chosen
-                ? `运行中 · ${chosen}:${data.port}（手机连同一 Wi-Fi 后点击「扫码配对」）`
+                ? hasPairedPeers ? '运行中' : '请让 iPhone 连接同一 Wi-Fi，然后扫码配对'
                 : '服务已启动，但暂未发现局域网 IP 地址'
-              : '开启后即可用手机扫码配对并双向同步日记、心情、聊天与媒体。'
+              : '开启后，可与同一局域网内的 iPhone 配对同步。'
           }
           icon={<Wifi />}
         >
@@ -352,7 +351,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
         )}
       </Panel>
 
-      <Panel title="已配对设备">
+      {(data?.enabled || peers.error || peers.data?.length) ? <Panel title="已配对设备">
         {peers.error ? (
           <Load error={peers.error} />
         ) : peers.data?.length ? (
@@ -406,9 +405,9 @@ export function Sync({ shell, update, busy }: ShellProps) {
             </Row>
           ))
         ) : (
-          <p className="small">暂无已配对设备，点击右上角「扫码配对」添加 iPhone。</p>
+          <p className="small">{peers.isPending ? '正在读取设备…' : '暂无已配对设备'}</p>
         )}
-      </Panel>
+      </Panel> : null}
 
       {history.error || (history.data?.events.length ?? 0) > 0 ? (
         <Panel title="最近同步记录">

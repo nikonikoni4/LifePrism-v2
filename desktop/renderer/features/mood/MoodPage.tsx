@@ -160,11 +160,6 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
   const atmosphere = useMemo(() => sampleAtmosphere(score10, metaphor), [score10, metaphor]);
   const ink = useMemo(() => getAdaptiveInk(atmosphere), [atmosphere]);
   const descriptor = useMemo(() => getSensoryMoodDescriptor(score10), [score10]);
-  const metaphorMeta = useMemo(
-    () => METAPHORS.find((m) => m.id === metaphor) ?? METAPHORS[0]!,
-    [metaphor],
-  );
-
   const isRecordView = view === 'record';
   const isOverlayOpen = !isRecordView && (step !== 'score' || isManagingLexicon);
   const activeMediaOwnerId = editingEntryId ?? draftEntryId;
@@ -416,6 +411,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
             <button
               type="button"
               data-testid="mood-nav-present"
+              aria-pressed={!isRecordView}
               onClick={() => handleSwitchView('present')}
               className="font-editorial text-lg sm:text-xl font-medium tracking-[0.22em] whitespace-nowrap transition-opacity duration-200 hover:opacity-75 cursor-pointer"
               style={{
@@ -562,7 +558,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
                 className="mt-3 max-w-md text-xs sm:text-sm font-light tracking-[0.08em] leading-relaxed transition-colors duration-300"
                 style={{ color: ink.secondary }}
               >
-                {savedFeedback ?? (hasInteracted ? descriptor.whisper : metaphorMeta.gestureHint)}
+                {savedFeedback ?? (hasInteracted ? descriptor.whisper : '左右拖动或按方向键调整分数')}
               </p>
 
               {/* Recording Action Bar (Recedes quietly while dragging canvas) */}
@@ -581,7 +577,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
                     color: ink.buttonText,
                   }}
                 >
-                  记录此刻
+                  添加感受
                 </button>
                 <button
                   type="button"
@@ -1036,15 +1032,23 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
       {/* RECORD VIEW: Original 2-Column Scatter Chart + Mood-Internal Stats + Timeline with Media */}
       {isRecordView && (
         <main className="relative z-10 h-full w-full flex flex-col items-center">
-          <EmotionRecord
+          {entriesQuery.isPending ? (
+            <p role="status" className="m-auto text-sm text-slate-600">正在读取心情…</p>
+          ) : entriesQuery.isError ? (
+            <div role="alert" className="m-auto text-sm text-red-800">
+              心情记录加载失败
+              <button type="button" className="ml-3 rounded-lg border px-3 py-2" onClick={() => void entriesQuery.refetch()}>重试</button>
+            </div>
+          ) : <EmotionRecord
             initialId={params.entryId}
             initialDay={params.day}
             entries={entries}
             mediaByEntryId={mediaByEntryId}
             deletingId={deletingId}
+            onCreate={() => handleSwitchView('present')}
             onEdit={handleEditEntry}
             onDelete={(id) => void handleDeleteEntry(id)}
-          />
+          />}
         </main>
       )}
 

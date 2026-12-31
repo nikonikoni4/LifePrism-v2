@@ -15,7 +15,7 @@ function resolveStatus(ctrl: ReturnType<typeof useSyncControl>): {
     return {
       tone: 'warn',
       label: '同步服务未开启',
-      detail: '前往「设备与同步」开启局域网同步',
+      detail: '开启后可与 iPhone 配对',
     };
   }
   if (!hasPairedPeers) {
@@ -153,11 +153,11 @@ function SyncHomeBody({
         <p className="lp-sync-detail">{ctrl.problem || status.detail}</p>
         <div className="lp-sync-actions">
           {primaryAction}
-          {secondaryAction}
+          {(ctrl.hostData?.enabled || ctrl.waitState) && secondaryAction}
         </div>
       </div>
 
-      {wide && (
+      {wide && (recentEvents.length > 0 || ctrl.hasPairedPeers) && (
         <div className="lp-extra lp-sync-extra">
           <div className="extra-label">
             最近同步
@@ -178,9 +178,7 @@ function SyncHomeBody({
             </ul>
           ) : (
             <div className="lp-sub">
-              {ctrl.hostData?.enabled && ctrl.chosenAddress
-                ? `局域网 ${ctrl.chosenAddress}:${ctrl.hostData.port}`
-                : '同步记录将在首次同步后显示'}
+              同步记录将在首次同步后显示
             </div>
           )}
         </div>

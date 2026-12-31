@@ -66,7 +66,7 @@
   display: none;
 }
 .cr-brand {
-  margin: 39px 10px 46px;
+  margin: clamp(16px, 4vh, 36px) 10px clamp(16px, 4vh, 36px);
   font: 22px var(--serif);
   letter-spacing: 1px;
 }
@@ -136,14 +136,26 @@
   min-height: 0;
 }
 .cr-group {
-  margin: 32px 12px 13px;
+  margin: 16px 12px 8px;
   color: var(--muted);
   font-size: 13px;
   letter-spacing: 1px;
 }
-.cr-sidebar hr {
-  border-color: #dadcd4;
-  margin: 22px 12px;
+.cr-group button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.cr-badge small {
+  white-space: nowrap;
+  font-weight: 400;
+}
+@media (max-height: 600px) {
+  .cr-sidebar { overflow-y: auto; }
+  .cr-types { min-height: 48px; }
+  .cr-group { margin-top: 8px; }
 }
 .cr-manage {
   margin-top: auto;

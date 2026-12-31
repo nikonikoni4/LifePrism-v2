@@ -386,9 +386,8 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
       <header>
         <div>
           <h1>模型服务</h1>
-          <p>选择聊天使用的默认模型，也可以为电脑活动单独指定分类模型。</p>
         </div>
-        <button
+        {p && <button
           disabled={disabled}
           onClick={() => {
             if (dirty && !window.confirm('放弃当前更改并添加服务商？')) return;
@@ -400,7 +399,7 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
         >
           <Plus />
           添加服务商
-        </button>
+        </button>}
       </header>
       {adding && (
         <Modal title="添加服务商" onClose={() => add(false)}>
@@ -433,7 +432,6 @@ function Editor({ initial, refresh }: { initial: ModelSnapshot; refresh: () => v
       )}
       {!p ? (
         <Panel title="选择第一个服务商">
-          <p className="intro">从预设开始，或接入自己的 OpenAI 兼容服务。</p>
           <div className="presets">
             {presets.map(([label], i) => (
               <button

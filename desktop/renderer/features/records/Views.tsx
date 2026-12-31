@@ -36,6 +36,7 @@ export function Badge({ type }: { type: RecordTypeDto }) {
     <span className="cr-badge" style={{ color: type.color }}>
       <Icon size={18} />
       <span>{type.name}</span>
+      {type.source_kind === 'external' && <small>外部导入 · 只读</small>}
     </span>
   );
 }
@@ -295,13 +296,17 @@ export function RecordsTable({ items, open, selected }: ViewProps & { selected?:
   );
 }
 
-export function Trends({ items, types }: { items: Item[]; types: RecordTypeDto[] }) {
+export function Trends({ items, types, external }: { items: Item[]; types: RecordTypeDto[]; external: boolean }) {
   const [typeId, pick] = useState('');
   const [key, setKey] = useState('');
   const [mode, aggregate] = useState<Aggregation>('points');
   const numeric = types.filter((t) => t.fields.some((f) => f.kind !== 'text'));
   const type = numeric.find((t) => t.id === typeId) ?? numeric[0];
-  if (!type) return <div className="cr-empty">添加整数或浮点数字段后，即可查看趋势。</div>;
+  if (!type) return (
+    <div className="cr-empty">
+      {external ? '外部记录中暂无可绘制趋势的数值' : '在「管理类型」添加数字字段后可查看趋势'}
+    </div>
+  );
   const fields = type.fields.filter((f) => f.kind !== 'text');
   const field = fields.find((f) => f.field_key === key) ?? fields[0]!;
   const points = series(
