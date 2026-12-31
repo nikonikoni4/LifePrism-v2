@@ -53,13 +53,16 @@ public struct MobileS3Settings: Codable, Sendable {
         return value
     }
 
-    fileprivate func client() throws -> S3Client {
-        try S3Client(config: config(), credentials: S3Credentials(accessKeyId: accessKey, secretAccessKey: secretKey))
+    fileprivate func client(capabilities: S3CapabilityReport? = nil) throws -> S3Client {
+        try S3Client(config: config(), credentials: S3Credentials(accessKeyId: accessKey, secretAccessKey: secretKey),
+                     capabilities: capabilities)
     }
 }
 
 public struct MobileS3Status: Sendable {
     public let ready, automatic, paused, writable: Bool
+    public let hasAccessKeys, hasWriteGrant: Bool
+    public let storageWarning: String?
     public let pending: Int
     public let pushed: Int64
     public let backup, restore, freeze: String
@@ -190,15 +193,43 @@ public actor MobileObjectStorage {
         _ = try await client.s3Transfer(.confirm, fields: grant)
     }
 
+    static func storedProbe(_ state: S3SyncStateRecord?) throws -> S3CapabilityReport? {
+        guard let state, state.probeConfigRevision == state.configRevision,
+              state.probeBucketFingerprint == state.bucketFingerprint,
+              let text = state.capabilityReportJson else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let report = try? decoder.decode(S3CapabilityReport.self, from: Data(text.utf8)) else {
+            throw SyncCoreError.validation(code: "S3_PROBE_STALE", detail: "Please probe storage again")
+        }
+        return report
+    }
+
+    static func warning(_ report: S3CapabilityReport?) -> String? {
+        guard let report, report.writable else { return nil }
+        var risks: [String] = []
+        if !report.putIfNoneMatchSupported || !report.concurrentCreateRaceSafe ||
+            !report.putIfMatchSupported || !report.multipartIfNoneMatchSupported {
+            risks.append("防覆盖能力有限，同时写入同一文件时可能丢失更改。")
+        }
+        if !report.rangeIfMatchSupported { risks.append("分段读取不可用，附件下载可能失败。") }
+        if report.failedChecks.contains("multipart_unavailable") { risks.append("大附件可能无法上传。") }
+        return risks.isEmpty ? nil : risks.joined()
+    }
+
     public func status() throws -> MobileS3Status {
         guard let app = owner else { throw invalid }
         let state = try app.s3StateStore.getState()
         let vault = state?.vaultId ?? ""
         let check = try app.s3StateStore.getLatestBackupVerification(vaultId: vault)
         let pending = try app.syncOutbox.listPending(destinationKey: "s3:" + vault)
-        return MobileS3Status(ready: state?.initState == .ready, automatic: try load().automatic,
+        let settings = try load()
+        return MobileS3Status(ready: state?.initState == .ready, automatic: settings.automatic,
             paused: policy.paused || state?.remoteHaltReason != nil,
             writable: state?.readOnlyRestoreOnly == false && state?.localSlotId != nil,
+            hasAccessKeys: !settings.accessKey.isEmpty && !settings.secretKey.isEmpty,
+            hasWriteGrant: settings.slot != nil && settings.rdk != nil && settings.deviceSeed != nil,
+            storageWarning: Self.warning(try? Self.storedProbe(state)),
             pending: pending.count, pushed: state?.localLastPushedSeq ?? 0,
             backup: state?.backupStatus.rawValue ?? "unconfigured",
             restore: try app.s3StateStore.getRestoreState()?.phase.rawValue ?? "idle",
@@ -246,28 +277,37 @@ public actor MobileObjectStorage {
         if action == .backup { return try app.safetyBackup.create().backupId }
         var settings = try load()
         let cfg = try settings.config()
-        let client = try settings.client()
+        let state = try app.s3StateStore.getState()
+        let fingerprint = try computeBucketFingerprint(cfg)
+        if let state, state.initState != .unconfigured, fingerprint != state.bucketFingerprint {
+            throw SyncCoreError.validation(code: "S3_BUCKET_SWITCH_REQUIRES_RESET", detail: "Bound bucket changed")
+        }
+        let probing = action == .probe || action == .join
+        let previous = probing ? nil : try Self.storedProbe(state)
+        let client = try settings.client(capabilities: previous?.writable == true ? previous : nil)
         defer { client.close() }
         let engine = app.buildObjectSyncEngine(store: client)
-        let state = try app.s3StateStore.getState()
-        if let state, state.initState != .unconfigured,
-           try computeBucketFingerprint(cfg) != state.bucketFingerprint { throw invalid }
-        if action == .probe || action == .join {
-            let fingerprint = try computeBucketFingerprint(cfg)
+        if action == .join && settings.rdk == nil && recovery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw SyncCoreError.validation(code: "MISSING_VAULT_CREDENTIALS", detail: "Missing recovery key or write grant")
+        }
+        if probing {
             if state == nil || state?.bucketFingerprint != fingerprint {
                 _ = try engine.configureBucket(cfg)
             }
             let (report, _) = try await engine.probeAndRecordCapabilities(config: cfg)
-            if action == .probe { return report.writable ? "支持安全写入" : "当前仅可读取" }
-            if settings.slot != nil && !report.writable { throw invalid }
+            if !report.writable && (action == .probe || settings.slot != nil) {
+                let code = report.failedChecks.first { $0.hasPrefix("S3_") } ?? "S3_PROBE_FAILED"
+                throw SyncCoreError.validation(code: code, detail: "Storage probe failed")
+            }
+            if action == .probe { return Self.warning(report) == nil ? "读写检测通过" : "基础读写通过，可以继续使用。" }
         }
         let password = passphrase.isEmpty ? nil : passphrase
         try Task.checkCancellation()
         switch action {
         case .join:
+            let key = settings.rdk == nil ? try app.s3Crypto.parseRecoveryKey(recovery.trimmingCharacters(in: .whitespacesAndNewlines)) : nil
             let empty = try app.db.currentSyncSeq() == 0
             let receipt = empty ? nil : try app.safetyBackup.create()
-            let key = settings.rdk == nil ? try app.s3Crypto.parseRecoveryKey(recovery) : nil
             _ = try await engine.joinExistingVault(localRole: .mobileClient, localSlotId: settings.slot,
                 deviceSeed32B: settings.deviceSeed, rk16B: key, passphrase: password,
                 preUnwrappedRdk32B: settings.rdk, expectedAdminPubkey32B: settings.adminPublic,
@@ -277,6 +317,7 @@ public actor MobileObjectStorage {
             try save(settings)
             try await app.syncCoordinator.setS3Enabled(true)
             if empty { _ = try await engine.restoreFromSnapshot() }
+            return settings.slot == nil ? "已加入保险库，仅可读取和恢复。" : "已加入保险库，可以双向同步。"
         case .restore: _ = try await engine.restoreFromSnapshot()
         case .sync: _ = try await engine.syncOnce()
         case .pull: _ = try await engine.pullRemoteChanges()

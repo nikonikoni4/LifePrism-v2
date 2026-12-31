@@ -207,6 +207,33 @@ final class S3SigV4AndClientTests: XCTestCase {
         XCTAssertTrue(limited.rangeIfMatchSupported)
         XCTAssertFalse(limited.failedChecks.isEmpty)
 
+        let guarded = try S3Client(config: cfg, credentials: creds, capabilities: limited)
+        defer { guarded.close() }
+        let first = try await guarded.putObject(relKey: "guard.bin", body: Data("first".utf8), ifNoneMatch: "*")
+        do {
+            _ = try await guarded.putObject(relKey: "guard.bin", body: Data("overwrite".utf8), ifNoneMatch: "*")
+            XCTFail("Expected a local duplicate rejection")
+        } catch let err as SyncCoreError { XCTAssertEqual(err.code, "S3_PRECONDITION_FAILED") }
+        do {
+            _ = try await guarded.putObject(relKey: "guard.bin", body: Data("stale".utf8), ifMatch: "stale")
+            XCTFail("Expected a local stale update rejection")
+        } catch let err as SyncCoreError { XCTAssertEqual(err.code, "S3_PRECONDITION_FAILED") }
+        _ = try await guarded.putObject(relKey: "guard.bin", body: Data("valid".utf8), ifMatch: first.etag)
+        let guardedBody = try await guarded.getObject(relKey: "guard.bin")
+        XCTAssertEqual(guardedBody?.body, Data("valid".utf8))
+        let reprobe = await guarded.probeCapabilities()
+        XCTAssertFalse(reprobe.putIfNoneMatchSupported)
+        server.rejectConditionalHeaders = true
+        let unsupported = await client.probeCapabilities()
+        XCTAssertTrue(unsupported.writable, unsupported.detail)
+        let fallback = try S3Client(config: cfg, credentials: creds, capabilities: unsupported)
+        defer { fallback.close() }
+        let initial = try await fallback.putObject(relKey: "fallback.bin", body: Data("first".utf8), ifNoneMatch: "*")
+        _ = try await fallback.putObject(relKey: "fallback.bin", body: Data("next".utf8), ifMatch: initial.etag)
+        let upload = try await fallback.createMultipartUpload(relKey: "fallback-mp.bin")
+        let piece = try await fallback.uploadPart(relKey: "fallback-mp.bin", uploadId: upload, partNumber: 1, body: Data("sample".utf8))
+        _ = try await fallback.completeMultipartUpload(relKey: "fallback-mp.bin", uploadId: upload, parts: [piece], ifNoneMatch: "*")
+        server.rejectConditionalHeaders = false
         server.denyProbeRead = true
         let denied = await client.probeCapabilities(probeId: "swift-probe-denied")
         XCTAssertFalse(denied.writable)
@@ -234,6 +261,7 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
 
     var disableConditionalWrites = false
     var denyProbeRead = false
+    var rejectConditionalHeaders = false
     var completeMp200XmlError = false
     var rangeReturnFull200 = false
     var stallPagination = false
@@ -419,6 +447,10 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
         let qs = parseQuery(parts.count > 1 ? parts[1] : nil)
         let key = extractKey(from: path)
 
+        if rejectConditionalHeaders, method == "PUT" || method == "POST",
+           headers["if-none-match"] != nil || headers["if-match"] != nil {
+            return (501, ["Content-Type": "application/xml"], xmlError("NotImplemented"))
+        }
         if method == "GET", denyProbeRead {
             return (403, ["Content-Type": "application/xml"], xmlError("AccessDenied"))
         }

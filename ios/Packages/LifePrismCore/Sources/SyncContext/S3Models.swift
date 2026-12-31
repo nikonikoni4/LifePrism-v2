@@ -2902,7 +2902,7 @@ public struct S3UploadedPart: Sendable, Equatable {
     }
 }
 
-public struct S3CapabilityReport: Sendable, Equatable {
+public struct S3CapabilityReport: Sendable, Equatable, Decodable {
     public let writable: Bool
     public let readOnlyRestoreOnly: Bool
     public let putIfNoneMatchSupported: Bool

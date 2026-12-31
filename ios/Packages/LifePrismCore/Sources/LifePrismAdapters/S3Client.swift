@@ -663,6 +663,7 @@ private final class SafeS3XMLParser: NSObject, XMLParserDelegate {
 public final class S3Client: ObjectStorePort, @unchecked Sendable {
     public let config: S3Config
     private let credentials: S3Credentials
+    private let capabilities: S3CapabilityReport?
     private let delegate: S3TlsSessionDelegate
     private let session: URLSession
     private let dateProvider: @Sendable () -> Date
@@ -670,6 +671,7 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
     public init(
         config: S3Config,
         credentials: S3Credentials,
+        capabilities: S3CapabilityReport? = nil,
         timeoutSeconds: TimeInterval = 30.0,
         dateProvider: @escaping @Sendable () -> Date = { Date() }
     ) throws {
@@ -682,6 +684,7 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
         }
         self.config = config
         self.credentials = credentials
+        self.capabilities = capabilities
         self.dateProvider = dateProvider
         self.delegate = try S3TlsSessionDelegate(config: config, nowProvider: dateProvider)
 
@@ -813,6 +816,9 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
             if returnNilOn404 { return nil }
             throw SyncCoreError.notFound(code: "S3_NOT_FOUND", detail: "S3 HTTP 404")
         }
+        if status == 501 || ["UnsupportedHeader", "UnsupportedOperation", "NotImplemented"].contains(s3Code ?? "") {
+            throw SyncCoreError.network(statusCode: status, code: "S3_UNSUPPORTED", detail: "Unsupported S3 operation")
+        }
         if status >= 500 && isWrite {
             throw SyncCoreError.network(statusCode: status, code: "S3_AMBIGUOUS_WRITE", detail: "S3 HTTP \(status) during write")
         }
@@ -939,6 +945,35 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
         return S3HeadResult(etag: etag, contentLength: countingSink.bytesWritten)
     }
 
+    // Missing native conditions: check the version before writing. A simultaneous write can still race.
+    private func writeHeaders(_ key: String, create: String?, update: String? = nil,
+                              multipart: Bool = false) async throws -> [String: String] {
+        var headers: [String: String] = [:]
+        headers["If-None-Match"] = create
+        headers["If-Match"] = update
+        guard let report = capabilities else { return headers }
+        let canCreate = multipart ? report.multipartIfNoneMatchSupported
+            : report.putIfNoneMatchSupported && report.concurrentCreateRaceSafe
+        if create != nil && !canCreate {
+            guard try await headObject(relKey: key) == nil else {
+                throw SyncCoreError.conflict(code: "S3_PRECONDITION_FAILED", detail: "Object already exists")
+            }
+            if report.failedChecks.contains(multipart ? "multipart_header_unsupported" : "create_header_unsupported") {
+                headers.removeValue(forKey: "If-None-Match")
+            }
+        }
+        if let update, !report.putIfMatchSupported {
+            guard let head = try await headObject(relKey: key), !head.etag.isEmpty,
+                  Self.unquoteEtag(head.etag) == Self.unquoteEtag(update) else {
+                throw SyncCoreError.conflict(code: "S3_PRECONDITION_FAILED", detail: "Object version changed")
+            }
+            if report.failedChecks.contains("update_header_unsupported") {
+                headers.removeValue(forKey: "If-Match")
+            }
+        }
+        return headers
+    }
+
     public func putObject(
         relKey: String,
         body: Data,
@@ -947,9 +982,8 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
         contentType: String = "application/octet-stream"
     ) async throws -> S3PutResult {
         let fullKey = try config.fullKey(relKey)
-        var hdrs: [String: String] = ["Content-Type": contentType]
-        if let inm = ifNoneMatch { hdrs["If-None-Match"] = inm }
-        if let im = ifMatch { hdrs["If-Match"] = im }
+        var hdrs = try await writeHeaders(relKey, create: ifNoneMatch, update: ifMatch)
+        hdrs["Content-Type"] = contentType
         let (data, http) = try await sendSigned(method: "PUT", fullKey: fullKey, extraHeaders: hdrs, body: body, isControlRequest: true, isWrite: true)
         guard (200..<300).contains(http.statusCode) else {
             _ = try classifyError(status: http.statusCode, body: data, isWrite: true)
@@ -1095,8 +1129,8 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
             "<Part><PartNumber>\(p.partNumber)</PartNumber><ETag>\(xmlEscape(p.etag))</ETag></Part>"
         }.joined()
         let xmlBody = Data("<CompleteMultipartUpload>\(partsXml)</CompleteMultipartUpload>".utf8)
-        var hdrs: [String: String] = ["Content-Type": "application/xml"]
-        if let inm = ifNoneMatch { hdrs["If-None-Match"] = inm }
+        var hdrs = try await writeHeaders(relKey, create: ifNoneMatch, multipart: true)
+        hdrs["Content-Type"] = "application/xml"
         let (data, http) = try await sendSigned(
             method: "POST",
             fullKey: fullKey,
@@ -1135,40 +1169,79 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
     // MARK: - Complete Capability Probe (incl. Concurrent Race & Multipart Conditional)
 
     public func probeCapabilities(probeId: String? = nil) async -> S3CapabilityReport {
+        // Re-probe the provider, never the fallback checks on a previously configured client.
+        if capabilities != nil {
+            do {
+                let raw = try S3Client(config: config, credentials: credentials, dateProvider: dateProvider)
+                defer { raw.close() }
+                return await raw.probeCapabilities(probeId: probeId)
+            } catch {
+                return Self.blockedProbe(error)
+            }
+        }
         let pid = probeId ?? UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         let base = "_probes/\(pid)"
         let keyPut = "\(base)/cond.bin"
         let keyRace = "\(base)/race.bin"
         let keyMp = "\(base)/mp.bin"
-
+        let basic = "\(base)/basic.bin"
         var putInmOk = false
         var raceOk = false
         var putImOk = false
         var rangeImOk = false
         var mpInmOk = false
         var failed: [String] = []
-        var createdKeys: [String] = []
+        var createdKeys = [basic, keyPut]
         var uploadsToAbort: [(String, String)] = []
-
-        // 1. PutObject If-None-Match: * + duplicate 412
-        do {
-            let r1 = try await putObject(relKey: keyPut, body: Data("lifeprism-probe-v1".utf8), ifNoneMatch: "*")
-            createdKeys.append(keyPut)
-            if !r1.etag.isEmpty {
-                do {
-                    _ = try await putObject(relKey: keyPut, body: Data("dup".utf8), ifNoneMatch: "*")
-                    failed.append("put_if_none_match_duplicate_not_rejected")
-                } catch let err as SyncCoreError where err.code == "S3_PRECONDITION_FAILED" || err.code == "S3_CONDITIONAL_CONFLICT" {
-                    putInmOk = true
-                } catch {
-                    failed.append("put_if_none_match_duplicate_unexpected")
-                }
+        var blocked = false
+        func recordFailure(_ error: Error, unsupported: String) {
+            let code = (error as? SyncCoreError)?.code ?? "S3_PROBE_FAILED"
+            if code == "S3_UNSUPPORTED" || (unsupported == "range_unsupported" && code == "S3_RANGE_UNSUPPORTED") {
+                failed.append(unsupported)
             } else {
-                failed.append("put_if_none_match_missing_etag")
+                blocked = true
+                failed.append(code)
             }
-        } catch {
-            failed.append("put_if_none_match_create_failed")
         }
+
+        // Prove ordinary reads and writes even when the provider ignores conditional headers.
+        let payload = Data("0123456789abcdef-lifeprism-probe".utf8)
+        let etag: String
+        do {
+            let written = try await putObject(relKey: basic, body: payload)
+            guard !written.etag.isEmpty,
+                  let head = try await headObject(relKey: basic),
+                  let got = try await getObject(relKey: basic, maxBytes: 4096),
+                  got.body == payload,
+                  Self.unquoteEtag(head.etag) == Self.unquoteEtag(written.etag),
+                  Self.unquoteEtag(got.etag) == Self.unquoteEtag(written.etag) else {
+                throw SyncCoreError.dataIntegrity(code: "S3_READBACK_MISMATCH", detail: "Probe content or version changed")
+            }
+            etag = head.etag
+        } catch {
+            try? await deleteObject(relKey: basic)
+            return Self.blockedProbe(error)
+        }
+        do {
+            guard let range = try await getObject(relKey: basic, ifMatch: etag, byteRange: (0, 15)),
+                  range.body == payload.prefix(16) else {
+                throw SyncCoreError.dataIntegrity(code: "S3_READBACK_MISMATCH", detail: "Unexpected range body")
+            }
+            rangeImOk = true
+        } catch { recordFailure(error, unsupported: "range_unsupported") }
+
+        do {
+            let r1 = try await putObject(relKey: keyPut, body: payload, ifNoneMatch: "*")
+            guard !r1.etag.isEmpty else {
+                throw SyncCoreError.dataIntegrity(code: "S3_READBACK_MISMATCH", detail: "Missing version")
+            }
+            do {
+                _ = try await putObject(relKey: keyPut, body: Data("dup".utf8), ifNoneMatch: "*")
+                failed.append("put_if_none_match_duplicate_not_rejected")
+            } catch let err as SyncCoreError where err.code == "S3_PRECONDITION_FAILED" || err.code == "S3_CONDITIONAL_CONFLICT" {
+                putInmOk = true
+            }
+        } catch { recordFailure(error, unsupported: "create_header_unsupported") }
 
         // 2. Concurrent conditional create race (2 parallel tasks -> strictly 1 ok + 1 conflict)
         createdKeys.append(keyRace)
@@ -1181,7 +1254,7 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
                     } catch let err as SyncCoreError where err.code == "S3_PRECONDITION_FAILED" || err.code == "S3_CONDITIONAL_CONFLICT" {
                         return "conflict"
                     } catch {
-                        return "error"
+                        return (error as? SyncCoreError)?.code ?? "S3_PROBE_FAILED"
                     }
                 }
             }
@@ -1191,70 +1264,55 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
         }
         if raceOutcomes == ["conflict", "ok"] {
             raceOk = true
+        } else if raceOutcomes == ["ok", "ok"] || raceOutcomes == ["S3_UNSUPPORTED", "S3_UNSUPPORTED"] {
+            failed.append("concurrent_create_unprotected")
         } else {
-            failed.append("concurrent_create_race:\(raceOutcomes)")
+            blocked = true
+            failed.append(raceOutcomes.first { $0.hasPrefix("S3_") } ?? "S3_PROBE_FAILED")
         }
 
-        // 3. If-Match + Range+If-Match
-        if putInmOk {
-            let etag1 = (try? await headObject(relKey: keyPut))?.etag ?? ""
-            let wrongEtag = Self.unquoteEtag(etag1) == "00000000000000000000000000000000"
-                ? "\"11111111111111111111111111111111\""
-                : "\"00000000000000000000000000000000\""
+        let wrongEtag = Self.unquoteEtag(etag) == "00000000000000000000000000000000"
+            ? "\"11111111111111111111111111111111\"" : "\"00000000000000000000000000000000\""
+        do {
             do {
-                _ = try await putObject(relKey: keyPut, body: Data("wrong".utf8), ifMatch: wrongEtag)
+                _ = try await putObject(relKey: basic, body: Data("wrong".utf8), ifMatch: wrongEtag)
                 failed.append("put_if_match_wrong_not_rejected")
             } catch let err as SyncCoreError where err.code == "S3_PRECONDITION_FAILED" || err.code == "S3_CONDITIONAL_CONFLICT" {
-                do {
-                    let payload2 = Data("0123456789abcdef-lifeprism-probe-v2".utf8)
-                    let r2 = try await putObject(relKey: keyPut, body: payload2, ifMatch: etag1)
-                    if !r2.etag.isEmpty {
-                        putImOk = true
-                        if let rg = try? await getObject(relKey: keyPut, ifMatch: r2.etag, byteRange: (0, 15)),
-                           rg.body == payload2.prefix(16)
-                        {
-                            rangeImOk = true
-                        } else {
-                            failed.append("range_if_match_failed")
-                        }
-                    } else {
-                        failed.append("put_if_match_missing_etag")
-                    }
-                } catch {
-                    failed.append("put_if_match_valid_failed")
+                let r2 = try await putObject(relKey: basic, body: Data("valid".utf8), ifMatch: etag)
+                guard !r2.etag.isEmpty else {
+                    throw SyncCoreError.dataIntegrity(code: "S3_READBACK_MISMATCH", detail: "Missing update version")
                 }
-            } catch {
-                failed.append("put_if_match_wrong_unexpected")
+                putImOk = true
             }
-        }
+        } catch { recordFailure(error, unsupported: "update_header_unsupported") }
 
         // 4. CompleteMultipartUpload If-None-Match: * create + duplicate reject (incl. HTTP 200 XML <Error>)
+        var mpFeature = "multipart_unavailable"
         do {
             let u1 = try await createMultipartUpload(relKey: keyMp)
             uploadsToAbort.append((keyMp, u1))
             let p1 = try await uploadPart(relKey: keyMp, uploadId: u1, partNumber: 1, body: Data("mp-probe-1".utf8))
+            mpFeature = "multipart_header_unsupported"
             let resMp = try await completeMultipartUpload(relKey: keyMp, uploadId: u1, parts: [p1], ifNoneMatch: "*")
             uploadsToAbort.removeAll { $0.1 == u1 }
             createdKeys.append(keyMp)
             if !resMp.etag.isEmpty {
+                mpFeature = "multipart_unavailable"
                 let u2 = try await createMultipartUpload(relKey: keyMp)
                 uploadsToAbort.append((keyMp, u2))
                 let p2 = try await uploadPart(relKey: keyMp, uploadId: u2, partNumber: 1, body: Data("mp-dup".utf8))
+                mpFeature = "multipart_header_unsupported"
                 do {
                     _ = try await completeMultipartUpload(relKey: keyMp, uploadId: u2, parts: [p2], ifNoneMatch: "*")
                     uploadsToAbort.removeAll { $0.1 == u2 }
                     failed.append("multipart_if_none_match_duplicate_not_rejected")
                 } catch let err as SyncCoreError where err.code == "S3_PRECONDITION_FAILED" || err.code == "S3_CONDITIONAL_CONFLICT" {
                     mpInmOk = true
-                } catch {
-                    failed.append("multipart_if_none_match_duplicate_unexpected")
                 }
             } else {
-                failed.append("multipart_if_none_match_missing_etag")
+                throw SyncCoreError.dataIntegrity(code: "S3_READBACK_MISMATCH", detail: "Missing multipart version")
             }
-        } catch {
-            failed.append("multipart_if_none_match_failed")
-        }
+        } catch { recordFailure(error, unsupported: mpFeature) }
 
         // Cleanup all probe artifacts.
         for (k, uid) in uploadsToAbort {
@@ -1264,17 +1322,25 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
             try? await deleteObject(relKey: k)
         }
 
-        let allOk = putInmOk && raceOk && putImOk && rangeImOk && mpInmOk && failed.isEmpty
         return S3CapabilityReport(
-            writable: allOk,
-            readOnlyRestoreOnly: !allOk,
+            writable: !blocked,
+            readOnlyRestoreOnly: blocked,
             putIfNoneMatchSupported: putInmOk,
             concurrentCreateRaceSafe: raceOk,
             putIfMatchSupported: putImOk,
             rangeIfMatchSupported: rangeImOk,
             multipartIfNoneMatchSupported: mpInmOk,
             failedChecks: failed,
-            detail: allOk ? "all capability checks passed" : failed.joined(separator: "; ")
+            detail: failed.isEmpty ? "all capability checks passed" : failed.joined(separator: "; ")
+        )
+    }
+
+    private static func blockedProbe(_ error: Error) -> S3CapabilityReport {
+        let code = (error as? SyncCoreError)?.code ?? "S3_PROBE_FAILED"
+        return S3CapabilityReport(
+            writable: false, readOnlyRestoreOnly: true, putIfNoneMatchSupported: false,
+            concurrentCreateRaceSafe: false, putIfMatchSupported: false, rangeIfMatchSupported: false,
+            multipartIfNoneMatchSupported: false, failedChecks: [code], detail: code
         )
     }
 

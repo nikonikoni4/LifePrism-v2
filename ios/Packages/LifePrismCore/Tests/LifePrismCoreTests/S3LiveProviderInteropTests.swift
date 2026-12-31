@@ -36,6 +36,7 @@ final class S3LiveProviderInteropTests: XCTestCase {
         defer { client.close() }
 
         let report = await client.probeCapabilities()
+        XCTAssertTrue(report.failedChecks.isEmpty, "Live S3 provider lacks full protection: \(report.detail)")
         XCTAssertTrue(report.writable, "Live S3 provider failed probe: \(report.detail)")
 
         let runId = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()

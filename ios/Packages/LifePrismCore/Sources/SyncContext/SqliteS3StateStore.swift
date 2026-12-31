@@ -741,7 +741,8 @@ public final class SqliteS3StateStore: @unchecked Sendable {
             guard st.configRevision == configRevision && st.bucketFingerprint == bucketFingerprint else {
                 throw SyncCoreError.conflict(code: "STALE_CAPABILITY_PROBE", detail: "S3 configuration changed during probe")
             }
-            let ro: Int64 = report.writable ? 0 : 1
+            let hasWriteIdentity = st.initState == .unconfigured || (st.localSlotId != nil && st.keyRef != nil)
+            let ro: Int64 = report.writable && !report.readOnlyRestoreOnly && hasWriteIdentity ? 0 : 1
             try db.execute(
                 """
                 UPDATE s3_sync_state

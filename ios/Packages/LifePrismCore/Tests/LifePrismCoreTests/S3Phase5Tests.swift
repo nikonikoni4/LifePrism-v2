@@ -6,6 +6,25 @@ import SyncContext
 import XCTest
 
 extension S3ObjectSyncEngineTests {
+    func testLimitedWritePolicySurvivesReloadOnlyForProbedRevision() async throws {
+        let store = InMemoryS3Store()
+        store.capabilityReport = S3CapabilityReport(
+            writable: true, readOnlyRestoreOnly: false, putIfNoneMatchSupported: false,
+            concurrentCreateRaceSafe: false, putIfMatchSupported: false, rangeIfMatchSupported: true,
+            multipartIfNoneMatchSupported: false, failedChecks: ["create_header_unsupported"]
+        )
+        let (mob, _) = try makeNode(prefix: "ios", role: .mobileClient, name: "Phone")
+        let engine = mob.buildObjectSyncEngine(store: store)
+        let cfg = try makeConfig()
+        _ = try engine.configureBucket(cfg)
+        _ = try await engine.probeAndRecordCapabilities(config: cfg)
+        let stored = try MobileObjectStorage.storedProbe(mob.s3StateStore.getState())
+        XCTAssertEqual(stored, store.capabilityReport)
+        XCTAssertNotNil(MobileObjectStorage.warning(stored))
+        _ = try engine.configureBucket(cfg)
+        XCTAssertNil(try MobileObjectStorage.storedProbe(mob.s3StateStore.getState()))
+    }
+
     func testManualCredentialsCannotFollowAChangedDestination() throws {
         var saved = MobileS3Settings()
         saved.endpoint = "https://s3.example.org"

@@ -390,6 +390,39 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         XCTAssertEqual(pub2.manifestGeneration, 2)
     }
 
+    func testMobileJoinOnLimitedStorageRequiresItsOwnDeviceGrant() async throws {
+        let store = InMemoryS3Store()
+        let (win, _) = try makeNode(prefix: "win", role: .windowsPrimary, name: "Computer")
+        let (mob, _) = try makeNode(prefix: "ios", role: .mobileClient, name: "Phone")
+        let cfg = try makeConfig()
+        let primary = win.buildObjectSyncEngine(store: store)
+        _ = try primary.configureBucket(cfg, localRole: .windowsPrimary)
+        _ = try await primary.probeAndRecordCapabilities(config: cfg)
+        _ = try await primary.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
+        let slot = "00000000000000000000000000000002"
+        let (seed, rdk, admin) = try await registerMobileSlotInRoster(
+            store: store, winContainer: win, mobileContainer: mob, mobileSlotId: slot
+        )
+        store.capabilityReport = S3CapabilityReport(
+            writable: true, readOnlyRestoreOnly: false, putIfNoneMatchSupported: false,
+            concurrentCreateRaceSafe: false, putIfMatchSupported: false, rangeIfMatchSupported: true,
+            multipartIfNoneMatchSupported: false, failedChecks: ["put_if_none_match_duplicate_not_rejected"]
+        )
+        let phone = mob.buildObjectSyncEngine(store: store)
+        _ = try phone.configureBucket(cfg, localRole: .mobileClient)
+        _ = try await phone.probeAndRecordCapabilities(config: cfg)
+        let ready = try await phone.joinExistingVault(
+            localRole: .mobileClient, localSlotId: slot, deviceSeed32B: seed,
+            preUnwrappedRdk32B: rdk, expectedAdminPubkey32B: admin
+        )
+        XCTAssertFalse(ready.readOnlyRestoreOnly)
+        _ = try mob.diary.saveDiary(date: "2026-12-31", contentMd: "mobile change", expected: .absent(instanceId: mob.instanceId))
+        let published = try await phone.publishLocalChanges()
+        XCTAssertTrue(published.published)
+        _ = try await primary.pullRemoteChanges()
+        XCTAssertEqual(try win.diary.getDiary(date: "2026-12-31")?.contentMd, "mobile change")
+    }
+
     func testBidirectionalSyncDualPartitionBlobsMobileTypeCreationAndCertifyBackup() async throws {
         let store = InMemoryS3Store()
         let (win, _) = try makeNode(prefix: "win", role: .windowsPrimary, name: "Workstation")
@@ -754,6 +787,8 @@ final class S3ObjectSyncEngineTests: XCTestCase {
             readOnlyRestoreOnly: true
         )
         XCTAssertEqual(joined.vaultId, vaultId)
+        let (_, probedAgain) = try await mobEngine.probeAndRecordCapabilities(config: cfg)
+        XCTAssertTrue(probedAgain.readOnlyRestoreOnly, "A probe must not grant a device slot")
 
         let pull = try await mobEngine.pullRemoteChanges()
         XCTAssertEqual(pull.segmentsApplied, 1)
