@@ -114,6 +114,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
     | null
   >(null);
   const activityLogs = useMemo(() => query.data?.map(asLog) ?? [], [query.data]);
+  const hasActivity = activityLogs.length > 0;
   const thumbnailData = useMemo(
     () =>
       blocks(activityLogs, categories, currentDate, thumbnailConfig, (color) =>
@@ -536,7 +537,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
           </label>
 
           {/* 时间过滤器 - 仅在非缩略图模式下显示 */}
-          {!thumbnailConfig.enabled && (
+          {hasActivity && !thumbnailConfig.enabled && (
             <div className="flex items-center gap-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
               <span className="text-xs font-medium text-gray-600">过滤</span>
               <input
@@ -556,90 +557,97 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
           )}
         </div>
 
-        {/* Thumbnail Controls */}
-        <div className="flex items-center gap-3 ml-auto shrink-0 whitespace-nowrap">
-          {thumbnailConfig.enabled && (
-            <>
-              {/* 时间粒度 */}
-              <select
-                aria-label="缩略图时间间隔"
-                value={thumbnailConfig.hourGranularity}
-                onChange={(e) =>
-                  setThumbnailConfig((prev) => ({
-                    ...prev,
-                    hourGranularity: Number(e.target.value),
-                  }))
-                }
-                className="text-xs border rounded px-2 py-1 bg-white"
-              >
-                <option value={1}>1小时</option>
-                <option value={2}>2小时</option>
-                <option value={3}>3小时</option>
-                <option value={4}>4小时</option>
-                <option value={6}>6小时</option>
-              </select>
-
-              {/* 分类级别 */}
-              <select
-                aria-label="缩略图分类层级"
-                value={thumbnailConfig.categoryLevel}
-                onChange={(e) =>
-                  setThumbnailConfig((prev) => ({
-                    ...prev,
-                    categoryLevel: e.target.value as ThumbnailConfig['categoryLevel'],
-                  }))
-                }
-                className="text-xs border rounded px-2 py-1 bg-white"
-              >
-                <option value="main">主分类</option>
-                <option value="sub">子分类</option>
-              </select>
-
-              {/* 显示数量 */}
-              <div className="flex items-center gap-1">
-                <span className="text-[10px] text-gray-500">显示前</span>
-                <input
-                  type="number"
-                  min={1}
-                  max={5}
-                  value={thumbnailConfig.maxCategories}
+        {hasActivity ? (
+          <div className="flex items-center gap-3 ml-auto shrink-0 whitespace-nowrap">
+            {thumbnailConfig.enabled && (
+              <>
+                {/* 时间粒度 */}
+                <select
+                  aria-label="缩略图时间间隔"
+                  value={thumbnailConfig.hourGranularity}
                   onChange={(e) =>
                     setThumbnailConfig((prev) => ({
                       ...prev,
-                      maxCategories: Math.max(1, Math.min(5, Number(e.target.value))),
+                      hourGranularity: Number(e.target.value),
                     }))
                   }
-                  className="w-12 text-xs border rounded px-1 py-1 text-center"
-                  aria-label="显示分类数量"
+                  className="text-xs border rounded px-2 py-1 bg-white"
+                >
+                  <option value={1}>1小时</option>
+                  <option value={2}>2小时</option>
+                  <option value={3}>3小时</option>
+                  <option value={4}>4小时</option>
+                  <option value={6}>6小时</option>
+                </select>
+
+                {/* 分类级别 */}
+                <select
+                  aria-label="缩略图分类层级"
+                  value={thumbnailConfig.categoryLevel}
+                  onChange={(e) =>
+                    setThumbnailConfig((prev) => ({
+                      ...prev,
+                      categoryLevel: e.target.value as ThumbnailConfig['categoryLevel'],
+                    }))
+                  }
+                  className="text-xs border rounded px-2 py-1 bg-white"
+                >
+                  <option value="main">主分类</option>
+                  <option value="sub">子分类</option>
+                </select>
+
+                {/* 显示数量 */}
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] text-gray-500">显示前</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={thumbnailConfig.maxCategories}
+                    onChange={(e) =>
+                      setThumbnailConfig((prev) => ({
+                        ...prev,
+                        maxCategories: Math.max(1, Math.min(5, Number(e.target.value))),
+                      }))
+                    }
+                    className="w-12 text-xs border rounded px-1 py-1 text-center"
+                    aria-label="显示分类数量"
+                  />
+                  <span className="text-[10px] text-gray-500">项</span>
+                </div>
+              </>
+            )}
+
+            {/* Toggle Switch */}
+            <label title="关闭缩略图可按应用查看活动和修改分类" className="flex items-center gap-2 cursor-pointer">
+              <span className="text-xs font-medium text-gray-700">缩略图</span>
+              <div className="relative">
+                <input
+                  type="checkbox"
+                  checked={thumbnailConfig.enabled}
+                  onChange={(e) => {
+                    // 切换模式时清除所有选中状态
+                    setSelectedEventId(null);
+                    setSelectedTimeRange(null);
+
+                    setThumbnailConfig((prev) => ({
+                      ...prev,
+                      enabled: e.target.checked,
+                    }));
+                  }}
+                  className="sr-only peer"
                 />
-                <span className="text-[10px] text-gray-500">项</span>
+                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-500"></div>
               </div>
-            </>
-          )}
-
-          {/* Toggle Switch */}
-          <label className="flex items-center gap-2 cursor-pointer">
-            <span className="text-xs font-medium text-gray-700">缩略图</span>
-            <div className="relative">
-              <input
-                type="checkbox"
-                checked={thumbnailConfig.enabled}
-                onChange={(e) => {
-                  // 切换模式时清除所有选中状态
-                  setSelectedEventId(null);
-                  setSelectedTimeRange(null);
-
-                  setThumbnailConfig((prev) => ({
-                    ...prev,
-                    enabled: e.target.checked,
-                  }));
-                }}
-                className="sr-only peer"
-              />
-              <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-500"></div>
-            </div>
-          </label>
-        </div>
+            </label>
+          </div>
+        ) : query.isSuccess && categoryQuery.isSuccess ? (
+          <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600 [&>button]:mt-0">
+            <Monitor size={17} aria-hidden="true" />
+            当天暂无电脑活动
+            {currentDate === today && captureAction}
+          </div>
+        ) : null}
       </div>
 
       {/* 时段记录加载异常提示（不阻塞电脑活动时间线） */}
@@ -667,7 +675,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
           className="flex-1 min-w-0 h-full overflow-y-auto relative bg-[#FAFAFA]"
         >
           {query.isPending || categoryQuery.isPending ? (
-            <div className="p-10 flex justify-center">
+            <div role="status" aria-label="加载时间线" className="p-10 flex justify-center">
               <Loader2 className="animate-spin text-indigo-500" />
             </div>
           ) : query.isError || categoryQuery.isError ? (
@@ -707,6 +715,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   currentDate={currentDate}
                   positionedBlocks={positionedBlocks}
                   hourHeight={HOUR_HEIGHT}
+                  fullWidth={!hasActivity}
                   onCreateAtMinute={openCreateAtMinute}
                   onCreateRange={openCreateBlockModal}
                   onEditBlock={openEditBlockModal}
@@ -716,7 +725,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 {majorTicks.map((t) => (
                   <div
                     key={`major-${t}`}
-                    className="absolute left-36 right-0 border-t border-gray-200 pointer-events-none"
+                    className={`absolute right-0 border-t border-gray-200 pointer-events-none ${hasActivity ? 'left-36' : 'left-16'}`}
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
@@ -725,13 +734,13 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 {minorTicks.map((t) => (
                   <div
                     key={`minor-${t}`}
-                    className="absolute left-36 right-0 border-t border-gray-100 pointer-events-none"
+                    className={`absolute right-0 border-t border-gray-100 pointer-events-none ${hasActivity ? 'left-36' : 'left-16'}`}
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
 
                 {/* === 条件渲染：缩略图 OR 事件详情 === */}
-                {thumbnailConfig.enabled ? (
+                {!hasActivity ? null : thumbnailConfig.enabled ? (
                   /* 缩略图视图 */
                   <div className="absolute left-36 right-0 top-0 bottom-0 z-[1]" role="group" aria-label="活动时段" aria-description="使用上下方向键切换时段">
                     {thumbnailData.map((block) => (
@@ -753,7 +762,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   /* 事件详情视图 */
                   <>
                     {activityLogs.length > 0 && !activityLogs.some((log) => log.duration >= minDurationFilter * 60) && (
-                      <div className="sticky top-1/3 text-center text-slate-400 text-sm p-5 pointer-events-none">
+                      <div className="sticky top-1/3 ml-36 text-center text-slate-600 text-sm p-5 pointer-events-none">
                         <Monitor className="mx-auto mb-2" />
                         没有符合时长过滤条件的活动
                       </div>
@@ -862,7 +871,12 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
         </div>
 
         {/* Right Column: Inspector Panel */}
-        <div className="flex w-[35%] min-w-[320px] h-full bg-white border-l border-gray-200 flex-col overflow-y-auto">
+        <div
+          hidden={!selectedTimeRange && !selectedEvent}
+          className="w-[35%] min-w-[320px] h-full bg-white border-l border-gray-200 overflow-y-auto"
+          role="region"
+          aria-label="所选活动详情"
+        >
           {selectedTimeRange ? (
             <div className="p-4 h-full flex flex-col animate-fade-in">
               {/* Header */}
@@ -874,7 +888,8 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 <button
                   onClick={handleCloseOverview}
                   className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors"
-                  title="关闭"
+                  title="关闭时段概览"
+                  aria-label="关闭时段概览"
                 >
                   <X size={16} className="text-gray-400" />
                 </button>
@@ -896,6 +911,14 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
               <div className="flex items-center gap-2 mb-6 text-xs font-bold text-gray-400 uppercase tracking-widest">
                 <Clock size={14} />
                 活动详情
+                <button
+                  type="button"
+                  aria-label="关闭活动详情"
+                  className="ml-auto p-2 rounded-lg text-slate-600 hover:bg-gray-100"
+                  onClick={() => select(null)}
+                >
+                  <X size={16} />
+                </button>
               </div>
 
               <h2 className="text-2xl font-bold text-slate-900 mb-2 line-clamp-4" title={selectedEvent.title}>
@@ -1023,25 +1046,6 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   </div>
                 </div>
               </div>
-            </div>
-          ) : query.isSuccess && categoryQuery.isSuccess ? (
-            <div className="p-6 h-full flex flex-col items-center justify-center text-center text-slate-600">
-              <Monitor size={26} className="mb-4 text-slate-400" aria-hidden="true" />
-              {activityLogs.length ? (
-                <>
-                  <h3 className="text-slate-900 font-semibold mb-1">尚未选择时段</h3>
-                  <p className="text-sm max-w-[220px] leading-relaxed">
-                    {thumbnailConfig.enabled
-                      ? '选择缩略图查看概览，关闭缩略图可编辑活动。'
-                      : '点击左侧活动块查看详情或修改分类。'}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <h3 className="text-slate-900 font-semibold">当天暂无电脑活动</h3>
-                  {currentDate === today && captureAction}
-                </>
-              )}
             </div>
           ) : null}
         </div>

@@ -400,36 +400,6 @@ export function ReviewTab({
           {message(edit.error)}
         </p>
       )}
-      {/* Batch Actions Bar - 固定在底部，不影响布局 */}
-      {selectedIds.size > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-3 bg-white border border-gray-200 rounded-2xl shadow-xl flex items-center gap-4">
-          <span className="text-sm font-semibold text-indigo-700">已选择 {selectedIds.size} 项</span>
-          <button
-            onClick={() => open(false)}
-            disabled={isProcessing}
-            className="px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-2"
-          >
-            <Edit3 size={14} />
-            批量修改分类
-          </button>
-          <button
-            onClick={handleBatchDelete}
-            disabled={isProcessing}
-            className="px-4 py-2 bg-red-500 text-white text-sm font-medium rounded-lg hover:bg-red-600 disabled:opacity-50 flex items-center gap-2"
-          >
-            <Trash2 size={14} />
-            批量删除
-          </button>
-          <button
-            onClick={() => setSelectedIds(new Set())}
-            className="px-4 py-2 text-slate-600 text-sm font-medium hover:bg-gray-100 rounded-lg flex items-center gap-2"
-          >
-            <X size={14} />
-            取消选择
-          </button>
-        </div>
-      )}
-
       {/* Loading State */}
       {isLoading && (
         <div role="status" aria-label="加载记录" className="flex-1 flex items-center justify-center">
@@ -790,6 +760,35 @@ export function ReviewTab({
             className="p-2 rounded-lg hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <ChevronRight size={20} />
+          </button>
+        </div>
+      )}
+
+      {selectedIds.size > 0 && (
+        <div role="group" aria-label="批量操作" className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-gray-200 bg-white px-3 py-2 whitespace-nowrap">
+          <span role="status" className="mr-auto text-sm font-semibold text-indigo-700">已选择 {selectedIds.size} 项</span>
+          <button
+            onClick={() => open(false)}
+            disabled={isProcessing}
+            className="px-3 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-2"
+          >
+            <Edit3 size={14} />
+            批量修改分类
+          </button>
+          <button
+            onClick={handleBatchDelete}
+            disabled={isProcessing}
+            className="px-3 py-2 text-red-700 text-sm font-medium rounded-lg hover:bg-red-50 disabled:opacity-50 flex items-center gap-2"
+          >
+            <Trash2 size={14} />
+            批量删除
+          </button>
+          <button
+            onClick={() => setSelectedIds(new Set())}
+            className="px-3 py-2 text-slate-600 text-sm font-medium hover:bg-gray-100 rounded-lg flex items-center gap-2"
+          >
+            <X size={14} />
+            取消选择
           </button>
         </div>
       )}

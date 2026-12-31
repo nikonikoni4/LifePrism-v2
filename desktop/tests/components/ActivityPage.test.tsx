@@ -163,7 +163,10 @@ describe('Computer activity', () => {
     fireEvent.click(screen.getByLabelText('前一天'));
     expect(day.value).toBe(shiftDay(today, -1));
     go('时间线');
-    await screen.findByText('缩略图');
+    await screen.findByText('当天暂无电脑活动');
+    expect(screen.getByRole('button', { name: '添加时段' })).toBeEnabled();
+    expect(screen.queryByRole('group', { name: '活动时段' })).not.toBeInTheDocument();
+    expect(screen.queryByText('缩略图')).not.toBeInTheDocument();
   });
 
   it('renders the daily chart, filters the activity summary and ranks windows without changing their titles', async () => {
@@ -278,6 +281,7 @@ describe('Computer activity', () => {
     expect(block).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(await screen.findByText('40分钟'));
     expect(block).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('region', { name: '所选活动详情' })).toBeVisible();
     expect(screen.queryByText('删除活动')).toBeNull();
     fireEvent.click(screen.getByText('缩略图'));
     fireEvent.click(screen.getByRole('button', { name: 'Code Test 11:00:00' }));
@@ -331,6 +335,13 @@ describe('Computer activity', () => {
     const change = await screen.findByTitle('修改并选择是否更新映射');
     expect(screen.getByRole('combobox', { name: 'Code Test 的主分类' })).toBeEnabled();
     expect(screen.getByRole('combobox', { name: 'Code Test 的子分类' })).toBeEnabled();
+    const selectRow = screen.getByRole('checkbox', { name: '选择 Code Test' });
+    fireEvent.click(selectRow);
+    const batch = screen.getByRole('group', { name: '批量操作' });
+    expect(within(batch).getByRole('status')).toHaveTextContent('已选择 1 项');
+    fireEvent.click(within(batch).getByRole('button', { name: '取消选择' }));
+    expect(selectRow).not.toBeChecked();
+    expect(batch).not.toBeInTheDocument();
     fireEvent.click(change);
     fireEvent.change(screen.getByLabelText('主分类'), { target: { value: 'study' } });
     fireEvent.click(screen.getByLabelText('同步同类历史活动分类'));
