@@ -11,6 +11,10 @@ on:
     paths: *navigation-paths
   workflow_dispatch:
     inputs:
+      storage_preview:
+        description: Run only the simulator invitation preview and export screenshots
+        type: boolean
+        default: false
       intel_runner:
         description: Use an Intel Mac when arm64 hosts are unavailable
         type: boolean
@@ -36,17 +40,17 @@ jobs:
           export DEVELOPER_DIR="$(ls -d /Applications/Xcode_16*.app | sort -V | tail -1)/Contents/Developer"
           echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
           xcodebuild -version
-          brew install xcodegen
+          command -v xcodegen || brew install xcodegen
           xcodegen generate
       - name: Run navigation tests on a fresh simulator
         run: bash scripts/test_ios_navigation.sh
         env:
-          STORAGE_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/s3-object-storage-sync' && '1' || '0' }}
+          STORAGE_PREVIEW: ${{ inputs.storage_preview && '1' || '0' }}
       - name: Export invitation preview
-        if: always() && github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/s3-object-storage-sync'
+        if: always() && inputs.storage_preview
         run: xcrun xcresulttool export attachments --path ios/build/Navigation.xcresult --output-path ios/build/Invitation
       - uses: actions/upload-artifact@v4
-        if: always() && github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/s3-object-storage-sync'
+        if: always() && inputs.storage_preview
         with:
           name: StorageInvitation
           path: |

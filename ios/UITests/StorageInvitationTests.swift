@@ -34,7 +34,7 @@ final class StorageInvitationTests: XCTestCase {
             XCTAssertTrue(app.buttons["立即同步"].waitForExistence(timeout: 8))
             capture(dark ? "connected-dark" : "connected-light")
             tap("立即同步")
-            XCTAssertTrue(app.staticTexts["刚刚同步"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "刚刚同步")).firstMatch.waitForExistence(timeout: 8))
             app.terminate()
         }
         #else

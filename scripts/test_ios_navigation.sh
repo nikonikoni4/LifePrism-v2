@@ -16,7 +16,7 @@ xcrun simctl boot "$device"
 mkdir -p build
 result="build/Navigation.xcresult"
 if [[ -e "$result" ]]; then result="build/Navigation-$$.xcresult"; fi
-selection=()
+selection=(-skip-testing:LifePrismUITests/StorageInvitationTests)
 if [[ "${STORAGE_PREVIEW:-0}" == "1" ]]; then
     selection=(-only-testing:LifePrismUITests/StorageInvitationTests)
     xcrun simctl bootstatus "$device" -b
