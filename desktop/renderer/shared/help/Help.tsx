@@ -120,6 +120,7 @@ function HelpDialog({ slot, items, prompt, close }: {
   }
   return (
     <dialog ref={dialog} className="lp-help" aria-label={name}
+      data-compact={items.length === 1 && !current.media || undefined}
       onCancel={event => { event.preventDefault(); close(); }}
       onKeyDown={event => {
         if (event.target instanceof HTMLVideoElement) return;
