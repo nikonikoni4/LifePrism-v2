@@ -85,6 +85,93 @@ final class S3SigV4AndClientTests: XCTestCase {
 
     // MARK: - Loopback FakeS3 End-to-End Integration & Fault Injection Tests
 
+    #if canImport(Darwin)
+    private func withResponseServer(
+        _ check: (LoopbackFakeS3Server, S3Client) async throws -> Void
+    ) async throws {
+        let server = try LoopbackFakeS3Server(bucket: "lifeprism-test")
+        defer { server.stop() }
+        let cfg = try S3Config(endpoint: server.endpoint, region: "us-east-1", bucket: server.bucket,
+                               addressingStyle: .path, allowInsecureLoopbackHTTP: true)
+        let client = try S3Client(config: cfg, credentials: S3Credentials(accessKeyId: "AK1", secretAccessKey: "SK1"))
+        defer { client.close() }
+        try await check(server, client)
+    }
+
+    func testLargeAttachmentHeadAndFinalRange() async throws {
+        try await withResponseServer { _, client in
+            // Even one 4 MiB plaintext chunk is larger than 4 MiB once sealed.
+            let step = S3WalConstants.downloadRangeStepBytes
+            let size = try expectedLpb2CiphertextSize(plainSize: step)
+            let data = Data(repeating: 0x5a, count: Int(size))
+            let key = "blobs/large.lpb"
+            let put = try await client.putObject(relKey: key, body: data)
+            let head = try await client.headObject(relKey: key)
+            XCTAssertEqual(head?.contentLength, size)
+            XCTAssertEqual(head?.etag, put.etag)
+            let first = try await client.getObject(relKey: key, ifMatch: put.etag, byteRange: (0, step - 1))
+            let tail = try await client.getObject(relKey: key, ifMatch: put.etag, byteRange: (step, size - 1))
+            XCTAssertEqual(first?.body, Data(data.prefix(Int(step))))
+            XCTAssertEqual(tail?.body, Data(data.suffix(Int(size - step))))
+        }
+    }
+
+    func testNotModifiedLengthDescribesRepresentationOnly() async throws {
+        try await withResponseServer { _, client in
+            let key = "items/unchanged.lpe"
+            let put = try await client.putObject(relKey: key, body: Data(repeating: 1, count: 128))
+            let unchanged = try await client.getObject(relKey: key, ifNoneMatch: put.etag, maxBytes: 1)
+            XCTAssertEqual(unchanged?.notModified, true)
+        }
+    }
+
+    func testSmallRangeAndStreamErrorsKeepTheirStatus() async throws {
+        try await withResponseServer { server, client in
+            let key = "items/tail.lpb"
+            _ = try await client.putObject(relKey: key, body: Data(repeating: 1, count: 32))
+            for omitLength in [false, true] {
+                server.omitGetLength = omitLength
+                // The last range can be shorter than the provider's 412/404 XML.
+                do {
+                    _ = try await client.getObject(relKey: key, ifMatch: "\"stale\"", byteRange: (31, 31))
+                    XCTFail("Expected a version conflict")
+                } catch let error as SyncCoreError { XCTAssertEqual(error.code, "S3_PRECONDITION_FAILED") }
+                let missing = try await client.getObject(relKey: "items/missing.lpb", byteRange: (0, 0))
+                XCTAssertNil(missing)
+                server.denyProbeRead = true
+                let sink = DataBufferWriter()
+                do {
+                    _ = try await client.getObjectStream(relKey: key, sink: sink, maxBytes: 1)
+                    XCTFail("Expected access denied")
+                } catch let error as SyncCoreError { XCTAssertEqual(error.code, "S3_ACCESS_DENIED") }
+                XCTAssertTrue(sink.buffer.isEmpty)
+                server.denyProbeRead = false
+            }
+        }
+    }
+
+    func testActualObjectAndErrorBodyLimitsStillApply() async throws {
+        try await withResponseServer { server, client in
+            let key = "items/large.lpe"
+            _ = try await client.putObject(relKey: key, body: Data(repeating: 0, count: 17))
+            server.oversizeGetErrorKeys.insert("items/huge-error.lpe")
+            for omitLength in [false, true] {
+                server.omitGetLength = omitLength
+                do {
+                    _ = try await client.getObject(relKey: key, maxBytes: 16)
+                    XCTFail("Object exceeded its read budget")
+                } catch let error as SyncCoreError { XCTAssertEqual(error.code, "S3_RESPONSE_TOO_LARGE") }
+                let sink = DataBufferWriter()
+                do {
+                    _ = try await client.getObjectStream(relKey: "items/huge-error.lpe", sink: sink, maxBytes: 1)
+                    XCTFail("Unexpectedly accepted an oversized error body")
+                } catch let error as SyncCoreError { XCTAssertEqual(error.code, "S3_RESPONSE_TOO_LARGE") }
+                XCTAssertTrue(sink.buffer.isEmpty)
+            }
+        }
+    }
+    #endif
+
     func testLoopbackFakeS3PrimitivesProbeAndFaultInjections() async throws {
         #if canImport(Darwin)
         let server = try LoopbackFakeS3Server(bucket: "lifeprism-test")
@@ -264,6 +351,7 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
     var rejectConditionalHeaders = false
     var completeMp200XmlError = false
     var rangeReturnFull200 = false
+    var omitGetLength = false
     var stallPagination = false
     var redirectKeys: Set<String> = []
     var xxeKeys: Set<String> = []
@@ -390,7 +478,7 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
         let (status, respHeaders, respBody) = route(method: method, target: rawTarget, headers: headers, body: bodyData)
         var respStr = "HTTP/1.1 \(status) OK\r\nConnection: close\r\n"
         var finalHdrs = respHeaders
-        if finalHdrs["Content-Length"] == nil {
+        if finalHdrs["Content-Length"] == nil && !(method == "GET" && omitGetLength) {
             finalHdrs["Content-Length"] = String(respBody.count)
         }
         for (k, v) in finalHdrs {
@@ -524,7 +612,7 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
                 return (404, ["Content-Type": "application/xml"], xmlError("NoSuchKey"))
             }
             if let inm = headers["if-none-match"], inm.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) == etag.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) {
-                return (304, ["ETag": etag], Data())
+                return (304, ["ETag": etag, "Content-Length": String(data.count)], Data())
             }
             if let im = headers["if-match"], im.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) != etag.trimmingCharacters(in: CharacterSet(charactersIn: "\"")) {
                 return (412, ["Content-Type": "application/xml"], xmlError("PreconditionFailed"))
