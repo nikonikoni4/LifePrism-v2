@@ -21,8 +21,13 @@ extension S3ObjectSyncEngineTests {
         let stored = try MobileObjectStorage.storedProbe(mob.s3StateStore.getState())
         XCTAssertEqual(stored, store.capabilityReport)
         XCTAssertNotNil(MobileObjectStorage.warning(stored))
-        _ = try engine.configureBucket(cfg)
-        XCTAssertNil(try MobileObjectStorage.storedProbe(mob.s3StateStore.getState()))
+        let revised = try engine.configureBucket(cfg)
+        XCTAssertTrue(revised.readOnlyRestoreOnly)
+        XCTAssertNil(revised.capabilityReportJson)
+        XCTAssertNil(try MobileObjectStorage.storedProbe(revised))
+        let (_, checked) = try await engine.probeAndRecordCapabilities(config: cfg)
+        XCTAssertFalse(checked.readOnlyRestoreOnly)
+        XCTAssertEqual(try MobileObjectStorage.storedProbe(checked), stored)
     }
 
     func testManualCredentialsCannotFollowAChangedDestination() throws {

@@ -673,17 +673,18 @@ public final class SqliteS3StateStore: @unchecked Sendable {
             let existing = try getStateInTx()
             if let ex = existing {
                 let nextRev = max(ex.configRevision + 1, config.configRevision)
-                let changedBucket = ex.bucketFingerprint != fp
-                let ro = changedBucket ? 1 : (ex.readOnlyRestoreOnly ? 1 : 0)
+                // Even the same bucket gets a new revision. Only its own successful probe can enable writes.
                 try db.execute(
                     """
                     UPDATE s3_sync_state
                     SET config_revision = ?,
                         bucket_fingerprint = ?,
                         local_role = ?,
-                        read_only_restore_only = ?,
-                        probe_config_revision = CASE WHEN ? THEN NULL ELSE probe_config_revision END,
-                        probe_bucket_fingerprint = CASE WHEN ? THEN NULL ELSE probe_bucket_fingerprint END,
+                        read_only_restore_only = 1,
+                        probe_config_revision = NULL,
+                        probe_bucket_fingerprint = NULL,
+                        last_capability_probe_at = NULL,
+                        capability_report_json = NULL,
                         updated_at = ?
                     WHERE id = 1
                     """,
@@ -691,9 +692,6 @@ public final class SqliteS3StateStore: @unchecked Sendable {
                         .int(nextRev),
                         .text(fp),
                         .text(localRole.rawValue),
-                        .int(Int64(ro)),
-                        .int(changedBucket ? 1 : 0),
-                        .int(changedBucket ? 1 : 0),
                         .text(now),
                     ]
                 )
