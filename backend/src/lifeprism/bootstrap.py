@@ -498,6 +498,12 @@ class AppContainer:
     _close_lock: threading.Lock = field(default_factory=threading.Lock)
     _closed: bool = False
 
+    def check_storage_sessions(self) -> None:
+        # Opening a staged copy marks running turns as interrupted. Only the live
+        # instance can say whether it is safe to take or install a backup.
+        if self._s3_reconciler.count_running_sessions():
+            raise ValidationError("Active session", code="S3_CHANGE_SESSIONS")
+
     def reconcile_before_storage_change(self) -> None:
         for hook in self._s3_pre_sync_hooks:
             hook.before_sync_read()
@@ -971,7 +977,11 @@ class AppContainer:
                     db,
                     settings.paths.data_dir,
                     s3_pre_merge_verifier,
-                    (("session/chat", "*.jsonl"), ("diary", "*.md")),
+                    (
+                        ("session/chat", "**/*.jsonl"),
+                        ("diary", "**/*.md"),
+                        ("agent", "AGENTS.md"),
+                    ),
                 ),
                 provider_transfers=ProviderTransfers(
                     clock=db.clock,

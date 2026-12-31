@@ -7,6 +7,7 @@ type Command = Extract<SettingsCommand, { kind: 's3' }>;
 export type StorageRun = (
   action: Command['action'],
   data?: Command['data'],
+  onInvalidPlan?: () => void,
 ) => Promise<Results['s3'] | undefined>;
 
 const tasks = {

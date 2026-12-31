@@ -3518,6 +3518,7 @@ class ObjectSyncEngine:
         slot_checkpoints: dict[str, dict[str, object]] = {}
         unconsumed_remote = False
         manifest_etags_before: dict[str, str | None] = {}
+        manifest_hashes_before: dict[str, Sha256Hex | None] = {}
 
         for entry in roster.devices:
             if st.local_slot_id is not None and entry.slot_id == st.local_slot_id:
@@ -3533,6 +3534,7 @@ class ObjectSyncEngine:
                     ),
                 }
                 manifest_etags_before[entry.slot_id] = st.local_manifest_etag
+                manifest_hashes_before[entry.slot_id] = st.local_manifest_bytes_sha256
                 continue
 
             cur = cursors.get(entry.slot_id)
@@ -3552,6 +3554,7 @@ class ObjectSyncEngine:
                     }
                 else:
                     manifest_etags_before[entry.slot_id] = mobj.etag
+                    manifest_hashes_before[entry.slot_id] = self._crypto.sha256_hex(mobj.body)
                     auth = verify_and_authorize_active_envelope(
                         mobj.body,
                         rel_key=mkey,
@@ -3673,7 +3676,11 @@ class ObjectSyncEngine:
                     baseline_header = self._resolve_best_authorized_snapshot_header(
                         verified_roster, keys=keys
                     )
-            except (S3TrustError, S3CryptoError, S3StorageError):
+            except (S3TrustError, S3CryptoError, S3NotFoundError):
+                baseline_header = None
+            except S3StorageError:
+                if snapshot_checkpoint is not None:
+                    raise
                 baseline_header = None
 
             if baseline_header is not None:
@@ -3697,6 +3704,11 @@ class ObjectSyncEngine:
                             history_segments_verified if history_ok else suffix_segs
                         )
                         failure_reason = None
+
+        # An explicit checkpoint must itself be recoverable. An empty history is
+        # trivially complete even when the only published snapshot is corrupt.
+        if snapshot_checkpoint is not None and snapshot_baseline_ref != snapshot_checkpoint:
+            failure_reason = failure_reason or "MISSING_OR_CORRUPT_SNAPSHOT"
 
         # 4. Verify all required active blobs (full stream decryption in certify mode!).
         required_refs = self._backend.active_blob_refs()
@@ -3823,7 +3835,16 @@ class ObjectSyncEngine:
                         if_none_match=before_etag,
                         max_bytes=S3_CONTROL_MAX_GET_BYTES,
                     )
-                    if recheck is None or not recheck.not_modified:
+                    # Some stores ignore If-None-Match and send the entire manifest.
+                    # Accept a 200 only for the same version AND the authenticated bytes.
+                    if recheck is None or (
+                        not recheck.not_modified
+                        and (
+                            recheck.etag != before_etag
+                            or self._crypto.sha256_hex(recheck.body)
+                            != manifest_hashes_before.get(entry.slot_id)
+                        )
+                    ):
                         remote_drifted = True
                         break
 

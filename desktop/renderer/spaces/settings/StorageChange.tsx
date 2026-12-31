@@ -151,6 +151,12 @@ export function StorageChange({
       </div>
     );
   }
+  function resetPlan() {
+    setPlan(undefined);
+    setChecked(false);
+    setRemove(false);
+    setConfirmDelete(false);
+  }
   async function prepare() {
     if (replace) {
       const value = { ...config };
@@ -178,7 +184,7 @@ export function StorageChange({
       confirmed: true,
       ...(disconnect ? {} : { recovery_key: plan.recovery_key ?? '' }),
       ...(remove ? { delete_previous: true, delete_confirmation: plan.change_id } : {}),
-    });
+    }, resetPlan);
     if (result) done();
   }
   if (confirmDelete)
@@ -272,15 +278,7 @@ export function StorageChange({
           )}
           {!remove && <p>保留旧云端数据。其他设备仍可访问旧库。</p>}
           <div className="os-end">
-            <button
-              onClick={() => {
-                setPlan(undefined);
-                setChecked(false);
-                setRemove(false);
-              }}
-            >
-              重新检查
-            </button>
+            <button onClick={resetPlan}>重新检查</button>
             <button
               className={disconnect ? 'danger' : 'primary'}
               disabled={!checked}

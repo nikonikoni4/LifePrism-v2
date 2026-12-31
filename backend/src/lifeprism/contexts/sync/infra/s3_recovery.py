@@ -47,7 +47,9 @@ class VerifiedRecovery:
 
     def save(self, vault: str, header: bytes, rk: bytes) -> None:
         path = self.store.path_for(vault, header)
-        tmp = path.with_suffix("." + secrets.token_hex(12) + ".tmp")
+        # Keep the atomic replacement in this directory without extending an
+        # already long vault-id + header-digest filename beyond Windows MAX_PATH.
+        tmp = path.with_name("." + secrets.token_hex(12) + ".tmp")
         context = self._context(vault, header)
         try:
             self.store.root.mkdir(exist_ok=True)

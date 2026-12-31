@@ -228,14 +228,16 @@ class S3Service:
         material = self.app.s3_key_store.load(st.key_ref)
         with self.client() as client:
             obj = client.get_object(VAULT_HEADER_REL_KEY, max_bytes=MAX_S3_CONTROL_BODY_BYTES)
-            if not obj or not material:
-                raise ValidationError("Missing vault", code="S3_VERIFY_FAILED")
+            if not obj:
+                raise ValidationError("Missing vault", code="S3_VAULT_MISSING")
+            if not material:
+                raise ValidationError("Missing keys", code="KEY_MATERIAL_MISSING")
             header = VaultHeader.from_bytes(obj.body)
             if (
                 header.vault_id != st.vault_id
                 or header.vault_admin_pubkey_bytes != material.admin_pubkey_32b
             ):
-                raise ValidationError("Wrong vault", code="S3_VERIFY_FAILED")
+                raise ValidationError("Wrong vault", code="S3_VAULT_MISMATCH")
             rk = supplied or access.read(st.vault_id, obj.body)
             try:
                 opened = self.crypto.unwrap_vault_keys(header, rk_16b=rk, passphrase=password)
@@ -244,7 +246,7 @@ class S3Service:
                     "Invalid key or passphrase", code="S3_UNLOCK_FAILED"
                 ) from None
             if opened.rdk != material.rdk_32b:
-                raise ValidationError("Wrong data key", code="S3_VERIFY_FAILED")
+                raise ValidationError("Wrong data key", code="S3_VAULT_MISMATCH")
             if supplied:
                 access.save(st.vault_id, obj.body, rk)
             if rotate:
@@ -258,7 +260,7 @@ class S3Service:
                 rk, _ = self.crypto.generate_recovery_key()
                 new = self.crypto.rewrap_vault(header, opened, rk, password)
                 if self.crypto.unwrap_vault_keys(new, rk_16b=rk, passphrase=password) != opened:
-                    raise ValidationError("New key mismatch", code="S3_VERIFY_FAILED")
+                    raise ValidationError("New key mismatch", code="S3_NEW_KEY_MISMATCH")
                 raw = new.to_canonical_bytes()
                 # Both sealed copies survive uncertain PUT outcomes. The remote header selects one.
                 access.save(st.vault_id, raw, rk)
@@ -532,7 +534,8 @@ class S3Service:
             st = a.s3_state_store.get_state()
             if not st:
                 raise ValidationError("Missing configuration", code="S3_NOT_CONFIGURED")
-            self.change = Change.prepare(a, st)
+            recovery = self.crypto.generate_recovery_key()[1] if b.write else None
+            self.change = Change.prepare(a, st, recovery)
             result = self.status()
             result.change_id = self.change.token
             result.cutoff = self.change.seq
@@ -555,12 +558,11 @@ class S3Service:
                             or cursor.applied_through_seq < cursor.observed_through_seq,
                         )
                     )
-            if b.write:
-                _, result.recovery_key = self.crypto.generate_recovery_key()
+            result.recovery_key = recovery
             return result
         if action in ("disconnect", "rebuild"):
             if not b.confirmed or not self.change:
-                raise ValidationError("Confirmation required", code="S3_CHANGE_STALE")
+                raise ValidationError("Confirmation required", code="S3_CHANGE_EXPIRED")
             self.change.apply(self, b, action == "rebuild")
         elif action in ("reveal", "rotate"):
             if action == "rotate" and not b.confirmed:

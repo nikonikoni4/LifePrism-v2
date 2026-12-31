@@ -257,7 +257,7 @@ export function ObjectStorage({
   const [feedback, setFeedback] = useState<{ area: Area; error?: string; success?: string }>();
   const clear = () => setFeedback(undefined);
   function runner(area: Area): StorageRun {
-    return async (action, data = {}) => {
+    return async (action, data = {}, onInvalidPlan) => {
       if (busy) return;
       setBusy(action);
       clear();
@@ -276,7 +276,9 @@ export function ObjectStorage({
           case 'rotate':
             break;
           case 'rebuild':
-            success = '新库已验证并启用。请返回「我的手机」重新授权。';
+            success = '新库已验证并启用。' +
+              (result.pending ? (result.auto ? '新增记录将自动补传。' : '新增记录待上传，请点击「立即同步」。') : '') +
+              '请返回「我的手机」重新授权。';
             break;
           case 'disconnect':
             success = '已解绑。你的本机记录、附件和手机配对已保留。';
@@ -299,7 +301,9 @@ export function ObjectStorage({
         await refresh();
         return result;
       } catch (e) {
-        if (message(e).includes('S3_CHANGE_CLEANUP')) setPage(undefined);
+        const reason = message(e);
+        if (reason.includes('S3_CHANGE_CLEANUP')) setPage(undefined);
+        if (/S3_CHANGE_(EXPIRED|STALE|EDITED|COPY_CHANGED)|S3_BINDING_CHANGED/.test(reason)) onInvalidPlan?.();
         setFeedback({ area, error: storageMessage(e) });
         await refresh().catch(() => undefined);
       } finally {

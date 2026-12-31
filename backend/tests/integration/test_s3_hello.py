@@ -110,6 +110,21 @@ def test_migrate_legacy_passkey_once(tmp_path: Path) -> None:
         assert all(rk not in file.read_bytes() for file in hello.root.iterdir())
 
 
+@pytest.mark.usefixtures("recovery_protection")
+def test_recovery_atomic_save_near_windows_path_limit(tmp_path: Path) -> None:
+    vault = secrets.token_hex(16)
+    header = b"test header"
+    width = len(str(HelloRecovery(tmp_path).path_for(vault, header)).encode("utf-16-le")) // 2
+    root = tmp_path / ("x" * max(1, 249 - width))
+    root.mkdir()
+    store = HelloRecovery(root)
+    rk = secrets.token_bytes(16)
+    with patch("lifeprism.contexts.sync.infra.s3_recovery.verify_user"):
+        store.unlock().save(vault, header, rk)
+        assert store.unlock().read(vault, header) == rk
+    assert not list(store.root.glob("*.tmp"))
+
+
 def test_local_verification_never_creates_a_passkey(tmp_path: Path) -> None:
     hello = HelloRecovery(tmp_path)
     with (

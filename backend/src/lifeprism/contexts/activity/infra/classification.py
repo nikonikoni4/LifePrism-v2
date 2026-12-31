@@ -416,6 +416,28 @@ class ClassificationRepository:
         return failures
 
 
+def is_automatic_classification_change(
+    conn: sqlite3.Connection, row: SyncRow, since_seq: int
+) -> bool:
+    """Recognize background classification writes after a frozen backup."""
+    if row.table == "activity_categories":
+        # The first automatic classification can seed the default taxonomy.
+        return _is_intact_category_placeholder(conn, row)
+    if row.table != "activity_labels" or row.payload.get("source") not in ("model", "cache"):
+        return False
+    if not row.is_deleted:
+        return True
+    # A live window checkpoint invalidates the previous automatic label.
+    return (
+        conn.execute(
+            """SELECT 1 FROM window_activity WHERE id=? AND deleted_at IS NULL
+           AND sync_seq>? AND received_from_peer IS NULL""",
+            (row.pk, since_seq),
+        ).fetchone()
+        is not None
+    )
+
+
 def _is_intact_category_placeholder(conn: sqlite3.Connection, local: SyncRow) -> bool:
     if local.is_deleted:
         return False

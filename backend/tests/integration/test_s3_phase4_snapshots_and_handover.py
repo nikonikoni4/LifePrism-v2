@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import threading
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -2563,6 +2563,10 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path, complete: bool) 
 @pytest.mark.parametrize("delete", [False, True])
 @pytest.mark.usefixtures("recovery_protection")
 def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
+    from lifeprism.contexts.activity.application import Segment
+    from lifeprism.contexts.activity.domain import Window
+    from lifeprism.contexts.activity.domain.classification import Label
+    from lifeprism.contexts.activity.infra.classification import ClassificationRepository
     from lifeprism.infra.windows_consent import verify_user
     from lifeprism.s3_service import S3Input, S3Service
 
@@ -2605,6 +2609,15 @@ def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
             mime_type="image/png",
             data=b"test-media",
         )
+
+        def record_window(key: str | None = None, *, ended: bool = False) -> str:
+            start = app.db.clock.now_utc() - timedelta(seconds=90 if ended else 0)
+            key = key or new_uuid7()
+            app.activity_repository.save(
+                Segment(key, Window("Code.exe", "main.py"), start, start + timedelta(seconds=15))
+            )
+            return key
+
         previous = stores[cfg.prefix].objects.copy()
         assert old.enabled
         with pytest.raises(ValidationError, match="Confirmation"):
@@ -2617,6 +2630,21 @@ def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
             request = S3Input.model_validate(
                 dict(change_id=plan.change_id, confirmed=True, recovery_key=plan.recovery_key)
             )
+            assert service.change
+            valid = service.change
+            for stale, code in [
+                (replace(valid, expires=0), "S3_CHANGE_EXPIRED"),
+                (replace(valid, token="0" * 48), "S3_CHANGE_EXPIRED"),
+                (replace(valid, revision=valid.revision + 1), "S3_BINDING_CHANGED"),
+                (replace(valid, vault="another"), "S3_BINDING_CHANGED"),
+            ]:
+                with (
+                    patch.object(service, "change", stale),
+                    pytest.raises(ValidationError) as problem,
+                ):
+                    service.execute("rebuild", request)
+                assert problem.value.code == code
+            hello.assert_not_called()
             with (
                 patch("lifeprism.infra.windows_consent._consent", side_effect=[0, 6]),
                 patch("lifeprism.contexts.sync.infra.s3_recovery.verify_user", wraps=verify_user),
@@ -2648,13 +2676,15 @@ def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
 
                 def concurrent_edit(receipt: PreMergeSafetyBackupReceipt, root: Path) -> None:
                     restore(receipt, root)
+                    record_window()
                     _save_diary(app, "2026-12-29", "during migration")
 
                 with (
                     patch.object(app.safety_backup, "restore", side_effect=concurrent_edit),
-                    pytest.raises(ValidationError, match="Local changes"),
+                    pytest.raises(ValidationError, match="Local changes") as edited,
                 ):
                     service.execute("rebuild", request)
+                assert edited.value.code == "S3_CHANGE_EDITED"
                 assert service.status().location == old.location
                 assert app.diary_service.get_diary_snapshot("2026-12-29").resource_state != "absent"
                 plan = service.execute("prepare-change", S3Input(write=True))
@@ -2671,18 +2701,74 @@ def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
                         recovery_key=plan.recovery_key,
                     )
                 )
-            fresh = service.execute("rebuild", request)
+            # Background sampling before confirmation, during Windows Hello, and after backup.
+            original = app.s3_state_store.get_state()
+            assert original
+            assert original.vault_id
+            record_window()
+            hello.side_effect = record_window
+            restore_copy = app.safety_backup.restore
+            late: list[str] = []
+
+            def background_write(receipt: PreMergeSafetyBackupReceipt, root: Path) -> None:
+                restore_copy(receipt, root)
+                assert receipt.frozen_sync_seq == app.db.current_sync_seq()
+                if not delete:
+                    late.append(record_window(ended=True))
+                    labels = ClassificationRepository(app.db)
+                    config = app.classification.state().config
+                    config.enabled = True
+                    batch = labels.take(config)
+                    assert [item.id for item in batch.items] == late
+                    labels.finish(batch, {late[0]: Label("cat-work", None)}, 60)
+                    # A new checkpoint invalidates the automatic label in the same transaction.
+                    record_window(late[0])
+
+            with patch.object(app.safety_backup, "restore", side_effect=background_write):
+                fresh = service.execute("rebuild", request)
+            hello.side_effect = None
+            state = app.s3_state_store.get_state()
+            assert state
+            assert state.vault_id
+            assert state.vault_id != original.vault_id
+            assert not app.sync_outbox.list_pending("s3:" + original.vault_id)
+            entries = app.sync_outbox.list_pending("s3:" + state.vault_id)
+            samples = [row for row in entries if row.table_name != "activity_categories"]
+            assert [row.pk for row in samples] == late * 2
+            if late:
+                assert [row.table_name for row in samples] == ["window_activity", "activity_labels"]
+                assert samples[0].priority == "background_activity"
+                # First-time automatic classification also creates unedited default categories.
+                with app.db.read() as conn:
+                    categories = {r[0] for r in conn.execute("SELECT id FROM activity_categories")}
+                assert categories
+                assert {
+                    row.pk for row in entries if row.table_name == "activity_categories"
+                } == categories
+            else:
+                assert not entries
             assert fresh.location
             if delete:
                 assert fresh.location.bucket == "different-bucket"
             assert fresh.enabled
             assert fresh.location.prefix != cfg.prefix
-            assert fresh.backup == "backup_complete"
-            assert fresh.pending == 0
+            assert fresh.backup == ("metadata_published" if late else "backup_complete")
+            assert fresh.pending == len(entries)
             assert stores[cfg.prefix].objects == previous
             assert app.blob_store.path_for(attachment.sha256).is_file()
             assert service.execute("reveal", S3Input()).recovery_key == plan.recovery_key
-            assert service.execute("sync", S3Input()).enabled
+            if late:
+                now = app.auto_sync.clock()
+                with patch.object(app.auto_sync, "clock", return_value=now) as clock:
+                    service.poll()
+                    clock.return_value = now + 901
+                    service.poll()
+                synced = service.status()
+            else:
+                synced = service.execute("sync", S3Input())
+            assert synced.enabled
+            assert not synced.pending
+            assert synced.pushed == app.db.current_sync_seq()
             rotated = service.execute("rotate", S3Input(confirmed=True))
             assert rotated.recovery_key
             assert rotated.recovery_key != plan.recovery_key
@@ -2718,6 +2804,7 @@ def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
                     service.execute("disconnect", disconnect)
                 assert not new_store.delete_calls
                 new_store.objects.pop("devices/other/manifest.lpe")
+            record_window()
             lost = service.execute("disconnect", disconnect)
             assert "another-project/notes" in new_store.objects
             assert ("vault.json" in new_store.objects) != delete

@@ -81,7 +81,7 @@ class SafetyBackup:
             files[rel.as_posix()] = sha
             entries.append(dict(partition=part, sha256=sha, size_bytes=size))
         for subtree, pattern in self.mutable:
-            for src in (self.data / subtree).rglob(pattern):
+            for src in (self.data / subtree).glob(pattern):
                 safe_file(self.data, src)
                 rel = src.relative_to(self.data)
                 dest = folder / rel

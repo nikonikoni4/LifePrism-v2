@@ -20,6 +20,8 @@ function mountSync(
   options?: {
     vaultReady?: boolean;
     recoverySaved?: boolean;
+    changeError?: string;
+    autoAfterRebuild?: boolean;
     probeOverride?: () => unknown;
     peersOverride?: () => unknown;
     syncRequestOverride?: (kind: 'requestSync' | 'syncRequestStatus' | 'cancelSyncRequest') => unknown;
@@ -33,10 +35,12 @@ function mountSync(
     const cmd = settingsCommand.parse(raw);
     if (cmd.kind === 's3') {
       if (cmd.action === 'channel') preferLan = !!cmd.data.prefer_lan;
+      if (cmd.action === 'rebuild' && options?.changeError) throw new Error(options.changeError);
       if (cmd.action === 'lan-config-transfer') pending = [cmd];
       if (cmd.action === 'revoke-transfer') pending = [];
       return {
         prefer_lan: preferLan,
+        ...(cmd.action === 'prepare-change' ? { change_id: 'a'.repeat(48), recovery_key: 'LP2-example' } : {}),
         recovery_saved: options?.recoverySaved,
         pending_transfers: pending.map((item) =>
           item.kind === 's3' ? { ...item.data, expires_at_ms: Date.now() + 120000 } : null,
@@ -47,7 +51,8 @@ function mountSync(
         probe_mode: 'protected',
         freeze: 'none',
         restore: 'none',
-        pending: 0,
+        pending: cmd.action === 'rebuild' && options?.autoAfterRebuild !== undefined ? 2 : 0,
+        auto: options?.autoAfterRebuild ?? true,
         pushed: 0,
       };
     }
@@ -585,4 +590,57 @@ it('keeps the invitation unsent when the owner cancels Windows Hello', async () 
   expect(await screen.findByText(/已取消 Windows Hello 验证/)).toBeVisible();
   expect(screen.queryByText(/等待手机领取/)).toBeNull();
   expect(screen.getByText('确认授权')).toBeEnabled();
+});
+
+it.each([
+  ['S3_CHANGE_EXPIRED', /确认已失效/],
+  ['S3_CHANGE_STALE', /本次确认与所选操作或密钥不一致/],
+  ['S3_CHANGE_COPY_CHANGED', /本机备份与迁移副本不一致/],
+  ['S3_CHANGE_EDITED', /备份后有新的编辑/],
+  ['S3_BINDING_CHANGED', /绑定已更改/],
+] as const)('clears obsolete storage confirmation after %s', async (changeError, feedback) => {
+  mountSync(true, { vaultReady: true, changeError });
+  fireEvent.click(await screen.findByText('授权云端同步'));
+  fireEvent.click(screen.getByText('密钥丢失，用本机数据重建'));
+  fireEvent.click(await screen.findByText('检查本机数据'));
+  fireEvent.click(await screen.findByLabelText(/我已确认本机记录完整/));
+  fireEvent.click(screen.getByText('验证并开始迁移'));
+  expect(await screen.findByText(feedback)).toBeVisible();
+  expect(screen.queryByText('LP2-example')).toBeNull();
+  expect(screen.getByText('检查本机数据')).toBeEnabled();
+  fireEvent.click(screen.getByText('检查本机数据'));
+  expect(await screen.findByText('验证并开始迁移')).toBeDisabled();
+});
+
+it.each([
+  ['S3_CHANGE_REMOTE_CHANGED', /云端清单.*变化/],
+  ['S3_CHANGE_HISTORY', /云端记录.*校验/],
+  ['S3_CHANGE_BLOBS', /云端附件.*校验/],
+  ['S3_KEY_SAVE_FAILED', /本机.*设备密钥/],
+  ['S3_VAULT_MISSING', /找不到云端密钥文件/],
+] as const)('reports the failed rebuild step and keeps the same recovery key for retry after %s', async (changeError, feedback) => {
+  mountSync(true, { vaultReady: true, changeError });
+  fireEvent.click(await screen.findByText('授权云端同步'));
+  fireEvent.click(screen.getByText('密钥丢失，用本机数据重建'));
+  fireEvent.click(await screen.findByText('检查本机数据'));
+  fireEvent.click(await screen.findByLabelText(/我已确认本机记录完整/));
+  fireEvent.click(screen.getByText('验证并开始迁移'));
+  expect(await screen.findByText(feedback)).toBeVisible();
+  expect(screen.getByText('LP2-example')).toBeVisible();
+  expect(screen.getByText('验证并开始迁移')).toBeEnabled();
+  expect(screen.queryByText(/未能核实云端数据和密钥/)).toBeNull();
+});
+
+it.each([
+  [true, /新增记录将自动补传/],
+  [false, /新增记录待上传.*立即同步/],
+] as const)('explains pending uploads after rebuild with automatic sync %s', async (autoAfterRebuild, text) => {
+  mountSync(true, { vaultReady: true, autoAfterRebuild });
+  fireEvent.click(await screen.findByText('授权云端同步'));
+  fireEvent.click(screen.getByText('密钥丢失，用本机数据重建'));
+  fireEvent.click(await screen.findByText('检查本机数据'));
+  fireEvent.click(await screen.findByLabelText(/我已确认本机记录完整/));
+  fireEvent.click(screen.getByText('验证并开始迁移'));
+  expect(await screen.findByText(text)).toHaveTextContent(/我的手机.*重新授权/);
+  expect(screen.queryByText('LP2-example')).toBeNull();
 });
