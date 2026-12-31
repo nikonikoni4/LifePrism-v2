@@ -10,8 +10,7 @@ function resolveStatus(ctrl: ReturnType<typeof useSyncControl>): {
   label: string;
   detail: string;
 } {
-  const { hostData, hasPairedPeers, onlinePeers, notice, testing, probe, waitState, peerTimedOut } =
-    ctrl;
+  const { hostData, hasPairedPeers, onlinePeers, notice, testing, probe, waitState, peerTimedOut } = ctrl;
 
   if (!hostData?.enabled) {
     return {
@@ -79,7 +78,13 @@ export function SyncHomeCard({ widget, frame, nav }: CardProps) {
   return frame({
     name: '设备同步',
     target: { targetId: 'settings.home', params: { tab: 'sync' } },
-    children: <SyncHomeBody ctrl={ctrl} wide={wide} openSync={() => nav.pushTarget({ targetId: 'settings.home', params: { tab: 'sync' } })} />,
+    children: (
+      <SyncHomeBody
+        ctrl={ctrl}
+        wide={wide}
+        openSync={() => nav.pushTarget({ targetId: 'settings.home', params: { tab: 'sync' } })}
+      />
+    ),
   });
 }
 
@@ -95,14 +100,30 @@ function SyncHomeBody({
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState('');
   const s3 = ctrl.storage.data;
-  if (s3?.enabled) {
-    return <div><p>对象存储 · 待发布 {s3.pending}</p>
-      <button className="lp-pill lp-primary" disabled={busy} onClick={() => {
-        setBusy(true);
-        void requestSettings({kind:'s3', action:'sync', data:{}})
-          .then(() => {setResult('同步完成'); void ctrl.storage.refetch();})
-          .catch(() => setResult('未能同步，请检查设置')).finally(() => setBusy(false));
-      }}>{busy ? '同步中…' : '立即同步'}</button><p>{result}</p></div>;
+  if (ctrl.storage.isLoading) return <Loading failed={false} retry={ctrl.storage.refetch} />;
+  if (s3?.enabled && !s3.prefer_lan) {
+    return (
+      <div>
+        <p>对象存储 · 待发布 {s3.pending}</p>
+        <button
+          className="lp-pill lp-primary"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            void requestSettings({ kind: 's3', action: 'sync', data: {} })
+              .then((result) => {
+                setResult(result.writable ? '同步完成' : '已拉取云端更新');
+                void ctrl.storage.refetch();
+              })
+              .catch(() => setResult('未能同步，请检查设置'))
+              .finally(() => setBusy(false));
+          }}
+        >
+          {busy ? '同步中…' : s3.writable ? '立即同步' : '仅拉取更新'}
+        </button>
+        <p>{result}</p>
+      </div>
+    );
   }
   if (!ctrl.host.data && !ctrl.host.isError) {
     return <Loading failed={false} retry={ctrl.host.refetch} />;
@@ -113,31 +134,30 @@ function SyncHomeBody({
 
   const status = resolveStatus(ctrl);
   const tone = status.tone === 'error' ? 'warn' : status.tone;
-  const canSync = Boolean(
-    ctrl.hostData?.enabled && ctrl.hasPairedPeers && !ctrl.testing && !ctrl.waitState,
-  );
+  const canSync = Boolean(ctrl.hostData?.enabled && ctrl.hasPairedPeers && !ctrl.testing && !ctrl.waitState);
   const recentEvents = (ctrl.history.data?.events ?? []).slice(0, 3);
 
-  const primaryAction = !ctrl.hostData?.enabled || !ctrl.hasPairedPeers ? (
-    <button className="lp-pill lp-primary" onClick={openSync}>
-      <RefreshCw className="lp-i" />
-      {ctrl.hostData?.enabled ? '扫码配对' : '前往开启'}
-    </button>
-  ) : ctrl.notice?.action ? (
-    <button className="lp-pill lp-sync-cancel" onClick={() => void ctrl.handleCancelSync()}>
-      <X className="lp-i" />
-      {ctrl.notice.action}
-    </button>
-  ) : (
-    <button
-      className="lp-pill lp-primary"
-      disabled={!canSync || ctrl.isSyncInFlight}
-      onClick={() => void ctrl.handleRequestSync()}
-    >
-      <RefreshCw className="lp-i" />
-      立即同步
-    </button>
-  );
+  const primaryAction =
+    !ctrl.hostData?.enabled || !ctrl.hasPairedPeers ? (
+      <button className="lp-pill lp-primary" onClick={openSync}>
+        <RefreshCw className="lp-i" />
+        {ctrl.hostData?.enabled ? '扫码配对' : '前往开启'}
+      </button>
+    ) : ctrl.notice?.action ? (
+      <button className="lp-pill lp-sync-cancel" onClick={() => void ctrl.handleCancelSync()}>
+        <X className="lp-i" />
+        {ctrl.notice.action}
+      </button>
+    ) : (
+      <button
+        className="lp-pill lp-primary"
+        disabled={!canSync || ctrl.isSyncInFlight}
+        onClick={() => void ctrl.handleRequestSync()}
+      >
+        <RefreshCw className="lp-i" />
+        立即同步
+      </button>
+    );
 
   const secondaryAction = ctrl.waitState ? (
     <button className="lp-pill" onClick={ctrl.stopPeerWait}>
@@ -160,9 +180,7 @@ function SyncHomeBody({
       <div className="lp-sync-main">
         <div className="lp-sync-status">
           <i className={'lp-sync-dot ' + tone} aria-hidden="true" />
-          <strong className={tone === 'ok' || tone === 'warn' ? tone : ''}>
-            {status.label}
-          </strong>
+          <strong className={tone === 'ok' || tone === 'warn' ? tone : ''}>{status.label}</strong>
         </div>
         <p className="lp-sync-detail">{ctrl.problem || status.detail}</p>
         <div className="lp-sync-actions">
@@ -184,9 +202,7 @@ function SyncHomeBody({
                   <span className="lp-sync-ev-name">
                     {ev.device} · {ev.operation === 'pull' ? '拉取' : '推送'}
                   </span>
-                  <span className={ev.status >= 200 && ev.status < 300 ? 'ok' : 'warn'}>
-                    {clock(ev.at)}
-                  </span>
+                  <span className={ev.status >= 200 && ev.status < 300 ? 'ok' : 'warn'}>{clock(ev.at)}</span>
                 </li>
               ))}
             </ul>

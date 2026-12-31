@@ -7,6 +7,38 @@
   .sync-peer-buttons {
     justify-content: flex-end;
   }
+  .os-options {
+    display: grid;
+    border-top: 1px solid var(--line);
+  }
+  .os-panel .os-options button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+    padding: 15px 0;
+    border-radius: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .os-options span {
+    flex: 1;
+  }
+  .os-options small {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .os-consent {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .os-consent input {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--blue);
+  }
   .os-panel {
     container: storage / inline-size;
     padding: 22px 24px 0;
@@ -195,7 +227,14 @@
   .os-panel input::placeholder {
     color: #8492a7;
   }
+  .os-key {
+    display: grid;
+    gap: 12px;
+    min-width: 0;
+  }
   .os-key code {
+    overflow-wrap: anywhere;
+    white-space: normal;
     border: 1px dashed #aac1e6;
     border-radius: 10px;
     padding: 16px;

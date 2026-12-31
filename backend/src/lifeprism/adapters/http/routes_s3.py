@@ -48,6 +48,12 @@ for operation in [
     "revoke-transfer",
     "pre-merge-backup",
     "restore-backup",
+    "prepare-change",
+    "disconnect",
+    "rebuild",
+    "rotate",
+    "reveal",
+    "channel",
     "auto",
 ]:
     register(operation)

@@ -1276,6 +1276,15 @@ class BotocoreS3Client(ObjectStorePort):
             next_continuation_token=next_token if is_truncated else None,
         )
 
+    def delete_if_unchanged(self, rel_key: str, etag: str) -> None:
+        """Explicit removal only. Never fall back to an unconditional delete."""
+        try:
+            self._client.delete_object(
+                Bucket=self._config.bucket, Key=self._config.full_key(rel_key), IfMatch=etag
+            )
+        except Exception as exc:
+            self._map_exception(exc, is_write=True)
+
     @override
     def delete_object(self, rel_key: str) -> None:
         full_key = self._config.full_key(rel_key)

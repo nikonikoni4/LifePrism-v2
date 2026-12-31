@@ -897,6 +897,7 @@ def test_limited_storage_still_checks_existing_objects_and_syncs(
         with AppContainer.build(Settings.for_testing(tmp_path)) as app:
             app.s3_state_store.configure_bucket(cfg)
             service = S3Service(app)
+            monkeypatch.setattr(service.hello, "unlock", lambda: bytes(32))
             monkeypatch.setattr(service, "connection", lambda: (cfg, _test_creds()))
             probe = service.execute("probe", S3Input())
             assert probe.writable

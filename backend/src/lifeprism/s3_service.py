@@ -10,6 +10,7 @@ import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
@@ -19,10 +20,14 @@ from lifeprism.adapters.sync.s3_crypto import CryptographySyncCryptoAdapter
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.sync.application.object_engine import ObjectSyncEngine
 from lifeprism.contexts.sync.domain.s3_models import (
+    MAX_S3_CONTROL_BODY_BYTES,
+    VAULT_HEADER_REL_KEY,
     DeviceRetirementTicket,
     S3CapabilityReport,
     S3Config,
     S3Credentials,
+    S3CryptoError,
+    VaultHeader,
 )
 from lifeprism.contexts.sync.domain.s3_wal import (
     PreMergeSafetyBackupReceipt,
@@ -30,7 +35,9 @@ from lifeprism.contexts.sync.domain.s3_wal import (
     compute_bucket_fingerprint,
 )
 from lifeprism.contexts.sync.infra.s3_keystore import protect_connection, unprotect_connection
+from lifeprism.infra.s3_hello import HelloRecovery
 from lifeprism.infra.s3_transfer import S3Delivery, S3Offer, denied
+from lifeprism.s3_change import Change
 from lifeprism.shared import DomainError, InstanceId, ValidationError
 
 
@@ -49,6 +56,11 @@ class S3Input(BaseModel):
     credentials: bool = False
     decryption: bool = False
     write: bool = False
+    prefer_lan: bool | None = None
+    delete_previous: bool = False
+    delete_confirmation: str = Field(default="", pattern="^([a-f0-9]{48})?$")
+    confirmed: bool = False
+    change_id: str = Field(default="", pattern="^([a-f0-9]{48})?$")
     auto: bool = True
     backup_id: str = Field(default="", pattern="^([a-f0-9]{32})?$")
 
@@ -132,7 +144,19 @@ class PendingS3Transfer(BaseModel):
     expires_at_ms: int
 
 
+class DeviceProgress(BaseModel):
+    name: str
+    checked_at: str | None = Field(json_schema_extra={"format": "date-time"})
+    pending: bool
+
+
 class S3Result(BaseModel):
+    recovery_saved: bool = False
+    change_id: str | None = None
+    cutoff: int | None = None
+    devices: list[DeviceProgress] = Field(default_factory=list[DeviceProgress])
+
+    authorized_devices: list[str] = Field(default_factory=list[str])
     pending_transfers: list[PendingS3Transfer] = Field(default_factory=list[PendingS3Transfer])
     location: S3Location | None = None
     state: str
@@ -140,6 +164,7 @@ class S3Result(BaseModel):
     restore: str
     freeze: str
     paused: bool
+    prefer_lan: bool = False
     auto: bool
     enabled: bool
     writable: bool
@@ -160,9 +185,98 @@ class S3Service:
     def __init__(self, app: AppContainer) -> None:
         self.app = app
         self.crypto = CryptographySyncCryptoAdapter()
-        self.path = app.settings.paths.data_dir / ".s3-connection.dpapi"
+        self.change: Change | None = None
+        self.hello = HelloRecovery(app.settings.paths.data_dir)
+        self.lan_selected = self.path.with_name(".s3-prefer-lan")
         self.disabled = self.path.with_name(".s3-auto-disabled")
         self.lock = threading.RLock()
+
+    def connection_path(self, name: str) -> Path:
+        return self.app.settings.paths.data_dir / (".s3-connection-" + name + ".dpapi")
+
+    @property
+    def path(self) -> Path:
+        with self.app.db.read() as conn:
+            name = self.app.s3_state_store.get_local_meta_in_tx(conn, "s3_connection_id")
+        if name and len(name) == 32 and all(c in "0123456789abcdef" for c in name):
+            return self.connection_path(name)
+        return self.app.settings.paths.data_dir / ".s3-connection.dpapi"
+
+    @staticmethod
+    def encode(cfg: S3Config, creds: S3Credentials) -> bytes:
+        return protect_connection(
+            json.dumps(dict(config=asdict(cfg), credentials=asdict(creds))).encode()
+        )
+
+    def bind_recovery(
+        self,
+        key: bytes,
+        supplied: bytes | None,
+        password: str | None,
+        *,
+        hello: HelloRecovery | None = None,
+        rotate: bool = False,
+    ) -> bytes:
+        st = self.app.s3_state_store.get_state()
+        if (
+            not st
+            or not st.vault_id
+            or not st.key_ref
+            or not st.local_slot_id
+            or st.local_role != "windows_primary"
+        ):
+            raise ValidationError("Primary required", code="S3_CHANGE_PRIMARY")
+        material = self.app.s3_key_store.load(st.key_ref)
+        store = hello or self.hello
+        with self.client() as client:
+            obj = client.get_object(VAULT_HEADER_REL_KEY, max_bytes=MAX_S3_CONTROL_BODY_BYTES)
+            if not obj or not material:
+                raise ValidationError("Missing vault", code="S3_VERIFY_FAILED")
+            header = VaultHeader.from_bytes(obj.body)
+            if (
+                header.vault_id != st.vault_id
+                or header.vault_admin_pubkey_bytes != material.admin_pubkey_32b
+            ):
+                raise ValidationError("Wrong vault", code="S3_VERIFY_FAILED")
+            rk = supplied or store.read(st.vault_id, obj.body, key)
+            try:
+                opened = self.crypto.unwrap_vault_keys(header, rk_16b=rk, passphrase=password)
+            except S3CryptoError:
+                raise ValidationError(
+                    "Invalid key or passphrase", code="S3_UNLOCK_FAILED"
+                ) from None
+            if opened.rdk != material.rdk_32b:
+                raise ValidationError("Wrong data key", code="S3_VERIFY_FAILED")
+            if supplied:
+                store.save(st.vault_id, obj.body, key, rk)
+            if rotate:
+                if (
+                    not obj.etag
+                    or st.remote_halt_reason
+                    or st.handover_freeze_state != "none"
+                    or st.read_only_restore_only
+                ):
+                    raise ValidationError("Cannot rotate", code="S3_CHANGE_BUSY")
+                rk, _ = self.crypto.generate_recovery_key()
+                new = self.crypto.rewrap_vault(header, opened, rk, password)
+                if self.crypto.unwrap_vault_keys(new, rk_16b=rk, passphrase=password) != opened:
+                    raise ValidationError("New key mismatch", code="S3_VERIFY_FAILED")
+                raw = new.to_canonical_bytes()
+                # Both sealed copies survive uncertain PUT outcomes. The remote header selects one.
+                store.save(st.vault_id, raw, key, rk)
+                try:
+                    client.put_object(VAULT_HEADER_REL_KEY, raw, if_match=obj.etag)
+                    current = client.get_object(
+                        VAULT_HEADER_REL_KEY, max_bytes=MAX_S3_CONTROL_BODY_BYTES
+                    )
+                    if not current or current.body != raw:
+                        raise ValidationError("Readback mismatch")
+                except Exception:
+                    raise ValidationError(
+                        "Check active header", code="S3_ROTATION_UNKNOWN"
+                    ) from None
+                store.forget(st.vault_id, keep=raw)
+            return rk
 
     def connection(self) -> tuple[S3Config, S3Credentials]:
         if not self.path.is_file():
@@ -222,7 +336,16 @@ class S3Service:
         )
         report = _current_probe(st)
         issues = _probe_issues(report) if report else []
+        cp = app.s3_state_store.get_roster_checkpoint(st.vault_id) if st and st.vault_id else None
         return S3Result(
+            recovery_saved=bool(st and st.vault_id and self.hello.present(st.vault_id)),
+            authorized_devices=[
+                str(entry.instance_id)
+                for entry in cp[0].verified_roster.devices
+                if entry.status == "active" and entry.instance_id != app.instance_id
+            ]
+            if cp
+            else [],
             pending_transfers=[
                 PendingS3Transfer(
                     peer_id=offer.peer_id,
@@ -249,6 +372,7 @@ class S3Service:
             restore=restore.phase if restore else "none",
             freeze=st.handover_freeze_state if st else "none",
             paused=app.auto_sync.paused,
+            prefer_lan=self.lan_selected.exists(),
             auto=not self.disabled.exists(),
             enabled=bool(st and st.init_state == "READY" and self.path.exists()),
             writable=bool(st and not st.read_only_restore_only),
@@ -271,6 +395,9 @@ class S3Service:
         ):
             return
         with self.lock:
+            # Recheck inside the lock so switching channels drains a running poll.
+            if self.lan_selected.exists() or self.disabled.exists():
+                return
             st = a.s3_state_store.get_state()
             if (
                 not st
@@ -318,6 +445,7 @@ class S3Service:
             raise denied()
         recovery_text = body.recovery_key.get_secret_value().strip()
         write_requested = body.decryption and (body.write or bool(recovery_text))
+        unlock = self.hello.unlock()
         offer = S3Offer(
             grant_id=secrets.token_hex(24),
             peer_id=peer.peer_id,
@@ -333,8 +461,16 @@ class S3Service:
             decryption=body.decryption,
             write=write_requested,
         )
-        recovery = self.crypto.parse_recovery_key(recovery_text) if write_requested else None
         password = body.passphrase.get_secret_value() or None if write_requested else None
+        recovery = (
+            self.bind_recovery(
+                unlock,
+                self.crypto.parse_recovery_key(recovery_text) if recovery_text else None,
+                password,
+            )
+            if write_requested
+            else None
+        )
 
         def deliver(public: bytes) -> S3Delivery:
             with self.lock:
@@ -394,10 +530,65 @@ class S3Service:
         if action == "recovery-key":
             _, formatted = self.crypto.generate_recovery_key()
             return self.status().model_copy(update={"recovery_key": formatted})
-        if action == "revoke-transfer":
+        if action == "prepare-change":
+            st = a.s3_state_store.get_state()
+            if not st:
+                raise ValidationError("Missing configuration", code="S3_NOT_CONFIGURED")
+            self.change = Change.prepare(a, st)
+            result = self.status()
+            result.change_id = self.change.token
+            result.cutoff = self.change.seq
+            if st.vault_id:
+                cursors = {
+                    c.instance_id: c for c in a.s3_state_store.list_device_cursors(st.vault_id)
+                }
+                paired = {
+                    p.peer_instance_id: p.display_name for p in a.pairing_service.list_peers()
+                }
+                for instance in result.authorized_devices:
+                    cursor = cursors.get(InstanceId(instance))
+                    result.devices.append(
+                        DeviceProgress(
+                            name=paired.get(InstanceId(instance))
+                            or (cursor.device_name_cached if cursor else None)
+                            or instance,
+                            checked_at=str(cursor.updated_at) if cursor else None,
+                            pending=not cursor
+                            or cursor.applied_through_seq < cursor.observed_through_seq,
+                        )
+                    )
+            if b.write:
+                _, result.recovery_key = self.crypto.generate_recovery_key()
+            return result
+        if action in ("disconnect", "rebuild"):
+            if not b.confirmed or not self.change:
+                raise ValidationError("Confirmation required", code="S3_CHANGE_STALE")
+            self.change.apply(self, b, action == "rebuild")
+        elif action in ("reveal", "rotate"):
+            if action == "rotate" and not b.confirmed:
+                raise ValidationError("Confirmation required", code="S3_CHANGE_STALE")
+            supplied = b.recovery_key.get_secret_value().strip()
+            with a.sync_coordinator.s3_lease("storage-key"):
+                recovery = self.bind_recovery(
+                    self.hello.unlock(),
+                    self.crypto.parse_recovery_key(supplied) if supplied else None,
+                    b.passphrase.get_secret_value() or None,
+                    rotate=action == "rotate",
+                )
+            return self.status().model_copy(
+                update={"recovery_key": self.crypto.format_recovery_key(recovery)}
+            )
+        elif action == "revoke-transfer":
             a.s3_transfers.forget(b.peer_id)
         elif action == "lan-config-transfer":
             self.authorize(b)
+        elif action == "channel":
+            if b.prefer_lan is None or not self.status().enabled:
+                raise ValidationError("Select a channel after setup", code="S3_NOT_CONFIGURED")
+            if b.prefer_lan:
+                self.lan_selected.touch()
+            else:
+                self.lan_selected.unlink(missing_ok=True)
         elif action == "auto":
             if b.auto:
                 self.disabled.unlink(missing_ok=True)
@@ -414,9 +605,7 @@ class S3Service:
                 config_revision=st.config_revision + 1 if st else 1,
             )
             creds = S3Credentials(b.access_key.get_secret_value(), b.secret_key.get_secret_value())
-            encrypted = protect_connection(
-                json.dumps(dict(config=asdict(cfg), credentials=asdict(creds))).encode()
-            )
+            encrypted = self.encode(cfg, creds)
             tmp = self.path.with_suffix(".tmp")
             tmp.write_bytes(encrypted)
             a.s3_state_store.configure_bucket(cfg)
@@ -436,6 +625,8 @@ class S3Service:
                 raise ValidationError("Invalid receipt")
             a.safety_backup.restore(receipt, root / ("restored-" + b.backup_id))
         elif action == "sync":
+            if self.lan_selected.exists():
+                raise ValidationError("LAN selected", code="S3_LAN_SELECTED")
             # Manual attempts may bypass backoff, but only success clears it.
             with self.engine() as engine:
                 report = engine.sync_once()
@@ -444,15 +635,41 @@ class S3Service:
             a.auto_sync.reset()
             password = b.passphrase.get_secret_value() or None
 
-            def rk() -> bytes:
-                return self.crypto.parse_recovery_key(b.recovery_key.get_secret_value())
+            management_key: bytes | None = None
 
+            def rk() -> bytes:
+                supplied = b.recovery_key.get_secret_value().strip()
+                if management_key is not None and action in ("retire-mobile", "cancel-retirement"):
+                    return self.bind_recovery(
+                        management_key,
+                        self.crypto.parse_recovery_key(supplied) if supplied else None,
+                        password,
+                    )
+                return self.crypto.parse_recovery_key(supplied)
+
+            if action in (
+                "prepare-retirement",
+                "cancel-retirement",
+                "retire-mobile",
+                "handover",
+                "resume-handover",
+                "emergency-handover",
+                "complete-retirement",
+            ):
+                management_key = self.hello.unlock()
             with self.engine() as engine:
                 if action == "probe":
                     engine.probe_and_record_capabilities(self.connection()[0])
                 elif action == "init":
                     supplied = rk() if b.recovery_key.get_secret_value() else None
+                    unlock = self.hello.unlock()
                     _, secret = engine.init_vault(passphrase=password, rk_16b=supplied)
+                    if supplied or secret:
+                        self.bind_recovery(
+                            unlock,
+                            supplied or self.crypto.parse_recovery_key(secret or ""),
+                            password,
+                        )
                     a.sync_coordinator.set_s3_enabled(True)
                     return self.status().model_copy(
                         update={"recovery_key": None if supplied else secret}

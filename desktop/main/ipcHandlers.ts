@@ -191,7 +191,14 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.SETTINGS, async (event, raw: unknown) => {
     authorizeSender(event, ['main']);
     const parsed = settingsCommand.safeParse(raw);
-    if (!parsed.success) throw new Error('设置参数无效，请检查名称、地址和数值范围');
+    if (!parsed.success) {
+      if(raw && typeof raw==='object' && 'kind' in raw && raw.kind==='s3'){
+        const field = parsed.error.issues[0]?.path.at(-1);
+        const label = field==='peer_id'?'配对设备编号':field==='recovery_key'?'恢复密钥':field==='passphrase'?'附加口令':field==='write'||field==='action'?'授权操作（请重启更新后的桌面端）':'请求参数';
+        throw new Error('对象存储未执行，'+label+'无效');
+      }
+      throw new Error('设置参数无效，请检查名称、地址和数值范围');
+    }
     const cmd = parsed.data;
     if (cmd.kind === 'shell') return deps.preferences.read();
     if (

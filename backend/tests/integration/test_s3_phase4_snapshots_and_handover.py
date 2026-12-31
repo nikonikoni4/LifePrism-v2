@@ -264,6 +264,11 @@ class FakeS3ObjectStore:
             ][:max_keys]
         return S3ListPage(objects=tuple(objs), next_continuation_token=None, is_truncated=False)
 
+    def delete_if_unchanged(self, rel_key: str, etag: str) -> None:
+        if self.objects[rel_key].etag != etag:
+            raise S3PreconditionFailedError("Wrong version")
+        self.delete_object(rel_key)
+
     def delete_object(self, rel_key: str) -> None:
         self.delete_calls.append(rel_key)
         with self._lock:
@@ -2366,8 +2371,11 @@ def test_phase4_mobile_retirement_wire_from_swift() -> None:
     )
 
 
-def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
+@pytest.mark.parametrize("complete", [False, True])
+def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path, complete: bool) -> None:
     """Real local/paired HTTP adapters and engine, isolated data, fake object storage."""
+    from lifeprism.s3_service import S3Service
+
     crypto = CryptographySyncCryptoAdapter()
     store = FakeS3ObjectStore()
     clock = _MutableClock()
@@ -2394,6 +2402,9 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
             return identifier
 
         with (
+            patch(
+                "lifeprism.s3_service.HelloRecovery.unlock", return_value=secrets.token_bytes(32)
+            ),
             patch("lifeprism.s3_service.BotocoreS3Client", return_value=store),
             patch("lifeprism.s3_service.protect_connection", side_effect=protect),
             patch("lifeprism.s3_service.unprotect_connection", side_effect=encrypted.__getitem__),
@@ -2432,6 +2443,18 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
             assert rk
             assert created.headers["cache-control"] == "no-store"
             assert rk not in pc.post(local + "status", json={}).text
+            assert created.json()["prefer_lan"] is False
+            assert pc.post(local + "channel", json={"prefer_lan": True}).json()["prefer_lan"]
+            status = pc.post(local + "status", json={}).json()
+            assert status["enabled"]
+            assert status["prefer_lan"]
+            assert pc.post(local + "sync", json={}).json()["detail"] == "S3_LAN_SELECTED"
+            with patch.object(app.s3_state_store, "get_state") as state:
+                S3Service(app).poll()
+                state.assert_not_called()
+            assert status["auto"]
+            assert pc.post(local + "channel", json={"prefer_lan": False}).status_code == 200
+            assert not pc.post(local + "status", json={}).json()["prefer_lan"]
             _save_diary(app, "2026-12-28", "sample")
             attachment = app.media_service.attach_bytes(
                 owner_type="diary",
@@ -2454,7 +2477,12 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
             authorized = pc.post(
                 local + "lan-config-transfer",
                 json=dict(
-                    peer_id=paired.peer.peer_id, credentials=False, decryption=True, recovery_key=rk
+                    peer_id=paired.peer.peer_id,
+                    credentials=complete,
+                    decryption=True,
+                    write=complete,
+                    recovery_key="" if complete else rk,
+                    passphrase="",
                 ),
             )
             assert authorized.status_code == 200, authorized.text
@@ -2471,9 +2499,16 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
             delivery = client.post(lan + "claim", json=proof)
             assert delivery.status_code == 200, delivery.text
             assert rk not in delivery.text
-            assert sample not in delivery.text
+            if complete:
+                assert delivery.json()["access_key_id"] == "fixture"
+                assert delivery.json()["secret_access_key"] == sample
+            else:
+                assert sample not in delivery.text
             assert "admin_seed" not in delivery.text
             assert "recovery_key" not in delivery.text
+            assert (
+                phone.instance_id in pc.post(local + "status", json={}).json()["authorized_devices"]
+            )
             keys = delivery.json()
             mobile = phone.build_object_sync_engine(
                 store, crypto=crypto, key_store=InMemoryS3KeyStore()
@@ -2524,3 +2559,165 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
                 == 200
             )
             store.assert_zero_non_probe_deletes()
+
+
+@pytest.mark.parametrize("delete", [False, True])
+def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
+    from lifeprism.s3_service import S3Input, S3Service
+
+    stores: dict[str, FakeS3ObjectStore] = {}
+
+    def client(cfg: S3Config, *_: object, **__: object) -> FakeS3ObjectStore:
+        return stores.setdefault(cfg.prefix, FakeS3ObjectStore())
+
+    with (
+        _open_node(tmp_path, "desktop", "win", _MutableClock()) as app,
+        patch("lifeprism.s3_service.BotocoreS3Client", side_effect=client),
+        patch("lifeprism.s3_service.protect_connection", side_effect=bytes),
+        patch("lifeprism.s3_service.unprotect_connection", side_effect=bytes),
+    ):
+        app.s3_key_store = InMemoryS3KeyStore()
+        service = S3Service(app)
+        cfg = _default_s3_config()
+        service.execute(
+            "config",
+            S3Input.model_validate(
+                dict(
+                    endpoint=cfg.endpoint,
+                    region=cfg.region,
+                    bucket=cfg.bucket,
+                    prefix=cfg.prefix,
+                    access_key="fixture",
+                    secret_key=secrets.token_hex(16),
+                )
+            ),
+        )
+        service.execute("probe", S3Input())
+        with patch.object(service.hello, "unlock", return_value=secrets.token_bytes(32)):
+            old = service.execute("init", S3Input())
+        _save_diary(app, "2026-12-28", "sample")
+        attachment = app.media_service.attach_bytes(
+            owner_type="diary",
+            owner_id="2026-12-28",
+            media_kind="image",
+            ext="png",
+            mime_type="image/png",
+            data=b"test-media",
+        )
+        previous = stores[cfg.prefix].objects.copy()
+        assert old.enabled
+        with pytest.raises(ValidationError, match="Confirmation"):
+            service.execute("disconnect", S3Input())
+        assert service.status().enabled
+        with patch.object(service.hello, "unlock", return_value=secrets.token_bytes(32)) as hello:
+            plan = service.execute("prepare-change", S3Input(write=True))
+            assert plan.change_id
+            assert plan.recovery_key
+            request = S3Input.model_validate(
+                dict(change_id=plan.change_id, confirmed=True, recovery_key=plan.recovery_key)
+            )
+            with (
+                patch.object(app.safety_backup, "restore", side_effect=OSError),
+                pytest.raises(ValidationError),
+            ):
+                service.execute("rebuild", request)
+            assert service.status().location == old.location
+            with (
+                patch.object(
+                    FakeS3ObjectStore, "probe_capabilities", side_effect=OSError("offline")
+                ),
+                pytest.raises(OSError, match="offline"),
+            ):
+                service.execute("rebuild", request)
+            assert service.status().location == old.location
+            if delete:
+                # An edit after the safety copy must abort the switch, not overwrite the edit.
+                restore = app.safety_backup.restore
+
+                def concurrent_edit(receipt: PreMergeSafetyBackupReceipt, root: Path) -> None:
+                    restore(receipt, root)
+                    _save_diary(app, "2026-12-29", "during migration")
+
+                with (
+                    patch.object(app.safety_backup, "restore", side_effect=concurrent_edit),
+                    pytest.raises(ValidationError, match="Local changes"),
+                ):
+                    service.execute("rebuild", request)
+                assert service.status().location == old.location
+                assert app.diary_service.get_diary_snapshot("2026-12-29").resource_state != "absent"
+                plan = service.execute("prepare-change", S3Input(write=True))
+                request = S3Input.model_validate(
+                    dict(
+                        change_id=plan.change_id,
+                        confirmed=True,
+                        endpoint=cfg.endpoint,
+                        region=cfg.region,
+                        bucket="different-bucket",
+                        prefix="secondary",
+                        access_key="fixture",
+                        secret_key=secrets.token_hex(16),
+                        recovery_key=plan.recovery_key,
+                    )
+                )
+            fresh = service.execute("rebuild", request)
+            assert fresh.location
+            if delete:
+                assert fresh.location.bucket == "different-bucket"
+            assert fresh.enabled
+            assert fresh.location.prefix != cfg.prefix
+            assert fresh.backup == "backup_complete"
+            assert fresh.pending == 0
+            assert stores[cfg.prefix].objects == previous
+            assert app.blob_store.path_for(attachment.sha256).is_file()
+            assert service.execute("reveal", S3Input()).recovery_key == plan.recovery_key
+            assert service.execute("sync", S3Input()).enabled
+            rotated = service.execute("rotate", S3Input(confirmed=True))
+            assert rotated.recovery_key
+            assert rotated.recovery_key != plan.recovery_key
+            assert service.execute("reveal", S3Input()).recovery_key == rotated.recovery_key
+
+            def lost_reply(_name: str, _body: bytes, _result: S3PutResult) -> None:
+                raise OSError
+
+            stores[fresh.location.prefix].after_put = lost_reply
+            with pytest.raises(ValidationError, match="Check active"):
+                service.execute("rotate", S3Input(confirmed=True))
+            stores[fresh.location.prefix].after_put = None
+            assert service.execute("reveal", S3Input()).recovery_key != rotated.recovery_key
+            assert service.execute("sync", S3Input()).enabled
+            plan = service.execute("prepare-change", S3Input())
+            assert plan.change_id
+            new_store = stores[fresh.location.prefix]
+            new_store.put_object("another-project/notes", b"unrelated")
+            with pytest.raises(ValidationError, match="Deletion"):
+                service.execute(
+                    "disconnect",
+                    S3Input(change_id=plan.change_id, confirmed=True, delete_previous=True),
+                )
+            disconnect = S3Input(
+                change_id=plan.change_id,
+                confirmed=True,
+                delete_previous=delete,
+                delete_confirmation=plan.change_id if delete else "",
+            )
+            if delete:
+                new_store.put_object("devices/other/manifest.lpe", b"unrelated")
+                with pytest.raises(ValidationError, match="Unsafe"):
+                    service.execute("disconnect", disconnect)
+                assert not new_store.delete_calls
+                new_store.objects.pop("devices/other/manifest.lpe")
+            lost = service.execute("disconnect", disconnect)
+            assert "another-project/notes" in new_store.objects
+            assert ("vault.json" in new_store.objects) != delete
+            assert not lost.enabled
+            assert not lost.location
+            assert not lost.pending
+            assert hello.called
+            assert app.blob_store.path_for(attachment.sha256).is_file()
+            assert app.diary_service.get_diary_snapshot("2026-12-28").resource_state != "absent"
+            assert not app.sync_coordinator.s3_enabled
+            assert not stores[cfg.prefix].delete_calls
+            if delete:
+                assert list(new_store.objects) == ["another-project/notes"]
+            else:
+                assert not new_store.delete_calls

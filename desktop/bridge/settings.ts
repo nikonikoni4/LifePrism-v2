@@ -185,13 +185,14 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('probeSync'), address: z.string().min(1).max(128).optional() }),
   z.strictObject({
     kind: z.literal('s3'),
-    action: z.enum(["status","config","probe","recovery-key","init","join","sync","snapshot","restore","backup-verify","prepare-retirement","handover","resume-handover","complete-retirement","rejoin","emergency-handover","cancel-retirement","retire-mobile","lan-config-transfer","revoke-transfer","pre-merge-backup","restore-backup","auto"]),
+    action: z.enum(["status","config","probe","recovery-key","init","join","sync","snapshot","restore","backup-verify","prepare-retirement","handover","resume-handover","complete-retirement","rejoin","emergency-handover","cancel-retirement","retire-mobile","lan-config-transfer","revoke-transfer","pre-merge-backup","restore-backup","channel","auto","prepare-change","disconnect","rebuild","rotate","reveal"]),
     data: z.strictObject({
       endpoint: z.string().max(1024), region: z.string().max(128), bucket: z.string().max(256),
       prefix: z.string().max(1024), access_key: z.string().max(1024), secret_key: z.string().max(1024),
       recovery_key: z.string().max(256), passphrase: z.string().max(1024), ticket: z.string().max(32768),
       peer_id: id, credentials: z.boolean(), decryption: z.boolean(), auto: z.boolean(),
-      write: z.boolean(),
+      confirmed:z.boolean(),change_id:z.string().regex(/^[a-f0-9]{48}$/),delete_previous:z.boolean(),delete_confirmation:z.string().regex(/^[a-f0-9]{48}$/),
+      write: z.boolean(), prefer_lan: z.boolean(),
       backup_id: z.string().regex(/^[a-f0-9]{32}$/),
     }).partial(),
   }),

@@ -1207,6 +1207,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/s3/channel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** S3 Channel */
+        post: operations["s3_channel_api_v1_sync_s3_channel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/s3/complete-retirement": {
         parameters: {
             query?: never;
@@ -1235,6 +1252,23 @@ export interface paths {
         put?: never;
         /** S3 Config */
         post: operations["s3_config_api_v1_sync_s3_config_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/s3/disconnect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** S3 Disconnect */
+        post: operations["s3_disconnect_api_v1_sync_s3_disconnect_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1343,6 +1377,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/s3/prepare-change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** S3 Prepare Change */
+        post: operations["s3_prepare_change_api_v1_sync_s3_prepare_change_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/s3/prepare-retirement": {
         parameters: {
             query?: never;
@@ -1371,6 +1422,23 @@ export interface paths {
         put?: never;
         /** S3 Probe */
         post: operations["s3_probe_api_v1_sync_s3_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/s3/rebuild": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** S3 Rebuild */
+        post: operations["s3_rebuild_api_v1_sync_s3_rebuild_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1479,6 +1547,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/sync/s3/reveal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** S3 Reveal */
+        post: operations["s3_reveal_api_v1_sync_s3_reveal_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/sync/s3/revoke-transfer": {
         parameters: {
             query?: never;
@@ -1490,6 +1575,23 @@ export interface paths {
         put?: never;
         /** S3 Revoke Transfer */
         post: operations["s3_revoke_transfer_api_v1_sync_s3_revoke_transfer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sync/s3/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** S3 Rotate */
+        post: operations["s3_rotate_api_v1_sync_s3_rotate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2503,6 +2605,18 @@ export interface components {
              * @enum {string}
              */
             platform: "windows" | "ios" | "unknown";
+        };
+        /** DeviceProgress */
+        DeviceProgress: {
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string | null;
+            /** Name */
+            name: string;
+            /** Pending */
+            pending: boolean;
         };
         /** DiaryConflictResponse */
         DiaryConflictResponse: {
@@ -3633,6 +3747,16 @@ export interface components {
              */
             bucket: string;
             /**
+             * Change Id
+             * @default
+             */
+            change_id: string;
+            /**
+             * Confirmed
+             * @default false
+             */
+            confirmed: boolean;
+            /**
              * Credentials
              * @default false
              */
@@ -3642,6 +3766,16 @@ export interface components {
              * @default false
              */
             decryption: boolean;
+            /**
+             * Delete Confirmation
+             * @default
+             */
+            delete_confirmation: string;
+            /**
+             * Delete Previous
+             * @default false
+             */
+            delete_previous: boolean;
             /**
              * Endpoint
              * @default
@@ -3658,6 +3792,8 @@ export interface components {
              * @default
              */
             peer_id: string;
+            /** Prefer Lan */
+            prefer_lan?: boolean | null;
             /**
              * Prefix
              * @default
@@ -3704,17 +3840,25 @@ export interface components {
         };
         /** S3Result */
         S3Result: {
+            /** Authorized Devices */
+            authorized_devices?: string[];
             /** Auto */
             auto: boolean;
             /** Backup */
             backup: string;
             /** Backup Id */
             backup_id?: string | null;
+            /** Change Id */
+            change_id?: string | null;
             /**
              * Corrupt
              * @default 0
              */
             corrupt: number;
+            /** Cutoff */
+            cutoff?: number | null;
+            /** Devices */
+            devices?: components["schemas"]["DeviceProgress"][];
             /** Enabled */
             enabled: boolean;
             /** Freeze */
@@ -3733,6 +3877,11 @@ export interface components {
             pending: number;
             /** Pending Transfers */
             pending_transfers?: components["schemas"]["PendingS3Transfer"][];
+            /**
+             * Prefer Lan
+             * @default false
+             */
+            prefer_lan: boolean;
             /** Probe Issues */
             probe_issues?: string[];
             /**
@@ -3745,6 +3894,11 @@ export interface components {
             pushed: number;
             /** Recovery Key */
             recovery_key?: string | null;
+            /**
+             * Recovery Saved
+             * @default false
+             */
+            recovery_saved: boolean;
             /** Restore */
             restore: string;
             /** State */
@@ -7073,6 +7227,39 @@ export interface operations {
             };
         };
     };
+    s3_channel_api_v1_sync_s3_channel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["S3Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3Result"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     s3_complete_retirement_api_v1_sync_s3_complete_retirement_post: {
         parameters: {
             query?: never;
@@ -7107,6 +7294,39 @@ export interface operations {
         };
     };
     s3_config_api_v1_sync_s3_config_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["S3Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3Result"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    s3_disconnect_api_v1_sync_s3_disconnect_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -7337,6 +7557,39 @@ export interface operations {
             };
         };
     };
+    s3_prepare_change_api_v1_sync_s3_prepare_change_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["S3Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3Result"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     s3_prepare_retirement_api_v1_sync_s3_prepare_retirement_post: {
         parameters: {
             query?: never;
@@ -7371,6 +7624,39 @@ export interface operations {
         };
     };
     s3_probe_api_v1_sync_s3_probe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["S3Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3Result"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    s3_rebuild_api_v1_sync_s3_rebuild_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -7601,7 +7887,73 @@ export interface operations {
             };
         };
     };
+    s3_reveal_api_v1_sync_s3_reveal_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["S3Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3Result"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     s3_revoke_transfer_api_v1_sync_s3_revoke_transfer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["S3Input"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["S3Result"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    s3_rotate_api_v1_sync_s3_rotate_post: {
         parameters: {
             query?: never;
             header?: never;

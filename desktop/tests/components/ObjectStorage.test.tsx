@@ -12,6 +12,8 @@ const initial = {
   enabled: false,
   writable: false,
   auto: true,
+  prefer_lan: false,
+  recovery_saved: false,
   paused: false,
   pending: 0,
   pushed: 0,
@@ -109,7 +111,7 @@ it('shows a risk summary and separates read-only access from failed checks', () 
   expect(screen.getByText(/版本更新、同名文件创建、分片上传/)).toBeVisible();
   view.rerender(<ObjectStorage {...props} status={{ ...status, writable: false }} />);
   expect(screen.getByText(/只读恢复状态/)).toBeVisible();
-  expect(screen.getByText('仅拉取更新')).toBeVisible();
+  expect(screen.queryByText('立即同步')).toBeNull();
   view.rerender(
     <ObjectStorage
       {...props}
@@ -120,7 +122,7 @@ it('shows a risk summary and separates read-only access from failed checks', () 
   expect(screen.queryByText('生成恢复密钥')).toBeNull();
 });
 
-it('hides advanced fields and retains a local backup path', () => {
+it('keeps backup and maintenance operations out of normal settings', () => {
   Object.assign(HTMLDialogElement.prototype, {
     showModal(this: HTMLDialogElement) {
       this.open = true;
@@ -132,22 +134,21 @@ it('hides advanced fields and retains a local backup path', () => {
   render(<ObjectStorage {...props} status={ready} />);
   expect(screen.queryByLabelText('本地备份编号')).toBeNull();
   expect(screen.queryByLabelText('保险库恢复密钥')).toBeNull();
-  fireEvent.click(screen.getByText('备份与恢复'));
-  fireEvent.click(screen.getByText('从本地备份恢复'));
-  expect(screen.getByLabelText('本地备份编号')).toBeVisible();
-  expect(screen.getByText('确认从本地备份恢复')).toBeDisabled();
+  expect(screen.queryByText('备份与恢复')).toBeNull();
+  expect(screen.queryByText('修复同步分歧')).toBeNull();
 });
 
 it('guides setup without showing maintenance or recovery inputs', () => {
   render(
     <ObjectStorage
-      peers={[]}
       status={{
         state: 'UNCONFIGURED',
         probe_mode: 'untested',
         enabled: false,
         writable: false,
         auto: true,
+        prefer_lan: false,
+        recovery_saved: false,
         paused: false,
         pending: 0,
         pushed: 0,
@@ -178,4 +179,50 @@ it('does not probe when persisting a changed location fails', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('已绑定存储位置');
   expect(request).toHaveBeenCalledTimes(1);
   expect(request).toHaveBeenCalledWith(expect.objectContaining({ action: 'config' }));
+});
+
+it('keeps remote data by default and requires another confirmation before removing it', async () => {
+  const change_id = '1'.repeat(48);
+  request
+    .mockReset()
+    .mockResolvedValueOnce({ ...ready, change_id })
+    .mockResolvedValue(initial);
+  render(<ObjectStorage {...props} status={ready} />);
+  fireEvent.click(screen.getByText('解绑对象存储'));
+  fireEvent.click(screen.getByText('检查本机数据'));
+  expect(await screen.findByText('验证并解绑')).toBeDisabled();
+  const remove = screen.getByLabelText(/同时删除旧服务器/);
+  expect(remove).not.toBeChecked();
+  fireEvent.click(screen.getByLabelText(/我已确认本机记录完整/));
+  fireEvent.click(remove);
+  fireEvent.click(screen.getByText('继续确认删除'));
+  expect(request).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByText('确认删除并解绑'));
+  await screen.findByText(/已解绑。/);
+  expect(request).toHaveBeenLastCalledWith({
+    kind: 's3',
+    action: 'disconnect',
+    data: { change_id, confirmed: true, delete_previous: true, delete_confirmation: change_id },
+  });
+});
+it('only migrates after the replacement key has been saved', async () => {
+  const change_id = '2'.repeat(48);
+  request
+    .mockReset()
+    .mockResolvedValueOnce({ ...ready, change_id, recovery_key: 'example-new' })
+    .mockResolvedValue(ready);
+  render(<ObjectStorage {...props} status={ready} />);
+  fireEvent.click(screen.getByText('丢失密钥，用本机数据重建'));
+  fireEvent.click(screen.getByText('检查本机数据'));
+  expect(await screen.findByText('example-new')).toBeVisible();
+  expect(screen.getByText('验证并开始迁移')).toBeDisabled();
+  fireEvent.click(screen.getByLabelText(/另存了新密钥/));
+  fireEvent.click(screen.getByText('验证并开始迁移'));
+  await screen.findByText(/新库已验证并启用/);
+  expect(screen.queryByText('example-new')).toBeNull();
+  expect(request).toHaveBeenLastCalledWith({
+    kind: 's3',
+    action: 'rebuild',
+    data: { change_id, confirmed: true, recovery_key: 'example-new' },
+  });
 });

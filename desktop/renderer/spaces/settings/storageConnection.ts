@@ -1,3 +1,4 @@
+import { message } from './parts';
 import type { Results } from '@bridge/settings';
 
 export const fields = {
@@ -36,8 +37,21 @@ export function validate(c: typeof empty): [Field, string] | undefined {
 }
 
 export const storageErrors: Record<string, string> = {
+  S3_HELLO_FAILED:'Windows Hello 验证未完成，请重试。',
+  S3_HELLO_UNAVAILABLE:'本机未提供所需的 Windows Hello 密钥保护。请检查系统版本和登录选项。',
+  S3_RECOVERY_REQUIRED:'本机副本无法解锁。请在「恢复密钥」中使用原密钥，或用本机数据重建。',
+  S3_UNLOCK_FAILED:'恢复密钥或附加口令不匹配，也可能是云端密钥文件损坏。请核对旧库解锁选项。',
+  S3_CHANGE_STALE:'本机数据已变化或确认已过期，请重新检查。',
+  S3_CHANGE_PRIMARY:'请在原来的主电脑上操作。',
+  S3_CHANGE_BUSY:'还有未完成的同步、恢复或设备交接。请先完成并重新检查。',
+  S3_BACKUP_FAILED:'本机备份未通过检查，请核对附件和可用空间。原绑定已保留。',
+  S3_VERIFY_FAILED:'未能核实云端数据和密钥，请检查连接后重试。',
+  S3_CHANGE_CLEANUP:'绑定已更改，但清理没有全部完成。请检查旧存储位置。',
+  S3_DELETE_UNSAFE:'无法核实旧库全部文件或删除保护。已停止操作，请保留旧库后重试。',
+  S3_ROTATION_UNKNOWN:'云端更新结果尚未确认。请恢复网络后查看恢复密钥，确认当前生效的版本。',
   S3_BUCKET_SWITCH_REQUIRES_RESET:
     '当前保险库已绑定存储位置，不能直接更换。请使用原来的端点、区域、桶名和目录。',
+  S3_LAN_SELECTED: '当前使用局域网，请先在设备与同步中选择云端。',
   S3_CONFIG_MISMATCH: '连接信息已变化，请重新保存并检测。',
   S3_OPERATION_FAILED: '操作未完成，请检查网络和存储配置。',
   INVALID_S3_TRANSFER: '授权无效或已过期，请检查配对状态后重新授权。',
@@ -97,4 +111,10 @@ export function probeMessage(result: Results['s3']): string {
   if (issues.includes('range')) text += '分段读取不可用，附件下载可能失败。';
   if (issues.includes('multipart_upload')) text += '分片上传不可用，大附件可能无法同步。';
   return text;
+}
+
+export function storageMessage(e: unknown) {
+  const reason = message(e);
+  const code = Object.keys(storageErrors).find((k) => reason.includes(k));
+  return (code && storageErrors[code]) || reason;
 }

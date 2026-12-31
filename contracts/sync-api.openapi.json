@@ -697,6 +697,11 @@
           "vault_id": {
             "title": "Vault Id",
             "type": "string"
+          },
+          "write": {
+            "default": false,
+            "title": "Write",
+            "type": "boolean"
           }
         },
         "required": [

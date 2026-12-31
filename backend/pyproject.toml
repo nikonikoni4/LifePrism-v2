@@ -22,6 +22,7 @@ dependencies = [
     "segno>=1.6",
     "uvicorn>=0.47.0",
     "zeroconf>=0.136.0",
+    "fido2>=2.3,<3",
 ]
 
 [tool.uv.sources]

@@ -19,6 +19,7 @@ function mountSync(
   paired = false,
   options?: {
     vaultReady?: boolean;
+    recoverySaved?: boolean;
     probeOverride?: () => unknown;
     peersOverride?: () => unknown;
     syncRequestOverride?: (kind: 'requestSync' | 'syncRequestStatus' | 'cancelSyncRequest') => unknown;
@@ -26,16 +27,28 @@ function mountSync(
 ) {
   const store = useBackendStatusStore.getState();
   store.setStatus({ ...store.status, state: 'ready', instanceId: 'win#abc123def456' });
+  let preferLan = false;
   let pending: SettingsCommand[] = [];
   request.mockImplementation(async (raw: SettingsCommand) => {
     const cmd = settingsCommand.parse(raw);
     if (cmd.kind === 's3') {
-      if(cmd.action==='lan-config-transfer') pending=[cmd];
-      if(cmd.action==='revoke-transfer') pending=[];
+      if (cmd.action === 'channel') preferLan = !!cmd.data.prefer_lan;
+      if (cmd.action === 'lan-config-transfer') pending = [cmd];
+      if (cmd.action === 'revoke-transfer') pending = [];
       return {
-        pending_transfers:pending.map(item=>item.kind==='s3'?{...item.data,expires_at_ms:Date.now()+120000}:null),
-        enabled: !!options?.vaultReady, state: options?.vaultReady ? 'READY' : 'UNCONFIGURED',
-        writable: true, probe_mode:'protected', freeze:'none', restore:'none', pending:0, pushed:0,
+        prefer_lan: preferLan,
+        recovery_saved: options?.recoverySaved,
+        pending_transfers: pending.map((item) =>
+          item.kind === 's3' ? { ...item.data, expires_at_ms: Date.now() + 120000 } : null,
+        ),
+        enabled: !!options?.vaultReady,
+        state: options?.vaultReady ? 'READY' : 'UNCONFIGURED',
+        writable: true,
+        probe_mode: 'protected',
+        freeze: 'none',
+        restore: 'none',
+        pending: 0,
+        pushed: 0,
       };
     }
     if (cmd.kind === 'device') {
@@ -115,7 +128,12 @@ function mountSync(
         secured: ['online'],
         config: {
           providers: [
-            { id: 'online', name: 'DeepSeek', base_url: 'https://api.deepseek.com', models: [{ name: 'one' }] },
+            {
+              id: 'online',
+              name: 'DeepSeek',
+              base_url: 'https://api.deepseek.com',
+              models: [{ name: 'one' }],
+            },
             { id: 'local', name: 'Ollama', base_url: 'http://localhost:11434/v1', models: [{ name: 'two' }] },
           ],
         },
@@ -125,14 +143,11 @@ function mountSync(
         ? { grant_id: 'test', state: 'pending', remaining_seconds: 120 }
         : null;
     }
-    if (cmd.kind === 'authorizeProviders') return { grant_id: 'test', state: 'pending', remaining_seconds: 120 };
+    if (cmd.kind === 'authorizeProviders')
+      return { grant_id: 'test', state: 'pending', remaining_seconds: 120 };
     if (cmd.kind === 'revokeTransfer') return { grant_id: 'test', state: 'revoked', remaining_seconds: 0 };
     if (cmd.kind === 'history') return { events: [] };
-    if (
-      cmd.kind === 'requestSync' ||
-      cmd.kind === 'syncRequestStatus' ||
-      cmd.kind === 'cancelSyncRequest'
-    ) {
+    if (cmd.kind === 'requestSync' || cmd.kind === 'syncRequestStatus' || cmd.kind === 'cancelSyncRequest') {
       if (options?.syncRequestOverride) return options.syncRequestOverride(cmd.kind);
       return null;
     }
@@ -194,12 +209,10 @@ function mountSync(
 it('shows local host ready (not false phone-connected) when no peers are paired', async () => {
   mountSync();
 
-  const pairBtn = await screen.findByRole('button', { name: /扫码配对/ });
+  const pairBtn = await screen.findByRole('button', { name: /添加手机/ });
   await waitFor(() => expect(pairBtn).toBeEnabled());
 
-  const detailsEl = document.querySelector('details');
-  expect(detailsEl).not.toBeNull();
-  expect(detailsEl?.open).toBe(false);
+  expect(screen.queryByText('高级网络与证书信息')).toBeNull();
 
   fireEvent.click(screen.getByRole('button', { name: /测试局域网连接/ }));
   expect(await screen.findByText('本机同步服务就绪')).toBeInTheDocument();
@@ -299,6 +312,7 @@ it.each([false, true])(
   'requires explicit model selection and optional credential consent (%s)',
   async (keys) => {
     mountSync(true);
+    fireEvent.click(await screen.findByRole('button', { name: '管理 Phone' }));
     fireEvent.click(await screen.findByText('发送模型配置'));
     expect(await screen.findByRole('checkbox', { name: /Ollama/ })).toBeDisabled();
     expect(screen.getByText('发送配置')).toBeDisabled();
@@ -379,8 +393,8 @@ it('triggers Windows immediate sync, displays live completion summary, and suppo
     },
   });
 
-  expect(await screen.findByText('在线')).toBeInTheDocument();
-  const syncBtn = await screen.findByRole('button', { name: /局域网同步/ });
+  expect(await screen.findByText(/在线/)).toBeInTheDocument();
+  const syncBtn = await screen.findByRole('button', { name: /立即同步/ });
   await waitFor(() => expect(syncBtn).toBeEnabled());
 
   fireEvent.click(syncBtn);
@@ -453,6 +467,7 @@ it('checks for a late receipt after an accepted request times out', async () => 
 it('displays and updates local device name without altering instance_id', async () => {
   mountSync(false);
 
+  fireEvent.click(await screen.findByRole('button', { name: '修改本机名称' }));
   const input = (await screen.findByLabelText('本机设备名称')) as HTMLInputElement;
   await waitFor(() => expect(input.value).toBe('家用台式机'));
   const saveBtn = screen.getByRole('button', { name: '保存名称' });
@@ -469,62 +484,95 @@ it('displays and updates local device name without altering instance_id', async 
   });
 });
 
-
-it('shows where to create the vault before offering phone access', async () => {
+it('defaults to direct sync until storage is enabled, with setup available from the cloud card', async () => {
   mountSync(true);
-  fireEvent.click(await screen.findByText('发送对象存储配置'));
-  expect(screen.getByText('创建加密保险库')).toBeVisible();
-  expect(screen.getByText('生成恢复密钥')).toBeVisible();
-  expect(screen.queryByText('核对并发送')).toBeNull();
-  expect(request.mock.calls.some(([c])=>c.kind==='s3' && c.action!=='status')).toBe(false);
+  await screen.findByText('Phone');
+  expect(screen.getByRole('button', { name: '局域网同步' })).toHaveAttribute('aria-pressed', 'true');
+  expect(screen.queryByText('授权云端同步')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '云端同步' }));
+  expect(await screen.findByText('创建加密保险库')).toBeVisible();
+  fireEvent.click(screen.getByText('返回'));
+  expect(screen.getByText('立即同步')).toBeVisible();
+  expect(request.mock.calls.some(([c]) => c.kind === 's3' && c.action !== 'status')).toBe(false);
 });
 
-it.each([false,true])('makes the access key choice explicit before phone import (%s)', async (includeKeys) => {
-  mountSync(true, {vaultReady:true});
-  fireEvent.click(await screen.findByText('发送对象存储配置'));
-  expect(screen.getByLabelText('接收设备')).toHaveValue('paired');
-  expect(screen.queryByText('撤回未领取的授权')).toBeNull();
-  const preview=screen.getByText('核对并发送');
-  expect(preview).toBeDisabled();
-  fireEvent.click(screen.getByText(includeKeys?'连接和访问密钥':'仅连接信息'));
-  fireEvent.click(preview);
-  expect(request.mock.calls.some(([c])=>c.action==='lan-config-transfer')).toBe(false);
-  fireEvent.click(screen.getByText(includeKeys?'确认发送配置和访问密钥':'确认仅发送连接信息'));
-  await screen.findByText(/两分钟内打开手机/);
-  expect(screen.getByText(includeKeys?/已授权领取访问密钥 ID 和访问密钥/:/本次不含访问密钥/)).toBeVisible();
-  expect(request).toHaveBeenCalledWith({kind:'s3', action:'lan-config-transfer', data:{
-    peer_id:'paired',credentials:includeKeys,decryption:false,write:false,
-  }});
-  fireEvent.click(screen.getByText('撤回未领取的授权'));
-  await screen.findByText('已撤回未领取的授权。');
-  await waitFor(()=>expect(screen.queryByText('撤回未领取的授权')).toBeNull());
-});
-
-it('asks for the vault key only for write authorization',async()=>{
-  mountSync(true, {vaultReady:true});
-  fireEvent.click(await screen.findByText('仅连接信息'));
-  expect(screen.queryByLabelText('保险库恢复密钥')).toBeNull();
-  fireEvent.click(screen.getByText('解密历史并允许写入'));
-  expect(screen.getByText('核对并发送')).toBeDisabled();
-  fireEvent.change(screen.getByLabelText('保险库恢复密钥'),{target:{value:'test-fixture'}});
-  fireEvent.click(screen.getByText('核对并发送'));
-  expect(screen.getByText(/手机还将获得/)).toBeVisible();
-  fireEvent.click(screen.getByText('返回修改'));
-  expect(request.mock.calls.some(([c])=>c.action==='lan-config-transfer')).toBe(false);
-});
-
-it('offers read-only decryption when the recovery key is unavailable', async () => {
+it('confirms a single complete grant and allows cancelling before claim', async () => {
   mountSync(true, { vaultReady: true });
-  fireEvent.click(await screen.findByText('发送对象存储配置'));
-  fireEvent.click(screen.getByText('仅连接信息'));
-  fireEvent.click(screen.getByText('只读解密授权'));
-  fireEvent.click(screen.getByText('核对并发送'));
-  expect(screen.getByText(/手机将获得解密全部历史的权限，加入后保持只读/)).toBeVisible();
-  fireEvent.click(screen.getByText('确认仅发送连接信息'));
-  await screen.findByText(/两分钟内打开手机/);
+  fireEvent.click(await screen.findByText('授权云端同步'));
+  expect(screen.queryByText('仅连接信息')).toBeNull();
+  expect(screen.getByText('确认授权')).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('保险库恢复密钥'), { target: { value: 'test-fixture' } });
+  expect(request.mock.calls.some(([c]) => c.action === 'lan-config-transfer')).toBe(false);
+  fireEvent.click(screen.getByText('确认授权'));
+  await screen.findByText(/等待手机领取，剩余/);
   expect(request).toHaveBeenCalledWith({
     kind: 's3',
     action: 'lan-config-transfer',
-    data: { peer_id: 'paired', credentials: false, decryption: true, write: false },
+    data: {
+      peer_id: 'paired',
+      credentials: true,
+      decryption: true,
+      write: true,
+      recovery_key: 'test-fixture',
+      passphrase: '',
+    },
   });
+  fireEvent.click(screen.getByText('撤回未领取的授权'));
+  await screen.findByText('已撤回未领取的授权。');
+});
+it('uses two visible channel cards and routes manual sync via the selected channel', async () => {
+  mountSync(true, { vaultReady: true });
+  const cloud = await screen.findByRole('button', { name: '云端同步' });
+  await waitFor(() => expect(cloud).toHaveAttribute('aria-pressed', 'true'));
+  fireEvent.click(screen.getByRole('button', { name: '局域网同步' }));
+  await waitFor(() => expect(cloud).toHaveAttribute('aria-pressed', 'false'));
+  fireEvent.click(screen.getByText('立即同步'));
+  await waitFor(() => expect(request).toHaveBeenCalledWith({ kind: 'requestSync' }));
+  await waitFor(() => expect(cloud).toBeEnabled());
+  fireEvent.click(cloud);
+  await waitFor(() => expect(cloud).toHaveAttribute('aria-pressed', 'true'));
+  fireEvent.click(screen.getByText('立即同步'));
+  await waitFor(() => expect(request).toHaveBeenCalledWith({ kind: 's3', action: 'sync', data: {} }));
+});
+
+it('returns from connection editing to storage before leaving the settings page', async () => {
+  mountSync(true, { vaultReady: true });
+  await screen.findByText('授权云端同步');
+  fireEvent.click(screen.getByText('对象存储'));
+  fireEvent.click(screen.getByText('连接设置'));
+  expect(screen.getByLabelText('存储桶')).toBeVisible();
+  fireEvent.click(screen.getByText('返回'));
+  expect(screen.queryByLabelText('存储桶')).toBeNull();
+  expect(screen.getByText('连接设置')).toBeVisible();
+  fireEvent.click(screen.getByText('返回'));
+  expect(screen.getByText('授权云端同步')).toBeVisible();
+});
+
+it('uses Windows Hello for a complete grant without asking for the saved key', async () => {
+  mountSync(true, { vaultReady: true, recoverySaved: true });
+  fireEvent.click(await screen.findByText('授权云端同步'));
+  expect(screen.queryByLabelText('保险库恢复密钥')).toBeNull();
+  fireEvent.click(screen.getByText('确认授权'));
+  expect(await screen.findByText(/等待手机领取，剩余/)).toBeVisible();
+  expect(request).toHaveBeenCalledWith({
+    kind: 's3',
+    action: 'lan-config-transfer',
+    data: {
+      peer_id: 'paired',
+      credentials: true,
+      decryption: true,
+      write: true,
+      recovery_key: '',
+      passphrase: '',
+    },
+  });
+});
+it('takes the owner directly from a missing key to safe rebuild', async () => {
+  mountSync(true, { vaultReady: true });
+  fireEvent.click(await screen.findByText('授权云端同步'));
+  fireEvent.click(screen.getByText('密钥丢失，用本机数据重建'));
+  expect(await screen.findByText('用本机数据重建')).toBeVisible();
+  expect(screen.getByText('检查本机数据')).toBeVisible();
+  expect(screen.queryByText(/同时删除/)).toBeNull();
+  expect(request.mock.calls.some(([c]) => c.action === 'disconnect' || c.action === 'rebuild')).toBe(false);
 });

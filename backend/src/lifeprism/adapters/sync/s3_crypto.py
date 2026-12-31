@@ -7,6 +7,7 @@ import struct
 import unicodedata
 import zlib
 from collections.abc import Callable
+from dataclasses import replace
 from typing import override
 
 from cryptography.exceptions import InvalidSignature, InvalidTag
@@ -567,6 +568,38 @@ class CryptographySyncCryptoAdapter(SyncCryptoPort):
             vault_admin_pubkey=admin_pubkey,
         )
         return header, secrets
+
+    def rewrap_vault(
+        self,
+        header: VaultHeader,
+        opened: UnwrappedVaultSecrets,
+        new_rk: bytes,
+        passphrase: str | None,
+    ) -> VaultHeader:
+        """Rotate only the two key envelopes, retaining the original vault identity."""
+        salt = self._rand_bytes(ARGON2ID_SALT_LEN)
+        kdf = replace(header.kdf, salt_b64=encode_strict_base64(salt))
+        draft = replace(header, kdf=kdf)
+        kek = self.derive_vault_kek(
+            new_rk, passphrase, salt_32b=salt, m_kib=kdf.m_kib, t=kdf.t, p=kdf.p
+        )
+
+        def wrap(secret: bytes, prefix: bytes) -> WrappedKey:
+            nonce = self._rand_bytes(WRAP_NONCE_LEN)
+            ciphertext, tag = _aes256_gcm_encrypt_split(
+                kek, nonce, secret, prefix + draft.immutable_header_jcs_bytes()
+            )
+            return WrappedKey(
+                nonce_b64=encode_strict_base64(nonce),
+                ciphertext_b64=encode_strict_base64(ciphertext),
+                tag_b64=encode_strict_base64(tag),
+            )
+
+        return replace(
+            draft,
+            wrapped_rdk=wrap(opened.rdk, WRAP_AAD_RDK_PREFIX),
+            wrapped_admin_key=wrap(opened.vault_admin_seed, WRAP_AAD_ADMIN_PREFIX),
+        )
 
     @override
     def unwrap_vault_keys(

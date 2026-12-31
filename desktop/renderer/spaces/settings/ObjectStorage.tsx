@@ -1,5 +1,6 @@
-import { useImperativeHandle, useRef, useState, type Ref } from 'react';
+import { useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Check,
   ChevronDown,
@@ -12,16 +13,18 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import type { Results, SettingsCommand } from '@bridge/settings';
+import { message } from './parts';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
-import { Switch, message } from './parts';
-import { empty, fields, keys, probeMessage, storageErrors, validate, type Field } from './storageConnection';
+
+import { empty, fields, keys, probeMessage, storageMessage, validate, type Field } from './storageConnection';
 import { RecoveryFields, StorageMaintenance, type StorageRun } from './StorageMaintenance';
-import { StorageTransfer } from './StorageTransfer';
+
+import { StorageChange, StorageOptions, type StoragePage } from './StorageChange';
 import './objectStorage.css';
 
 type Command = Extract<SettingsCommand, { kind: 's3' }>;
 type Status = Results['s3'];
-type Area = 'connection' | 'vault' | 'daily' | 'phone' | 'tools';
+type Area = 'connection' | 'vault' | 'tools';
 
 function Connection({
   status,
@@ -98,7 +101,6 @@ function Connection({
         ))}
       </div>
       <div className="os-end">
-        {editing && <button onClick={close}>取消</button>}
         {!status.location && (status.probe_mode !== 'untested' || status.state === 'READY') && (
           <button onClick={() => void run('probe')}>检测已保存的连接</button>
         )}
@@ -143,7 +145,7 @@ function Vault({
           <LockKeyhole />
           先保存你的恢复密钥
         </h3>
-        <p>这串密钥只显示一次。请复制到密码管理器或离线保存，换设备或恢复记录时需要它。</p>
+        <p>请另存一份。创建时会通过 Windows Hello 加密保存本机副本，之后授权手机无需再输入。</p>
         <code>{issued}</code>
         <div className="os-end">
           <button
@@ -170,26 +172,7 @@ function Vault({
             ? '输入原来的恢复密钥。本机会以只读方式加入，不上传本机更改。'
             : '保险库用来存放加密的记录和附件。首次使用请选择空目录，已有保险库请直接加入。'}
       </p>
-      {join || resume ? (
-        <RecoveryFields {...{ recovery, password, setRecovery, setPassword }} />
-      ) : (
-        <details className="os-extra">
-          <summary>
-            设置附加口令（可选）
-            <ChevronDown />
-          </summary>
-          <label className="field">
-            附加口令
-            <input
-              type="password"
-              autoComplete="off"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-            <small>设置后，恢复时必须同时提供恢复密钥和附加口令。</small>
-          </label>
-        </details>
-      )}
+      {(join || resume) && <RecoveryFields {...{ recovery, password, setRecovery, setPassword }} />}
       <div className="os-end">
         {!resume && (
           <button
@@ -217,7 +200,7 @@ function Vault({
   );
 }
 
-function ProbeNotice({ status }: { status: Status }) {
+export function ProbeNotice({ status }: { status: Status }) {
   if (status.probe_mode === 'blocked')
     return (
       <div className="os-warning danger" role="alert">
@@ -238,9 +221,9 @@ function ProbeNotice({ status }: { status: Status }) {
   );
 }
 
-function Daily({ status, run }: { status: Status; run: StorageRun }) {
+export function cloudProblem(status: Status) {
   const recovering = status.restore !== 'none' && status.restore !== 'idle';
-  const problem = status.halt
+  return status.halt
     ? '同步已暂停，请先检查同步分歧。'
     : status.freeze !== 'none'
       ? '正在交接，已暂停上传。'
@@ -253,76 +236,26 @@ function Daily({ status, run }: { status: Status; run: StorageRun }) {
             : !status.writable && status.probe_mode !== 'blocked'
               ? '本机处于只读恢复状态，不能发布更改。'
               : '';
-  return (
-    <div className="os-daily os-line">
-      <div>
-        <h3>{problem || (status.pending ? '有 ' + status.pending + ' 条更改待上传' : '暂无待上传的更改')}</h3>
-        <p>
-          {status.backup === 'backup_complete' ? '云端备份已验证' : '云端备份尚未完整验证'}
-          {status.missing || status.corrupt
-            ? ' · 缺失 ' + status.missing + ' 项，损坏 ' + status.corrupt + ' 项'
-            : ''}
-        </p>
-      </div>
-      <div className="os-actions">
-        {status.writable && (
-          <>
-            <span>自动同步</span>
-            <Switch label="自动同步" value={status.auto} onChange={(auto) => void run('auto', { auto })} />
-          </>
-        )}
-        {status.probe_mode === 'blocked' || status.probe_mode === 'untested' ? (
-          <button onClick={() => void run('probe')}>
-            <RefreshCw />
-            重新检测存储桶
-          </button>
-        ) : (
-          <button disabled={!!status.halt || recovering} onClick={() => void run('sync')}>
-            <RefreshCw />
-            {status.writable ? '立即同步' : '仅拉取更新'}
-          </button>
-        )}
-      </div>
-    </div>
-  );
 }
-
 export function ObjectStorage({
   status,
-  peers,
   refresh,
-  openTransferRef,
   storageError,
-  lanEnabled = true,
+  onBack,
+  initialPage,
 }: {
+  initialPage?: StoragePage;
+  onBack?: () => void;
   status: Status | undefined;
-  peers: Results['peers'];
   refresh: () => Promise<unknown>;
-  openTransferRef?: Ref<(id: string) => void>;
   storageError?: unknown;
-  lanEnabled?: boolean;
 }) {
+  const [page, setPage] = useState<StoragePage | undefined>(initialPage);
   const [editing, setEditing] = useState(false);
   const [issued, setIssued] = useState('');
   const [busy, setBusy] = useState<Command['action']>();
   const [feedback, setFeedback] = useState<{ area: Area; error?: string; success?: string }>();
-  const [peer, setPeer] = useState('');
-  const panel = useRef<HTMLElement>(null);
-  const phone = useRef<HTMLDivElement>(null);
-  const selected = peer || (peers.length === 1 ? (peers[0]?.peer_id ?? '') : '');
   const clear = () => setFeedback(undefined);
-  useImperativeHandle(openTransferRef, () => (id) => {
-    if (busy || issued) return;
-    setPeer(id);
-    setEditing(false);
-    clear();
-    requestAnimationFrame(() => {
-      const target = phone.current ?? panel.current;
-      target?.focus({ preventScroll: true });
-      target?.scrollIntoView?.({ block: 'center' });
-    });
-  });
-
   function runner(area: Area): StorageRun {
     return async (action, data = {}) => {
       if (busy) return;
@@ -338,34 +271,26 @@ export function ObjectStorage({
         if (action === 'init') setIssued('');
         let success = '';
         switch (action) {
+          case 'prepare-change':
+          case 'reveal':
+          case 'rotate':
+            break;
+          case 'rebuild':
+            success = '新库已验证并启用。请返回「我的手机」重新授权。';
+            break;
+          case 'disconnect':
+            success = '已解绑。你的本机记录、附件和手机配对已保留。';
+            break;
           case 'config':
             break;
           case 'probe':
             if (result.probe_mode === 'protected') success = '检测通过，存储桶支持安全写入。';
-            break;
-          case 'lan-config-transfer':
-            if (!result.pending_transfers)
-              success = data.credentials
-                ? '已授权领取连接和访问密钥，请在两分钟内用手机导入。'
-                : '已授权领取连接信息，不含访问密钥。请在两分钟内用手机导入。';
-            break;
-          case 'revoke-transfer':
-            success = '已撤回未领取的授权。';
-            break;
-          case 'sync':
-            success = result.writable ? '同步完成。' : '已拉取远端数据，未发布本机更改。';
-            break;
-          case 'auto':
-            success = result.auto ? '已开启自动同步。' : '已关闭自动同步。';
             break;
           case 'init':
             success = '保险库已创建，可以开始同步。';
             break;
           case 'join':
             success = '已以只读方式加入保险库。';
-            break;
-          case 'restore-backup':
-            success = '已恢复到独立目录，当前数据未变更。';
             break;
           default:
             success = '操作完成。';
@@ -374,30 +299,56 @@ export function ObjectStorage({
         await refresh();
         return result;
       } catch (e) {
-        const reason = message(e);
-        const code = Object.keys(storageErrors).find((k) => reason.includes(k));
-        setFeedback({ area, error: (code && storageErrors[code]) || reason });
+        if (message(e).includes('S3_CHANGE_CLEANUP')) setPage(undefined);
+        setFeedback({ area, error: storageMessage(e) });
+        await refresh().catch(() => undefined);
       } finally {
         setBusy(undefined);
       }
     };
   }
 
+  const back = onBack && (
+    <div className="ds-back">
+      <button
+        className="plain sub"
+        disabled={!!busy}
+        onClick={() => {
+          if (page) {
+            setPage(undefined);
+            clear();
+          } else if (editing) {
+            setEditing(false);
+            clear();
+          } else if (issued) {
+            setIssued('');
+            clear();
+          } else onBack();
+        }}
+      >
+        <ArrowLeft />
+        返回
+      </button>
+    </div>
+  );
   if (!status)
     return (
-      <section className="panel inset os-panel">
-        <h2>
-          <Cloud />
-          对象存储
-        </h2>
-        {storageError ? (
-          <p role="alert">
-            暂时无法读取对象存储设置。<button onClick={() => void refresh()}>重试</button>
-          </p>
-        ) : (
-          <p>正在读取连接状态…</p>
-        )}
-      </section>
+      <>
+        {back}
+        <section className="panel inset os-panel">
+          <h2>
+            <Cloud />
+            对象存储
+          </h2>
+          {storageError ? (
+            <p role="alert">
+              暂时无法读取对象存储设置。<button onClick={() => void refresh()}>重试</button>
+            </p>
+          ) : (
+            <p>正在读取连接状态…</p>
+          )}
+        </section>
+      </>
     );
   const ready = status.enabled;
   const step = ready
@@ -427,117 +378,138 @@ export function ObjectStorage({
             : '未连接';
   const error = feedback?.error ?? '';
   return (
-    <section className="panel inset os-panel" ref={panel} tabIndex={-1} aria-label="对象存储">
-      <div className="os-line os-heading">
-        <div className="os-icon-title">
-          <div className="os-icon">{ready ? <CloudCheck /> : <Cloud />}</div>
-          <div>
-            <h2>
-              对象存储{' '}
-              <small data-tone={badge === '已启用' ? 'ok' : badge === '连接异常' ? 'bad' : 'idle'}>
-                {badge}
-              </small>
-            </h2>
-            {location && (
-              <p>
-                {location.bucket}
-                {location.prefix ? '/' + location.prefix : ''} · {location.region}
-              </p>
-            )}
+    <>
+      {back}
+      <section className="panel inset os-panel" tabIndex={-1} aria-label="对象存储">
+        <div className="os-line os-heading">
+          <div className="os-icon-title">
+            <div className="os-icon">{ready ? <CloudCheck /> : <Cloud />}</div>
+            <div>
+              <h2>
+                对象存储{' '}
+                <small data-tone={badge === '已启用' ? 'ok' : badge === '连接异常' ? 'bad' : 'idle'}>
+                  {badge}
+                </small>
+              </h2>
+              {location && (
+                <p>
+                  {location.bucket}
+                  {location.prefix ? '/' + location.prefix : ''} · {location.region}
+                </p>
+              )}
+            </div>
           </div>
+          {!page && !editing && !issued && step > 1 && (
+            <button
+              className="plain sub"
+              disabled={!!busy}
+              onClick={() => {
+                clear();
+                setEditing(true);
+              }}
+            >
+              <Settings2 />
+              连接设置
+            </button>
+          )}
         </div>
-        {!editing && !issued && step > 1 && (
-          <button
-            className="plain sub"
-            disabled={!!busy}
-            onClick={() => {
-              clear();
-              setEditing(true);
-            }}
-          >
-            <Settings2 />
-            连接设置
-          </button>
-        )}
-      </div>
-      <fieldset disabled={!!busy} aria-busy={!!busy}>
-        {!ready && !editing && (
-          <ol className="os-steps" aria-label="设置进度">
-            {['连接存储桶', '设置保险库', '同步与授权'].map((label, i) => (
-              <li key={label} aria-current={i + 1 === step ? 'step' : undefined} data-done={i + 1 < step}>
-                <i>{i + 1 < step ? <Check /> : i + 1}</i>
-                {label}
-              </li>
-            ))}
-          </ol>
-        )}
-        {!issued && <ProbeNotice status={status} />}
-        {editing || step === 1 ? (
-          <Connection
-            status={status}
-            editing={editing}
-            run={runner('connection')}
-            close={() => setEditing(false)}
-          />
-        ) : !ready ? (
-          <Vault
-            status={status}
-            issued={issued}
-            cancel={() => {
-              setIssued('');
-              clear();
-            }}
-            run={runner('vault')}
-          />
-        ) : (
-          <Daily status={status} run={runner('daily')} />
-        )}
-        {feedback?.area !== 'phone' && feedback?.area !== 'tools' && error && (
-          <p role="alert" className="danger">
-            {error}
-          </p>
-        )}
-        {feedback?.success && (
-          <p role="status" className="os-success">
-            <ShieldCheck />
-            {feedback.success}
-          </p>
-        )}
-        {busy && (
-          <p role="status" className="small">
-            {busy === 'probe' ? '正在检测存储桶的读写能力…' : '正在处理，请稍候…'}
-          </p>
-        )}
-        {!editing && ready && (
-          <div ref={phone} tabIndex={-1}>
-            <StorageTransfer
-              key={selected}
-              peers={peers}
-              selected={selected}
-              selectPeer={setPeer}
+        <fieldset disabled={!!busy} aria-busy={!!busy}>
+          {!page && !ready && !editing && (
+            <ol className="os-steps" aria-label="设置进度">
+              {['连接存储桶', '设置保险库', '同步与授权'].map((label, i) => (
+                <li key={label} aria-current={i + 1 === step ? 'step' : undefined} data-done={i + 1 < step}>
+                  <i>{i + 1 < step ? <Check /> : i + 1}</i>
+                  {label}
+                </li>
+              ))}
+            </ol>
+          )}
+          {!page && !issued && <ProbeNotice status={status} />}
+          {page ? (
+            <StorageChange
+              key={page}
+              page={page}
               status={status}
-              lanEnabled={lanEnabled}
-              run={runner('phone')}
+              run={runner('connection')}
+              open={(p) => {
+                clear();
+                setPage(p);
+              }}
+              done={() => setPage(undefined)}
+            />
+          ) : editing || step === 1 ? (
+            <Connection
+              status={status}
+              editing={editing}
+              run={runner('connection')}
+              close={() => setEditing(false)}
+            />
+          ) : !ready ? (
+            <Vault
+              status={status}
+              issued={issued}
+              cancel={() => {
+                setIssued('');
+                clear();
+              }}
+              run={runner('vault')}
+            />
+          ) : (
+            <div className="os-daily os-line">
+              {cloudProblem(status) && <p>{cloudProblem(status)}</p>}
+              {!!(status.missing || status.corrupt) && (
+                <p role="alert">
+                  云端缺失 {status.missing} 项，损坏 {status.corrupt} 项。
+                </p>
+              )}
+              <button onClick={() => void runner('connection')('probe')}>
+                <RefreshCw />
+                重新检测存储桶
+              </button>
+            </div>
+          )}
+          {!editing && !page && !issued && (ready || !!location || status.state !== 'UNCONFIGURED') && (
+            <StorageOptions
+              status={status}
+              open={(p) => {
+                clear();
+                setPage(p);
+              }}
+            />
+          )}
+          {feedback?.area !== 'tools' && error && (
+            <p role="alert" className="danger">
+              {error}
+            </p>
+          )}
+          {feedback?.success && (
+            <p role="status" className="os-success">
+              <ShieldCheck />
+              {feedback.success}
+            </p>
+          )}
+          {busy && (
+            <p role="status" className="small">
+              {busy === 'rebuild'
+                ? '请完成 Windows Hello 验证。正在备份、上传并核验，请勿关闭应用。'
+                : busy === 'probe'
+                  ? '正在检测存储桶的读写能力…'
+                  : '正在处理，请稍候…'}
+            </p>
+          )}
+          {!page && !editing && !issued && step > 1 && (
+            <StorageMaintenance
+              status={status}
               busy={!!busy}
-              error={feedback?.area === 'phone' ? error : ''}
+              run={runner('tools')}
+              error={feedback?.area === 'tools' ? error : ''}
               clearError={() => {
                 if (feedback?.error) clear();
               }}
             />
-          </div>
-        )}
-        {!editing && !issued && step > 1 && (
-          <StorageMaintenance
-            status={status}
-            busy={!!busy}
-            run={runner('tools')}
-            error={feedback?.area === 'tools' ? error : ''}
-            clearError={() => {
-              if (feedback?.error) clear();
-            }}
-          />
-        )}
-      </fieldset>
-    </section>
+          )}
+        </fieldset>
+      </section>
+    </>
   );
 }

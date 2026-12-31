@@ -2116,6 +2116,37 @@
         "title": "DeviceIdentityResponse",
         "type": "object"
       },
+      "DeviceProgress": {
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "format": "date-time",
+            "title": "Checked At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "checked_at",
+          "pending"
+        ],
+        "title": "DeviceProgress",
+        "type": "object"
+      },
       "DiaryConflictResponse": {
         "properties": {
           "content_hash": {
@@ -5213,6 +5244,18 @@
             "title": "Bucket",
             "type": "string"
           },
+          "change_id": {
+            "default": "",
+            "maxLength": 4096,
+            "pattern": "^([a-f0-9]{48})?$",
+            "title": "Change Id",
+            "type": "string"
+          },
+          "confirmed": {
+            "default": false,
+            "title": "Confirmed",
+            "type": "boolean"
+          },
           "credentials": {
             "default": false,
             "title": "Credentials",
@@ -5221,6 +5264,18 @@
           "decryption": {
             "default": false,
             "title": "Decryption",
+            "type": "boolean"
+          },
+          "delete_confirmation": {
+            "default": "",
+            "maxLength": 4096,
+            "pattern": "^([a-f0-9]{48})?$",
+            "title": "Delete Confirmation",
+            "type": "string"
+          },
+          "delete_previous": {
+            "default": false,
+            "title": "Delete Previous",
             "type": "boolean"
           },
           "endpoint": {
@@ -5242,6 +5297,17 @@
             "maxLength": 4096,
             "title": "Peer Id",
             "type": "string"
+          },
+          "prefer_lan": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prefer Lan"
           },
           "prefix": {
             "default": "",
@@ -5316,6 +5382,13 @@
       },
       "S3Result": {
         "properties": {
+          "authorized_devices": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Authorized Devices",
+            "type": "array"
+          },
           "auto": {
             "title": "Auto",
             "type": "boolean"
@@ -5335,10 +5408,39 @@
             ],
             "title": "Backup Id"
           },
+          "change_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Id"
+          },
           "corrupt": {
             "default": 0,
             "title": "Corrupt",
             "type": "integer"
+          },
+          "cutoff": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutoff"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceProgress"
+            },
+            "title": "Devices",
+            "type": "array"
           },
           "enabled": {
             "title": "Enabled",
@@ -5389,6 +5491,11 @@
             "title": "Pending Transfers",
             "type": "array"
           },
+          "prefer_lan": {
+            "default": false,
+            "title": "Prefer Lan",
+            "type": "boolean"
+          },
           "probe_issues": {
             "items": {
               "type": "string"
@@ -5421,6 +5528,11 @@
               }
             ],
             "title": "Recovery Key"
+          },
+          "recovery_saved": {
+            "default": false,
+            "title": "Recovery Saved",
+            "type": "boolean"
           },
           "restore": {
             "title": "Restore",
@@ -11106,6 +11218,47 @@
         ]
       }
     },
+    "/api/v1/sync/s3/channel": {
+      "post": {
+        "operationId": "s3_channel_api_v1_sync_s3_channel_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Channel",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
     "/api/v1/sync/s3/complete-retirement": {
       "post": {
         "operationId": "s3_complete_retirement_api_v1_sync_s3_complete_retirement_post",
@@ -11183,6 +11336,47 @@
           }
         },
         "summary": "S3 Config",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/disconnect": {
+      "post": {
+        "operationId": "s3_disconnect_api_v1_sync_s3_disconnect_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Disconnect",
         "tags": [
           "object-storage"
         ]
@@ -11434,6 +11628,47 @@
         ]
       }
     },
+    "/api/v1/sync/s3/prepare-change": {
+      "post": {
+        "operationId": "s3_prepare_change_api_v1_sync_s3_prepare_change_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Prepare Change",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
     "/api/v1/sync/s3/prepare-retirement": {
       "post": {
         "operationId": "s3_prepare_retirement_api_v1_sync_s3_prepare_retirement_post",
@@ -11511,6 +11746,47 @@
           }
         },
         "summary": "S3 Probe",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/rebuild": {
+      "post": {
+        "operationId": "s3_rebuild_api_v1_sync_s3_rebuild_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Rebuild",
         "tags": [
           "object-storage"
         ]
@@ -11762,6 +12038,47 @@
         ]
       }
     },
+    "/api/v1/sync/s3/reveal": {
+      "post": {
+        "operationId": "s3_reveal_api_v1_sync_s3_reveal_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Reveal",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
     "/api/v1/sync/s3/revoke-transfer": {
       "post": {
         "operationId": "s3_revoke_transfer_api_v1_sync_s3_revoke_transfer_post",
@@ -11798,6 +12115,47 @@
           }
         },
         "summary": "S3 Revoke Transfer",
+        "tags": [
+          "object-storage"
+        ]
+      }
+    },
+    "/api/v1/sync/s3/rotate": {
+      "post": {
+        "operationId": "s3_rotate_api_v1_sync_s3_rotate_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/S3Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/S3Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "S3 Rotate",
         "tags": [
           "object-storage"
         ]

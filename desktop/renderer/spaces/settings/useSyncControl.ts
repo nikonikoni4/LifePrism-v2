@@ -67,7 +67,11 @@ function describeRequest(status: SyncRequestStatus): SyncNotice {
     case 'expired':
       return status.peer_id
         ? { tone: 'warn', label: '等待同步结果超时', detail: '手机可能仍在同步，收到结果后将自动更新。' }
-        : { tone: 'warn', label: '未收到手机同步响应', detail: '请确认手机已打开应用且与电脑连接同一 Wi-Fi。' };
+        : {
+            tone: 'warn',
+            label: '未收到手机同步响应',
+            detail: '请确认手机已打开应用且与电脑连接同一 Wi-Fi。',
+          };
     case 'failed':
       return { tone: 'error', label: '同步未完成', detail: status.error_detail || '请检查手机网络后重试。' };
     case 'completed': {
@@ -100,7 +104,7 @@ export function latestPeerSyncAt(
     }
   }
   for (const ev of history?.events ?? []) {
-    if (ev.status < 200 || ev.status >= 300) continue;
+    if (ev.channel === 's3' || ev.status < 200 || ev.status >= 300) continue;
     const ms = Date.parse(ev.at);
     if (Number.isFinite(ms) && ms > latestMs) {
       latestMs = ms;
@@ -117,8 +121,10 @@ export function useSyncControl(preferredAddress?: string) {
 
   const storage = useQuery({
     queryKey: ['settings', 's3', backendStatus.connectionGen],
-    queryFn: () => requestSettings({kind:'s3', action:'status', data:{}}),
-    enabled: ready, retry: false, refetchInterval: 15000,
+    queryFn: () => requestSettings({ kind: 's3', action: 'status', data: {} }),
+    enabled: ready,
+    retry: false,
+    refetchInterval: (q) => (q.state.data?.pending_transfers?.length ? 2000 : 15000),
   });
   const host = useSettings('host');
   const peers = useSettings('peers', 5000);
@@ -142,9 +148,7 @@ export function useSyncControl(preferredAddress?: string) {
   const [requestingSync, setRequestingSync] = useState(false);
   const [testing, setTesting] = useState(false);
   const [probe, setProbe] = useState<SyncProbeResult | null>(null);
-  const [waitState, setWaitState] = useState<{ startedAtMs: number; secondsLeft: number } | null>(
-    null,
-  );
+  const [waitState, setWaitState] = useState<{ startedAtMs: number; secondsLeft: number } | null>(null);
   const [peerTimedOut, setPeerTimedOut] = useState(false);
   const waitRunIdRef = useRef(0);
   const handledCompleteIdRef = useRef<string | null>(null);
@@ -152,8 +156,7 @@ export function useSyncControl(preferredAddress?: string) {
   const hostData = host.data;
   const addresses = hostData?.lan_addresses ?? [];
   const chosenAddress =
-    (preferredAddress && addresses.includes(preferredAddress) ? preferredAddress : addresses[0]) ||
-    '';
+    (preferredAddress && addresses.includes(preferredAddress) ? preferredAddress : addresses[0]) || '';
 
   const activePeers = (peers.data ?? []).filter((p) => !p.is_revoked);
   const onlinePeers = activePeers.filter((p) => p.is_online);
@@ -270,10 +273,7 @@ export function useSyncControl(preferredAddress?: string) {
     setRequestingSync(true);
     try {
       const created = await requestSettings({ kind: 'requestSync' });
-      queryClient.setQueryData(
-        ['settings', 'syncRequestStatus', backendStatus.connectionGen],
-        created,
-      );
+      queryClient.setQueryData(['settings', 'syncRequestStatus', backendStatus.connectionGen], created);
       await Promise.all([syncReqQuery.refetch(), peers.refetch()]);
     } catch (e) {
       setProblem(message(e));
@@ -286,10 +286,7 @@ export function useSyncControl(preferredAddress?: string) {
     setProblem('');
     try {
       const cancelled = await requestSettings({ kind: 'cancelSyncRequest' });
-      queryClient.setQueryData(
-        ['settings', 'syncRequestStatus', backendStatus.connectionGen],
-        cancelled,
-      );
+      queryClient.setQueryData(['settings', 'syncRequestStatus', backendStatus.connectionGen], cancelled);
       await syncReqQuery.refetch();
     } catch (e) {
       setProblem(message(e));

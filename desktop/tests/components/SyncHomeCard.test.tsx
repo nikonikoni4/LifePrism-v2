@@ -19,10 +19,14 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function mountHomeWithSync(size: 's' | 'm' = 's', converged: boolean | null = true) {
+function mountHomeWithSync(size: 's' | 'm' = 's', converged: boolean | null = true, cloud?: boolean) {
   let reqState: 'none' | 'pending' | 'completed' | 'cancelled' = 'none';
   const settings = vi.fn(async (raw: SettingsCommand) => {
     const cmd = settingsCommand.parse(raw);
+    if (cmd.kind === 's3' && cmd.action === 'status')
+      return { enabled: cloud !== undefined, prefer_lan: cloud === false, writable: true, pending: 0 };
+    if (cmd.kind === 's3' && cmd.action === 'sync')
+      return { enabled: true, prefer_lan: false, writable: true, pending: 0 };
     if (cmd.kind === 'host' || cmd.kind === 'network') {
       return {
         enabled: true,
@@ -72,11 +76,7 @@ function mountHomeWithSync(size: 's' | 'm' = 's', converged: boolean | null = tr
     } else if (cmd.kind === 'cancelSyncRequest') {
       reqState = 'cancelled';
     }
-    if (
-      cmd.kind === 'requestSync' ||
-      cmd.kind === 'syncRequestStatus' ||
-      cmd.kind === 'cancelSyncRequest'
-    ) {
+    if (cmd.kind === 'requestSync' || cmd.kind === 'syncRequestStatus' || cmd.kind === 'cancelSyncRequest') {
       if (reqState === 'none') return null;
       return {
         request_id: 'home-req-1',
@@ -166,6 +166,18 @@ function mountHomeWithSync(size: 's' | 'm' = 's', converged: boolean | null = tr
 }
 
 describe('Home Sync & Connection widget (settings.sync)', () => {
+  it.each([true, false])(
+    'honors the selected sync channel even with a configured bucket (%s)',
+    async (cloud) => {
+      const { settings } = mountHomeWithSync('s', true, cloud);
+      fireEvent.click(await screen.findByRole('button', { name: '立即同步' }));
+      await waitFor(() =>
+        expect(settings).toHaveBeenCalledWith(
+          cloud ? { kind: 's3', action: 'sync', data: {} } : { kind: 'requestSync' },
+        ),
+      );
+    },
+  );
   it('registers in appCatalog and fresh default home layout', () => {
     expect(appCatalog.widgets.has('settings.sync')).toBe(true);
     const defaults = defaultWidgets([...appCatalog.widgets.values()], 'home');

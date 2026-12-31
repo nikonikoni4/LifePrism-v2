@@ -10,11 +10,6 @@ export type StorageRun = (
 ) => Promise<Results['s3'] | undefined>;
 
 const tasks = {
-  'pre-merge-backup': ['创建本地备份', '在这台电脑保存一份当前数据。请记下生成的备份编号。'],
-  'restore-backup': ['从本地备份恢复', '将备份恢复到独立目录，当前数据保持不变。'],
-  'backup-verify': ['验证云端备份', '检查云端记录和附件是否完整，可能需要一些时间。'],
-  snapshot: ['创建云端快照', '上传当前数据的完整快照，供其他设备恢复。'],
-  restore: ['从云端快照恢复', '读取远端快照并恢复数据。建议先创建本地备份。'],
   'prepare-retirement': [
     '准备更换主电脑',
     '暂停本机上传并生成交接凭证。请将凭证保存在安全位置，供新电脑使用。',
@@ -24,7 +19,6 @@ const tasks = {
   handover: ['接替原来的主电脑', '请提供旧电脑生成的交接凭证。本机会先备份数据，再接替旧电脑。'],
   'resume-handover': ['继续未完成的交接', '使用原保险库的恢复密钥继续上次中断的主电脑交接。'],
   'retire-mobile': ['移除旧手机', '使用手机生成的退出凭证，停止该设备向保险库发布新记录。'],
-  rejoin: ['修复同步分歧', '先在本地备份，再隔离有分歧的数据并重新加入。仅在同步历史发生分歧时使用。'],
   'emergency-handover': [
     '紧急接管主电脑',
     '仅在旧电脑无法使用时执行。旧电脑将失去写入权限，尚未上传的记录可能永久丢失。',
@@ -55,15 +49,21 @@ export function RecoveryFields({
           onChange={(e) => setRecovery(e.target.value)}
         />
       </label>
-      <label className="field">
-        附加口令（设置过才需要）
-        <input
-          type="password"
-          autoComplete="off"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-      </label>
+      <details className="os-extra">
+        <summary>
+          旧库解锁选项
+          <ChevronDown />
+        </summary>
+        <label className="field">
+          附加口令（设置过才需要）
+          <input
+            type="password"
+            autoComplete="off"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+      </details>
     </div>
   );
 }
@@ -83,7 +83,6 @@ export function StorageMaintenance({
 }) {
   const [task, setTask] = useState<Task>();
   const [ticket, setTicket] = useState('');
-  const [backup, setBackup] = useState('');
   const [recovery, setRecovery] = useState('');
   const [password, setPassword] = useState('');
   const [receipt, setReceipt] = useState('');
@@ -92,8 +91,8 @@ export function StorageMaintenance({
     ['cancel-retirement', 'retire-mobile', 'handover', 'resume-handover', 'emergency-handover'].includes(
       task,
     );
+  const useHello = status.recovery_saved && (task === 'retire-mobile' || task === 'cancel-retirement');
   const needsTicket = task === 'handover' || task === 'retire-mobile';
-  const needsBackup = task === 'restore-backup';
   const frozen = status.freeze !== 'none';
   const active = status.enabled;
   function open(next?: Task) {
@@ -108,13 +107,11 @@ export function StorageMaintenance({
     const result = await run(action, {
       ...(needsKey ? { recovery_key: recovery.trim(), passphrase: password } : {}),
       ...(needsTicket ? { ticket: ticket.trim() } : {}),
-      ...(needsBackup ? { backup_id: backup.trim() } : {}),
     });
     setRecovery('');
     setPassword('');
     if (!result) return;
-    if (result.backup_id) setBackup(result.backup_id);
-    if (result.ticket || result.backup_id) setReceipt(result.ticket || result.backup_id || '');
+    if (result.ticket) setReceipt(result.ticket);
     else open();
   }
   function item(key: Task) {
@@ -132,31 +129,6 @@ export function StorageMaintenance({
   return (
     <>
       <div className="os-tools">
-        <details>
-          <summary>
-            备份与恢复
-            <ChevronDown />
-          </summary>
-          {active && (
-            <p className="small">
-              {status.backup === 'backup_complete' ? '云端备份已验证' : '云端备份尚未完整验证'}
-              {status.verified_at ? ' · ' + new Date(status.verified_at).toLocaleString() : ''}
-              {status.missing || status.corrupt
-                ? ' · 缺失 ' + status.missing + ' 项，损坏 ' + status.corrupt + ' 项'
-                : ''}
-            </p>
-          )}
-          {item('pre-merge-backup')}
-          {item('restore-backup')}
-          {active && (
-            <>
-              {item('backup-verify')}
-              {status.writable && item('snapshot')}
-              {item('restore')}
-              {item('rejoin')}
-            </>
-          )}
-        </details>
         <details>
           <summary>
             更换电脑与移除设备
@@ -189,13 +161,8 @@ export function StorageMaintenance({
           {receipt ? (
             <>
               <label className="field">
-                {task === 'pre-merge-backup' ? '本地备份编号' : '交接凭证'} · 请妥善保存
-                <textarea
-                  readOnly
-                  rows={task === 'pre-merge-backup' ? 2 : 6}
-                  value={receipt}
-                  onFocus={(e) => e.target.select()}
-                />
+                交接凭证 · 请妥善保存
+                <textarea readOnly rows={6} value={receipt} onFocus={(e) => e.target.select()} />
               </label>
               <div className="os-end">
                 <button className="primary" onClick={() => open()}>
@@ -207,21 +174,30 @@ export function StorageMaintenance({
             <>
               <p>{tasks[task][1]}</p>
               <fieldset disabled={busy}>
-                {needsKey && <RecoveryFields {...{ recovery, password, setRecovery, setPassword }} />}
+                {useHello && (
+                  <>
+                    <p>通过 Windows Hello 验证后继续。</p>
+                    <details className="os-extra">
+                      <summary>旧库解锁选项</summary>
+                      <label className="field">
+                        附加口令（设置过才需要）
+                        <input
+                          type="password"
+                          autoComplete="off"
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                        />
+                      </label>
+                    </details>
+                  </>
+                )}
+                {needsKey && !useHello && (
+                  <RecoveryFields {...{ recovery, password, setRecovery, setPassword }} />
+                )}
                 {needsTicket && (
                   <label className="field">
                     {task === 'handover' ? '旧电脑交接凭证' : '手机退出凭证'}
                     <textarea rows={4} value={ticket} onChange={(e) => setTicket(e.target.value)} />
-                  </label>
-                )}
-                {needsBackup && (
-                  <label className="field">
-                    本地备份编号
-                    <input
-                      value={backup}
-                      placeholder="32 位备份编号"
-                      onChange={(e) => setBackup(e.target.value)}
-                    />
                   </label>
                 )}
                 {error && (
@@ -233,9 +209,7 @@ export function StorageMaintenance({
                   <button onClick={() => open()}>取消</button>
                   <button
                     disabled={Boolean(
-                      (needsKey && !recovery.trim()) ||
-                        (needsTicket && !ticket.trim()) ||
-                        (needsBackup && !/^[a-f0-9]{32}$/.test(backup.trim())),
+                      (needsKey && !useHello && !recovery.trim()) || (needsTicket && !ticket.trim()),
                     )}
                     className={task === 'emergency-handover' ? 'danger' : 'primary'}
                     onClick={() => void confirm(task)}

@@ -498,6 +498,10 @@ class AppContainer:
     _close_lock: threading.Lock = field(default_factory=threading.Lock)
     _closed: bool = False
 
+    def reconcile_before_storage_change(self) -> None:
+        for hook in self._s3_pre_sync_hooks:
+            hook.before_sync_read()
+
     def build_object_sync_engine(
         self,
         store: AppendOnlyObjectStorePort,
