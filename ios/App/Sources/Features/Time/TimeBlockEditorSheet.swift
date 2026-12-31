@@ -46,6 +46,20 @@ struct TimeBlockEditorSheet: View {
     @State private var activeTimeField: ActiveTimeField?
     @State private var errorMessage: String?
     @State private var confirmingDelete = false
+    @State private var confirmClose = false
+    @State private var initial: Draft?
+
+    private struct Draft: Equatable {
+        let content: String
+        let start: Int
+        let end: Int
+        let color: String
+    }
+
+    private var draft: Draft {
+        Draft(content: content, start: startTotalSeconds, end: endTotalSeconds, color: selectedColorHex)
+    }
+    private var hasChanges: Bool { initial.map { $0 != draft } ?? false }
     @State private var isSubmitting = false
     @FocusState private var isContentFocused: Bool
 
@@ -192,7 +206,18 @@ struct TimeBlockEditorSheet: View {
                             )
                     }
 
-                    bottomActions
+                    if isEdit {
+                        Button("删除时段记录", role: .destructive) {
+                            isContentFocused = false
+                            confirmingDelete = true
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .disabled(isSubmitting)
+                        .alert("删除这条时段记录？", isPresented: $confirmingDelete) {
+                            Button("取消", role: .cancel) {}
+                            Button("确认删除", role: .destructive) { Task { await performDelete() } }
+                        }
+                    }
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
@@ -206,7 +231,7 @@ struct TimeBlockEditorSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") {
                         isContentFocused = false
-                        onDismiss()
+                        if hasChanges { confirmClose = true } else { onDismiss() }
                     }
                     .disabled(isSubmitting)
                 }
@@ -226,19 +251,11 @@ struct TimeBlockEditorSheet: View {
                     .disabled(isSubmitting)
                 }
 
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button {
-                        isContentFocused = false
-                    } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.system(size: 17))
-                            .foregroundColor(palette.ink)
-                    }
-                    .accessibilityLabel("收起键盘")
-                }
             }
         }
+        .onAppear { if initial == nil { initial = draft } }
+        .interactiveDismissDisabled(hasChanges || isSubmitting)
+        .confirmDiscard($confirmClose, discard: onDismiss)
     }
 
     // MARK: - 1. 内容
@@ -266,6 +283,8 @@ struct TimeBlockEditorSheet: View {
                             .background(Capsule(style: .continuous).fill(palette.soft))
                     }
                     .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                     .accessibilityLabel("收起键盘")
                 }
             }
@@ -280,6 +299,7 @@ struct TimeBlockEditorSheet: View {
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $content)
+                    .accessibilityLabel("时段内容")
                     .focused($isContentFocused)
                     .font(.system(size: 15))
                     .foregroundColor(palette.ink)
@@ -559,63 +579,10 @@ struct TimeBlockEditorSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("颜色 \(swatch.name)")
+                    .accessibilityAddTraits(selectedColorHex == swatch.fillHex ? .isSelected : [])
                 }
             }
         }
-    }
-
-    // MARK: - Bottom Actions
-
-    private var bottomActions: some View {
-        HStack(spacing: 10) {
-            if isEdit {
-                Button {
-                    isContentFocused = false
-                    if confirmingDelete {
-                        Task { await performDelete() }
-                    } else {
-                        confirmingDelete = true
-                    }
-                } label: {
-                    Label(confirmingDelete ? "确认删除" : "删除", systemImage: "trash")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(palette.danger)
-                        .padding(.horizontal, 14)
-                        .frame(height: 44)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(palette.danger.opacity(confirmingDelete ? 0.2 : 0.1))
-                        )
-                }
-                .buttonStyle(.plain)
-                .disabled(isSubmitting)
-            }
-
-            Button {
-                isContentFocused = false
-                Task { await performSave() }
-            } label: {
-                Group {
-                    if isSubmitting {
-                        ProgressView()
-                            .tint(palette.onBrand)
-                    } else {
-                        Text(isEdit ? "保存修改" : "保存")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                }
-                .foregroundColor(palette.onBrand)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.brand)
-                )
-            }
-            .buttonStyle(.plain)
-            .disabled(isSubmitting)
-        }
-        .padding(.top, 2)
     }
 
     // MARK: - Persistence

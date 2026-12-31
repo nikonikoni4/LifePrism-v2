@@ -102,6 +102,18 @@ struct RecordEditorView: View {
                         }.disabled(busy)
                     }
                     ToolbarItem(placement: .principal) { title }
+                if !locked && row?.item.canDelete == true {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Menu {
+                            Button(role: .destructive) {
+                                endInput()
+                                deleting = true
+                            } label: { Label("删除记录", systemImage: "trash") }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("记录操作")
+                        .disabled(busy || recording)
+                    }
+                }
                     ToolbarItem(placement: .confirmationAction) {
                         if !locked {
                             Button("保存") { save(scroll) }.fontWeight(.semibold)
@@ -140,7 +152,7 @@ struct RecordEditorView: View {
             }
             .sheet(item: $panel, onDismiss: performPendingAction) { item in
                 RecordEditorSheets(panel: item, store: store, workspace: workspace,
-                                   selectedType: type, canDelete: row?.item.canDelete == true,
+                                   selectedType: type,
                                    date: $date, snapshot: $snapshot, files: $files,
                                    selectType: changeType, perform: { pendingAction = $0 })
             }
@@ -288,7 +300,6 @@ struct RecordEditorView: View {
         case .pickVideo: chooseVideo = true
         case .film: film()
         case .record: toggleRecording()
-        case .delete: deleting = true
         }
     }
 

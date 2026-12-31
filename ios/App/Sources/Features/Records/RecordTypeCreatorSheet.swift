@@ -66,6 +66,26 @@ struct RecordTypeCreatorView: View {
     @State private var fields: [DraftRecordField] = []
     @State private var errorText = ""
     @State private var busy = false
+    @State private var confirmClose = false
+    @State private var returnToPicker = false
+    @Environment(\.dismiss) private var dismiss
+    var nested = false
+
+    private var hasChanges: Bool {
+        !name.isEmpty || !description.isEmpty || iconKey != "NotebookPen" || colorHex != "#437765" || !fields.isEmpty
+    }
+
+    private func requestClose(back: Bool = false) {
+        guard !busy else { return }
+        if hasChanges {
+            returnToPicker = back
+            confirmClose = true
+        } else if back {
+            dismiss()
+        } else {
+            onClose()
+        }
+    }
 
     private var palette: LifePrismPalette { store.palette }
     private var selectedColor: Color { Color(lpHex: colorHex) }
@@ -142,14 +162,35 @@ struct RecordTypeCreatorView: View {
             }
         }
         .background(palette.diaryCanvas.ignoresSafeArea())
-        .navigationTitle("新建记录类型")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(action: onClose) { Image(systemName: "xmark") }
-                    .accessibilityLabel("关闭")
-                    .disabled(busy)
+        .interactiveDismissDisabled(hasChanges || busy)
+        .customBackNavigation(busy ? .blocked : hasChanges ? .handle { requestClose(back: nested) } : .pop)
+        .confirmDiscard($confirmClose) {
+            if returnToPicker { dismiss() } else { onClose() }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: 4) {
+                if nested {
+                    Button { requestClose(back: true) } label: {
+                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("返回")
+                } else {
+                    Color.clear.frame(width: 44, height: 44)
+                }
+                Text("新建记录类型")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity)
+                Button { requestClose() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("关闭")
             }
+            .disabled(busy)
+            .foregroundStyle(palette.diaryInk)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(palette.diaryCanvas)
         }
     }
 
@@ -192,6 +233,8 @@ struct RecordTypeCreatorView: View {
                     .foregroundColor(palette.diaryMute)
             }
             TextField("例如：咖啡探店、观影票根、读书", text: $name)
+                .accessibilityLabel("类型名称")
+                .accessibilityIdentifier("recordType.name")
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
                 .background(palette.diarySurface, in: RoundedRectangle(cornerRadius: 12))
@@ -506,7 +549,7 @@ struct RecordTypeCreatorView: View {
                 .font(.caption)
                 .foregroundColor(palette.diaryMute)
                 .padding(.top, 2)
-            Text("新建保存后，iOS 端不开放对已有类型字段的修改；后续如需增改字段、停用或归档类型，请在同步后的 Windows 端管理。")
+            Text("创建后，请在 Windows 上修改字段或归档类型。")
                 .font(.caption)
                 .foregroundColor(palette.diaryMute)
                 .lineSpacing(3)

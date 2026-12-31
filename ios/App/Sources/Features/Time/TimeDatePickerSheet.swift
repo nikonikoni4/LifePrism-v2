@@ -73,7 +73,7 @@ struct TimeDatePickerSheet: View {
 
                     Spacer()
 
-                    Text("\(displayedYear)年 \(displayedMonth)月")
+                    Text("\(String(displayedYear))年 \(displayedMonth)月")
                         .font(.system(size: 16.5, weight: .bold))
                         .foregroundColor(palette.ink)
                         .monospacedDigit()

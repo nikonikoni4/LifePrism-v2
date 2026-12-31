@@ -15,6 +15,9 @@ struct LlmSettingsView: View {
     @State private var statusBanner: String?
     @State private var isError: Bool = false
     @State private var isSaving: Bool = false
+    @State private var confirmRemoval = false
+    @State private var loaded = false
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Form {
@@ -23,8 +26,8 @@ struct LlmSettingsView: View {
                     Image(systemName: "lock.shield.fill")
                         .foregroundColor(store.palette.brand)
                         .padding(.top, 2)
-                    Text("密钥只保存在本机钥匙串。日常同步不传输密钥。可在「配对与同步」中导入电脑单独授权的在线模型。")
-                        .font(.caption)
+                    Text("密钥保存在本机钥匙串，不参与日常同步。也可以在「配对与同步」中从电脑导入已授权的模型。")
+                        .font(.subheadline)
                         .foregroundColor(.secondary)
                 }
             }
@@ -65,7 +68,10 @@ struct LlmSettingsView: View {
             }
 
             Section("快速预设") {
-                HStack(spacing: 8) {
+                let layout = textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 6))
+                layout {
                     presetChip("DeepSeek") {
                         providerKind = .openAICompatible
                         baseURL = "https://api.deepseek.com/v1"
@@ -90,16 +96,24 @@ struct LlmSettingsView: View {
                     Text("Anthropic").tag(LlmProviderKind.anthropic)
                 }
 
-                TextField("Base URL", text: $baseURL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .keyboardType(.URL)
-                    .font(.callout.monospaced())
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("服务地址").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("Base URL", text: $baseURL)
+                        .accessibilityLabel("服务地址")
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.callout.monospaced())
+                }
 
-                TextField("模型名称（如 deepseek-chat / gpt-4o-mini）", text: $model)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .font(.callout.monospaced())
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("模型名称").font(.subheadline).foregroundStyle(.secondary)
+                    TextField("例如 deepseek-chat", text: $model)
+                        .accessibilityLabel("模型名称")
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.callout.monospaced())
+                }
 
                 HStack {
                     if showKey {
@@ -117,8 +131,10 @@ struct LlmSettingsView: View {
                     } label: {
                         Image(systemName: showKey ? "eye.slash" : "eye")
                             .foregroundColor(.secondary)
+                            .frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(showKey ? "隐藏密钥" : "显示密钥")
                 }
             }
 
@@ -137,7 +153,7 @@ struct LlmSettingsView: View {
                         if isSaving {
                             ProgressView()
                         } else {
-                            Text("保存到本机 Keychain")
+                            Text("保存模型")
                                 .font(.headline)
                         }
                         Spacer()
@@ -147,24 +163,34 @@ struct LlmSettingsView: View {
 
                 if hasStoredConfig {
                     Button("移除当前模型服务和密钥", role: .destructive) {
-                        Task { await clearConfig() }
+                        confirmRemoval = true
                     }
                 }
             }
         }
+        .disabled(!loaded || isSaving)
+        .overlay { if !loaded { ProgressView("读取配置…") } }
+        .alert("移除当前模型服务和密钥？", isPresented: $confirmRemoval) {
+            Button("取消", role: .cancel) {}
+            Button("移除", role: .destructive) { Task { await clearConfig() } }
+        } message: {
+            Text("移除后需重新配置此服务，已有会话会保留。")
+        }
         .navigationTitle("聊天模型")
         .navigationBarTitleDisplayMode(.inline)
         .task {
+            guard !loaded else { return }
             await store.refreshModels()
             await loadExisting()
+            loaded = true
         }
     }
 
     private func presetChip(_ title: String, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.caption.weight(.semibold))
+            .font(.subheadline.weight(.medium))
             .buttonStyle(.bordered)
-            .controlSize(.small)
+            .controlSize(.regular)
     }
 
     private func select(_ id: String, _ name: String) async {
@@ -189,7 +215,7 @@ struct LlmSettingsView: View {
                 hasStoredConfig = true
             }
         } catch {
-            statusBanner = "读取 Keychain 失败：\(error.localizedDescription)"
+            statusBanner = "读取本机钥匙串失败：\(error.localizedDescription)"
             isError = true
         }
     }
@@ -208,7 +234,8 @@ struct LlmSettingsView: View {
             try await store.saveLlmConfig(cfg)
             hasStoredConfig = true
             isError = false
-            statusBanner = "已安全保存到本机 Keychain。"
+            statusBanner = nil
+            showKey = false
             store.showToast("已保存聊天模型配置")
         } catch {
             isError = true
@@ -217,12 +244,14 @@ struct LlmSettingsView: View {
     }
 
     private func clearConfig() async {
+        isSaving = true
+        defer { isSaving = false }
         do {
             try await store.clearLlmConfig()
             hasStoredConfig = false
             await loadExisting()
             isError = false
-            statusBanner = "已从本机 Keychain 清除密钥。"
+            statusBanner = nil
             store.showToast("已清除模型密钥")
         } catch {
             isError = true

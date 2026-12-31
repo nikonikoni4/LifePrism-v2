@@ -268,8 +268,13 @@ struct ChatView: View {
 
         return VStack(spacing: 6) {
             if current?.hasKey != true {
-                Button(current == nil ? "选择聊天模型后即可发送 ›" : "补充 API Key 后即可发送 ›") { modelsOpen = true }
-                    .font(.subheadline)
+                Button {
+                    typing = false
+                    modelsOpen = true
+                } label: {
+                    Label(current == nil ? "设置聊天模型" : "补充 API 密钥", systemImage: "slider.horizontal.3")
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                }
             }
             if !photos.isEmpty {
                 ChatPhotoStrip(store: store, session: id, ids: [], draft: photos, remove: { key in
@@ -330,11 +335,12 @@ struct ChatView: View {
                         Image(systemName: composer.running ? "stop.fill" : "arrow.up")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(palette.onBrand)
-                            .frame(width: 38, height: 38).background(palette.brand, in: Circle())
+                            .frame(width: 38, height: 38).background(composer.running || enabled ? palette.brand : palette.mute.opacity(0.35), in: Circle())
                             .frame(width: 44, height: 44)
                     }
                     .disabled(!composer.running && !enabled)
                     .accessibilityLabel(composer.running ? "停止回复" : "发送消息")
+                    .accessibilityHint(!composer.running && current?.hasKey != true ? "请先设置聊天模型" : "")
                     .transition(.identity)
                 }
             }

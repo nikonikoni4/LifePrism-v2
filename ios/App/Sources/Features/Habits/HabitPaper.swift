@@ -51,14 +51,18 @@ struct HabitStyle {
 }
 
 struct HabitDayHeading: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let style: HabitStyle
     let day: String
     let hits: Int
     let count: Int
     var body: some View {
         VStack(spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-                Text("今天").font(.system(size: 23, weight: .semibold, design: .serif))
+            let layout = textSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 9))
+            layout {
+                Text("今天").font(.system(.title2, design: .serif, weight: .semibold))
                 Text(day)
                     .font(.subheadline).foregroundColor(style.p.diaryMute)
                 Spacer(minLength: 0)
@@ -124,6 +128,7 @@ struct HabitCue: View {
 }
 
 struct HabitPaperTile: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let style: HabitStyle
     let h: HabitItem
     let show: () -> Void
@@ -136,11 +141,15 @@ struct HabitPaperTile: View {
                     HStack(spacing: 10) {
                         style.icon(h.symbol)
                         VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 7) {
-                                Text(h.name).font(.system(size: 17, weight: .semibold)).lineLimit(2)
+                            let layout = textSize.isAccessibilitySize
+                                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
+                                : AnyLayout(HStackLayout(spacing: 7))
+                            layout {
+                                Text(h.name).font(.headline).lineLimit(textSize.isAccessibilitySize ? nil : 2)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 style.level(h)
                             }
-                            HStack(spacing: 9) {
+                            layout {
                                 Text(h.schedule).foregroundColor(style.p.diaryMute)
                                 if h.streak > 0 {
                                     HStack(spacing: 3) {
@@ -152,7 +161,10 @@ struct HabitPaperTile: View {
                         }
                         Spacer(minLength: 0)
                     }
-                    HStack {
+                    let progressLayout = textSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                        : AnyLayout(HStackLayout())
+                    progressLayout {
                         Text("本轮 \(h.hits.count) / \(h.total)")
                         Spacer()
                         Text(h.hits.count >= h.goal ? "已达标" : "\(h.goal) 次达标")

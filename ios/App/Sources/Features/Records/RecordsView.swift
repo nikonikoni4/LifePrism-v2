@@ -15,10 +15,11 @@ private enum RecordTab: String, CaseIterable {
 }
 
 private enum RecordScope: Equatable {
-    case manual, external, type(String)
+    case all, manual, external, type(String)
 
     func contains(_ row: RecordRow) -> Bool {
         switch self {
+        case .all: return true
         case .manual: return row.record.sourceKind == .manual
         case .external: return row.record.sourceKind == .external
         case .type(let id): return row.record.sourceKind == .manual && row.record.typeId == id
@@ -57,13 +58,15 @@ struct RecordsView: View {
     @FocusState private var focus: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(store: AppStore, external: Bool, day: String?, initialTypeId: String? = nil) {
+    init(store: AppStore, external: Bool, day: String?, initialTypeId: String? = nil, initialQuery: String = "") {
         self.store = store
         if let typeId = initialTypeId, !external {
             _scope = State(initialValue: .type(typeId))
         } else {
-            _scope = State(initialValue: external ? .external : .manual)
+            _scope = State(initialValue: external ? .external : .all)
         }
+        _query = State(initialValue: initialQuery)
+        _searching = State(initialValue: !initialQuery.isEmpty)
         _interval = State(initialValue: RecordInterval(day: day))
     }
 
@@ -71,7 +74,14 @@ struct RecordsView: View {
     private var accent: Color { palette.phase.isDark ? palette.diaryAccent : Color(lpHex: "#a03f30") }
     private var manual: [CustomRecordType] { workspace?.types.filter { $0.sourceKind == .manual } ?? [] }
     private var selected: CustomRecordType? { manual.first { scope == .type($0.id) } }
-    private var title: String { scope == .external ? "外部导入" : selected?.name ?? "全部记录" }
+    private var title: String {
+        switch scope {
+        case .all: return "全部记录"
+        case .external: return "外部导入"
+        case .manual: return "手动记录"
+        case .type: return selected?.name ?? "手动记录"
+        }
+    }
     private var canCreate: Bool {
         scope != .external && selected?.archived != true
     }
@@ -92,9 +102,13 @@ struct RecordsView: View {
         interval.start == nil && workspace?.hasEarlier == true
     }
 
-    private var rows: [RecordRow] {
+    private var matchingRows: [RecordRow] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let subset = workspace?.rows.filter { scope.contains($0) && interval.includes($0.day) && $0.matches(term) } ?? []
+        return workspace?.rows.filter { interval.includes($0.day) && $0.matches(term) } ?? []
+    }
+
+    private var rows: [RecordRow] {
+        let subset = matchingRows.filter(scope.contains)
         return ascending ? Array(subset.reversed()) : subset
     }
 
@@ -269,7 +283,9 @@ struct RecordsView: View {
 
     @ViewBuilder private func content(_ model: RecordWorkspace, _ visible: [RecordRow]) -> some View {
         if tab == .chart {
-            let types = selected.map { [$0] } ?? model.types.filter { $0.sourceKind == (scope == .external ? .external : .manual) }
+            let types = selected.map { [$0] } ?? model.types.filter {
+                scope == .all || $0.sourceKind == (scope == .external ? .external : .manual)
+            }
             RecordTrends(rows: visible, types: types)
         } else if visible.isEmpty {
             VStack(spacing: 14) {
@@ -281,7 +297,7 @@ struct RecordsView: View {
                     Text("暂无外部导入记录")
                 } else if manual.isEmpty {
                     Text("还没有记录类型")
-                    Text("可以直接新建自定义记录类型，或同步 Windows 已创建的类型。").font(.subheadline).foregroundColor(.secondary)
+                    Text("可在这里创建，或从 Windows 同步。").font(.subheadline).foregroundColor(.secondary)
                     Button("新建记录类型") { sheet = .newType }
                         .buttonStyle(.borderedProminent)
                 } else {
@@ -342,7 +358,8 @@ struct RecordsView: View {
                         existingTypes: workspace?.types ?? [],
                         accent: accent,
                         onClose: { sheet = nil },
-                        onCreated: handleCreatedType
+                        onCreated: handleCreatedType,
+                        nested: true
                     )
                 } label: {
                     HStack(spacing: 12) {
@@ -353,10 +370,6 @@ struct RecordsView: View {
                             Text("新建记录类型")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundColor(accent)
-                            Text("可配置名称、图标、颜色与初始字段，创建后不开放修改已有字段")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .multilineTextAlignment(.leading)
                         }
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
@@ -368,6 +381,7 @@ struct RecordsView: View {
                     .background(palette.diarySurface, in: RoundedRectangle(cornerRadius: 14))
                     .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.diaryBorder, lineWidth: 1))
                 }
+                .accessibilityIdentifier("records.createType")
                 .buttonStyle(.plain)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
@@ -378,7 +392,7 @@ struct RecordsView: View {
                 List {
                     Section("选择已有类型（\(activeManual.count)）") {
                         if activeManual.isEmpty {
-                            Text("还没有可用的手动记录类型，点击上方「新建记录类型」创建第一个。")
+                            Text("还没有可用的手动记录类型")
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                         } else {
@@ -414,22 +428,24 @@ struct RecordsView: View {
     }
 
     private var typePicker: some View {
-        let all = workspace?.rows ?? []
+        let all = matchingRows
+        let counts = Dictionary(grouping: all, by: { $0.record.typeId }).mapValues(\.count)
         return NavigationStack {
             List {
-                choice(.manual, label: "全部记录", icon: "square.stack.3d.up",
+                choice(.all, label: "全部记录", icon: "square.stack.3d.up", count: all.count)
+                choice(.manual, label: "手动记录", icon: "pencil",
                        count: all.filter { $0.record.sourceKind == .manual }.count)
                 Section("记录类型") {
                     ForEach(manual) { type in
                         choice(.type(type.id), label: type.name, icon: type.recordSymbol,
-                               count: workspace?.counts[type.id] ?? 0, color: Color(lpHex: type.color),
+                               count: counts[type.id] ?? 0, color: Color(lpHex: type.color),
                                note: type.archived ? "已归档" : nil)
                     }
                 }
                 Section {
                     choice(.external, label: "外部导入", icon: "tray.and.arrow.down",
                            count: all.filter { $0.record.sourceKind == .external }.count, note: "只读")
-                } footer: { Text("可在右上角「＋」新建自定义记录类型（含初始字段）；已有类型的字段修改与归档请在 Windows 端完成。") }
+                }
             }
             .navigationTitle("选择记录类型").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) {

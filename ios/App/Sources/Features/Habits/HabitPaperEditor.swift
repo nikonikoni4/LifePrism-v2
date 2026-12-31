@@ -7,6 +7,14 @@ struct HabitPaperEditor: View {
     @State var draft: HabitItem
     var nested = false
     @State private var confirm = false
+    @State private var initial: HabitItem?
+
+    private var hasChanges: Bool {
+        guard let initial else { return false }
+        return draft.name != initial.name || draft.icon != initial.icon ||
+            draft.minimum != initial.minimum || draft.frequency != initial.frequency ||
+            draft.custom != initial.custom || draft.level != initial.level || draft.paused != initial.paused
+    }
     @Environment(\.dismiss) private var dismiss
 
     private var original: HabitItem? { model.cards.first { $0.id == draft.id } }
@@ -19,7 +27,7 @@ struct HabitPaperEditor: View {
     }
 
     var body: some View {
-        HabitPaperFrame(style: style, title: original == nil ? "新建习惯" : "编辑习惯", nested: nested) {
+        HabitPaperFrame(style: style, title: original == nil ? "新建习惯" : "编辑习惯", nested: nested, hasChanges: hasChanges) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 21) {
                     VStack(alignment: .leading, spacing: 9) {
@@ -77,7 +85,9 @@ struct HabitPaperEditor: View {
                         if restart { confirm = true } else { save() }
                     }.padding(.horizontal, 18).padding(.vertical, 10).background(style.p.diaryCanvas)
                 }
-        }.alert("重新开始本轮挑战？", isPresented: $confirm) {
+        }
+        .onAppear { if initial == nil { initial = draft } }
+        .alert("重新开始本轮挑战？", isPresented: $confirm) {
             Button("重新开始") { save() }
             Button("取消", role: .cancel) {}
         } message: {

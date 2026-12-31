@@ -255,7 +255,7 @@ struct MoodRecordView: View {
             HStack(alignment: .center, spacing: 12) {
                 Text("\(entry.score)").font(.system(size: 32, design: .serif))
                 if entry.moodWords.isEmpty {
-                    Text(style.label)
+                    Text(MoodScene.descriptor(entry.score).label)
                 } else {
                     ChipFlowLayout(spacing: 8) {
                         ForEach(entry.moodWords, id: \.self) { word in

@@ -59,6 +59,7 @@ struct MoodView: View {
         }
         .customBackNavigation(backSwipe)
         .environment(\.colorScheme, .light)
+        .preference(key: PageColorScheme.self, value: .light)
         .onAppear { if sourceTab == nil { sourceTab = store.selectedTab } }
         .onDisappear { sound.stop() }
         .onChange(of: store.selectedTab) { _ in sound.stop() }
@@ -68,7 +69,7 @@ struct MoodView: View {
         }
         .sheet(isPresented: $showingComposer) {
             MoodComposer(store: store, vm: vm, close: { showingComposer = false }, save: { save() })
-                .environment(\.colorScheme, .light)
+                .preferredColorScheme(.light)
         }
         .alert("保存当前心情？", isPresented: $confirmLeave) {
             Button("保存") { save(thenLeave: true) }
@@ -107,7 +108,7 @@ struct MoodView: View {
                     showingLexiconSheet = false
                 }
             )
-            .environment(\.colorScheme, .light)
+            .preferredColorScheme(.light)
         }
     }
 
@@ -230,7 +231,7 @@ struct MoodView: View {
                     .font(.system(size: 61, weight: .regular, design: .serif))
                     .monospacedDigit()
                 Rectangle().fill(.black.opacity(0.19)).frame(width: 1, height: 28)
-                Text(descriptor.label).tracking(4).font(.system(size: 25, weight: .medium, design: .serif))
+                Text(vm.selectedWords.first ?? descriptor.label).lineLimit(1).minimumScaleFactor(0.7).tracking(4).font(.system(size: 25, weight: .medium, design: .serif))
             }
             Text(interacted ? descriptor.whisper : scene.hint)
                 .font(.system(size: 13)).tracking(0.6)

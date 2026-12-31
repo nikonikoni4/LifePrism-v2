@@ -117,7 +117,7 @@ struct HomeView: View {
                     Text(info.weekday)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(palette.ink)
-                    Text("\(info.year) 年")
+                    Text("\(String(info.year)) 年")
                         .font(.system(size: 12))
                         .foregroundColor(palette.ink.opacity(0.78))
                 }

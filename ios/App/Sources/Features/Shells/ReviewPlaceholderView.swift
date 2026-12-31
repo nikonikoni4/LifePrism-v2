@@ -204,7 +204,7 @@ struct ReviewPlaceholderView: View {
                     .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
             )
 
-            Text("点按任意日期下钻至「日回顾」，周期汇总图表界面将在后续阶段补齐。")
+            Text("选择日期查看当日回顾")
                 .font(.caption)
                 .foregroundColor(palette.mute)
                 .padding(.horizontal, 4)

@@ -15,12 +15,7 @@ struct TimeViewOptionsSheet: View {
     @Binding var hourHeight: CGFloat
     let onDismiss: () -> Void
 
-    private let zoomPresets: [(height: CGFloat, label: String)] = [
-        (44, "60%"),
-        (72, "100%"),
-        (104, "145%"),
-        (140, "195%"),
-    ]
+    private let zoomPresets: [CGFloat] = [44, 72, 104, 140]
 
     var body: some View {
         NavigationStack {
@@ -79,12 +74,12 @@ struct TimeViewOptionsSheet: View {
                         }
                     }
 
-                    let zoomPct = Int(((hourHeight / 72.0) * 100.0).rounded())
+                    let zoomPct = TimeFormatting.zoomPercent(hourHeight)
                     optionGroup(title: "纵轴缩放（\(zoomPct)%）") {
                         pillRow {
-                            ForEach(zoomPresets, id: \.label) { preset in
-                                optionPill(preset.label, selected: abs(hourHeight - preset.height) < 1) {
-                                    hourHeight = preset.height
+                            ForEach(zoomPresets, id: \.self) { preset in
+                                optionPill("\(TimeFormatting.zoomPercent(preset))%", selected: zoomPct == TimeFormatting.zoomPercent(preset)) {
+                                    hourHeight = preset
                                 }
                             }
                         }

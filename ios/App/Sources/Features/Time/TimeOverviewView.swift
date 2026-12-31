@@ -357,9 +357,6 @@ struct TimeOverviewView: View {
                     Text("活动摘要")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundColor(palette.ink)
-                    Text("\(TimeFormatting.monthDayWeekday(selectedDate)) · \(selectedDate)")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(palette.mute)
                 }
                 Spacer()
                 if selectedDate != today {
@@ -418,7 +415,7 @@ struct TimeOverviewView: View {
                             Image(systemName: "calendar")
                                 .font(.system(size: 11.5))
                                 .foregroundColor(palette.brand)
-                            Text(TimeFormatting.mmDD(selectedDate))
+                            Text(TimeFormatting.monthDayWeekday(selectedDate))
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundColor(palette.ink)

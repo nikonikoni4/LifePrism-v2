@@ -53,16 +53,20 @@ struct ChatSessionsView: View {
 
     var body: some View {
         List {
-            Section("本地与同步会话 (\(store.chatSessions.count))") {
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let results = store.chatSessions.filter {
+                term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) ||
+                    ($0.lastQuestionPreview ?? "").localizedCaseInsensitiveContains(term)
+            }
+            Section("会话（\(results.count)）") {
                 if store.chatSessions.isEmpty {
-                    Text("暂无历史会话。点击右上角新建，或完成局域网同步后自动拉取 Windows 会话。")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
+                    Text("还没有会话，可在右上角新建。")
+                        .font(.subheadline).foregroundColor(.secondary)
+                } else if results.isEmpty {
+                    Text("没有匹配的会话").foregroundColor(.secondary)
+                    Button("清除搜索") { query = "" }
                 } else {
-                    ForEach(store.chatSessions.filter {
-                        query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-                        ($0.lastQuestionPreview ?? "").localizedCaseInsensitiveContains(query)
-                    }) { session in
+                    ForEach(results) { session in
                         Button {
                             store.activeChatSessionID = session.id
                             store.popToRoot(.chat)
@@ -101,7 +105,7 @@ struct ChatSessionsView: View {
                     }
                 } label: {
                     Image(systemName: "square.and.pencil")
-                }
+                }.accessibilityLabel("新建会话")
             }
         }
         .task(id: store.dataVersion) {

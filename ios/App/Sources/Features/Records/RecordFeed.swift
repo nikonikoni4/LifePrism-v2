@@ -102,12 +102,16 @@ private struct RecordCard: View {
             Button(action: open) {
                 HStack {
                     RecordBadge(type: row.type)
+                    if row.record.sourceKind == .external {
+                        Text("只读").font(.caption)
+                    }
                     if row.item.isDeletedTypeFallback || row.type?.archived == true {
                         Text(row.item.isDeletedTypeFallback ? "类型已删除" : "已归档").font(.caption2)
                     }
                     Spacer()
                     Text(DateFormatters.localClockString(fromUtcIso: row.record.occurredAt)).font(.caption)
-                    Image(systemName: "ellipsis").frame(width: 32)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .frame(width: 20).accessibilityHidden(true)
                 }.foregroundColor(.secondary).frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain)
             ForEach(visual) { item in

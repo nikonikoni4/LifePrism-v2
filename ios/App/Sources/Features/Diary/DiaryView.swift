@@ -52,6 +52,7 @@ struct DiaryView: View {
         .background(palette.diaryCanvas.ignoresSafeArea())
         .customBackNavigation(backSwipe)
         .environment(\.colorScheme, palette.colorScheme)
+        .preference(key: PageColorScheme.self, value: palette.colorScheme)
         .sheet(isPresented: $showingMore, onDismiss: sheetDismissed) { moreSheet }
         .task(id: "\(store.dataVersion)-\(store.blobRefreshToken)") {
             await vm.load(store: store, forceResetDraft: false)
@@ -131,11 +132,11 @@ struct DiaryView: View {
         } message: {
             if let ctx = vm.staleConflict {
                 if ctx.code == .instanceMismatch {
-                    Text("本地数据库实例已变更（\(ctx.actualInstanceId)），旧编辑基线已失效。请确认覆盖或取消。")
+                    Text("本机数据已更换。继续保存将覆盖当前版本。")
                 } else if let latest = ctx.latestDiary {
-                    Text("此日记在你编辑期间已被局域网同步更新（最新 \(latest.wordCount) 字，sync_seq=\(ctx.actualSyncSeq)）。为防静默覆盖新内容，请确认操作。")
+                    Text("同步时收到了新版本（\(latest.wordCount) 字）。要用你的修改覆盖它吗？")
                 } else if ctx.actualState == .deleted {
-                    Text("此日记存在软删除记录（sync_seq=\(ctx.actualSyncSeq)）。确认覆盖将在保留历史版本链的基础上重建该日日记。")
+                    Text("这篇日记已删除。继续保存会重新创建它，并保留历史版本。")
                 } else {
                     Text("此日记状态已变更（\(ctx.actualState.rawValue)@\(ctx.actualSyncSeq)），请确认是否保存当前草稿。")
                 }
@@ -586,7 +587,7 @@ struct DiaryView: View {
                 if let latest {
                     let style = MoodColorScale.style(for: latest.score)
                     Circle().fill(style.accent).frame(width: 7, height: 7)
-                    Text(latest.moodWords.isEmpty ? style.label : latest.moodWords.prefix(2).joined(separator: " · "))
+                    Text(latest.moodWords.isEmpty ? MoodScene.descriptor(latest.score).label : latest.moodWords.prefix(2).joined(separator: " · "))
                         .font(.system(size: 14))
                         .foregroundColor(palette.diaryInk)
                         .lineLimit(1)

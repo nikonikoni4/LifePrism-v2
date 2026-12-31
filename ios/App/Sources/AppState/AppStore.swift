@@ -71,7 +71,7 @@ enum AppDestination: Hashable, Sendable {
     case valuesPlaceholder
     case commitmentsPlaceholder
     case habits
-    case records(external: Bool = false, day: String? = nil, typeId: String? = nil)
+    case records(external: Bool = false, day: String? = nil, typeId: String? = nil, query: String = "")
     case timeTimeline(date: String?)
     case timeOverview(date: String?)
     case chatSessionsPlaceholder
@@ -1371,7 +1371,10 @@ final class AppStore: ObservableObject {
 
     func loadStorageStats() async throws -> LocalStorageStats {
         return try await runOnStorage { c in
-            let dbSize = Self.fileSize(at: c.paths.dbURL)
+            // SQLite may keep most of the live database in its write-ahead log.
+            let dbSize = ["", "-wal", "-shm", "-journal"].reduce(Int64(0)) { total, suffix in
+                total + Self.fileSize(at: URL(fileURLWithPath: c.paths.dbURL.path + suffix))
+            }
             let (mediaBytes, mediaCount) = Self.directorySize(at: c.paths.mediaDirURL)
             let (snapshotBytes, _) = Self.directorySize(at: c.paths.sessionSnapshotsDirURL)
             let diaryCount = try c.diary.listActiveDiaries().count

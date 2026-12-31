@@ -432,17 +432,6 @@ private enum SunburstMath {
         return yiq >= 152.0 ? Color(lpHex: "#1e293b") : .white
     }
 
-    static func centerDurationParts(_ seconds: Double) -> (number: String, unit: String) {
-        if seconds < 60 {
-            return ("\(Int(seconds.rounded()))", "秒")
-        }
-        if seconds < 3600 {
-            return ("\(Int(floor(seconds / 60.0)))", "分钟")
-        }
-        let hrs = (seconds / 3600.0 * 10.0).rounded() / 10.0
-        let num = hrs.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(hrs))" : String(format: "%.1f", hrs)
-        return (num, "小时")
-    }
 }
 
 // MARK: - Interactive Native Canvas Multi-Layer Sunburst View
@@ -467,7 +456,7 @@ struct ActivitySunburstView: View {
     var body: some View {
         let ancestors = selectedAncestors
         let hasSelection = !ancestors.isEmpty
-        let parts = SunburstMath.centerDurationParts(totalSeconds)
+        let duration = TimeFormatting.durationChinese(totalSeconds)
         let separatorWidth: CGFloat = compact ? 1.25 : 2.0
         let selectedStrokeWidth: CGFloat = compact ? 1.8 : 2.4
         let maxCornerRadius: CGFloat = compact ? 2.5 : 4.0
@@ -580,15 +569,13 @@ struct ActivitySunburstView: View {
                             .contentShape(Circle())
                     } else {
                         VStack(spacing: compact ? 0 : 1) {
-                            Text(parts.number)
+                            Text(duration)
                                 .font(.system(size: max(11, side * (compact ? 0.105 : 0.068)), weight: .bold, design: .monospaced))
                                 .foregroundColor(palette.ink)
                                 .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                            Text(parts.unit)
-                                .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
-                                .foregroundColor(palette.mute)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                                .minimumScaleFactor(0.7)
                             if isDrilled && !compact {
                                 Text("点此返回")
                                     .font(.system(size: 9.2, weight: .semibold))
@@ -601,7 +588,7 @@ struct ActivitySunburstView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isDrilled ? "返回上一级" : "当前总时长 \(parts.number)\(parts.unit)")
+                .accessibilityLabel(isDrilled ? "返回上一级" : "当前总时长 \(duration)")
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }

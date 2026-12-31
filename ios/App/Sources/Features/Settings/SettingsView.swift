@@ -4,12 +4,26 @@ struct SettingsView: View {
     @ObservedObject var store: AppStore
 
     private var palette: LifePrismPalette { store.palette }
+    @AppStorage("lifeprism.dictation.send") private var directVoice = false
+
+    private var syncStatus: String {
+        if !store.syncConflictReviews.isEmpty { return "\(store.syncConflictReviews.count) 篇日记有待处理的冲突" }
+        return store.pairedCredential == nil ? "连接 Windows 电脑" : "已配对 Windows 电脑"
+    }
+
+    private var modelStatus: String {
+        guard let current = store.models.first(where: { $0.selectedModel != nil }) else {
+            return "添加模型或从电脑导入"
+        }
+        return current.hasKey ? (current.selectedModel ?? current.name) : "待填写 API 密钥"
+    }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 18) {
                 Text("设置")
-                    .font(.system(size: 29, weight: .bold))
+                    .font(.title.bold())
+                    .accessibilityAddTraits(.isHeader)
                     .foregroundColor(palette.ink)
                     .padding(.top, 12)
                     .padding(.horizontal, 4)
@@ -44,21 +58,21 @@ struct SettingsView: View {
                     settingsRow(
                         icon: "arrow.triangle.2.circlepath",
                         title: "配对与同步",
-                        subtitle: store.pairedCredential.map { _ in "已配对 Windows 电脑" } ?? "尚未配对 Windows 电脑",
+                        subtitle: syncStatus,
                         destination: .settingsSync
                     )
                     Divider().padding(.leading, 56)
                     settingsRow(
                         icon: "internaldrive",
                         title: "存储与媒体",
-                        subtitle: "本地 SQLite 与媒体缓存（已排除 iCloud 备份）",
+                        subtitle: "本机文件大小与记录数量",
                         destination: .settingsStorage
                     )
                     Divider().padding(.leading, 56)
                     settingsRow(
                         icon: "paintbrush",
                         title: "个性化",
-                        subtitle: "当前时段氛围：\(store.themePreference.label)",
+                        subtitle: store.themePreference.label,
                         destination: .settingsAppearance
                     )
                 }
@@ -67,41 +81,26 @@ struct SettingsView: View {
                     settingsRow(
                         icon: "sparkles",
                         title: "聊天模型",
-                        subtitle: "BYOK 直连配置 · 密钥仅存本机 Keychain",
+                        subtitle: modelStatus,
                         destination: .settingsLlm
                     )
                     Divider().padding(.leading, 56)
                     settingsRow(
                         icon: "mic",
                         title: "语音转文字",
-                        subtitle: "Apple Speech · 本机识别与松手设置",
+                        subtitle: directVoice ? "松手直接发送" : "松手先编辑",
                         destination: .settingsVoice
                     )
                 }
 
-                sectionGroup("节点与诊断") {
+                sectionGroup("故障排查") {
                     settingsRow(
                         icon: "terminal",
                         title: "服务与诊断日志",
-                        subtitle: "sync_seq=\(store.currentSyncSeq) · \(store.registeredSyncTableCount) 张同步表",
+                        subtitle: "查看连接状态与运行日志",
                         destination: .settingsDiagnostics
                     )
                 }
-
-                HStack {
-                    Circle()
-                        .fill(palette.success)
-                        .frame(width: 7, height: 7)
-                    Text("数据保存在此设备")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                    Spacer()
-                    Text("iOS")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                }
-                .padding(.horizontal, 6)
-                .padding(.top, 4)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 28)
@@ -112,7 +111,8 @@ struct SettingsView: View {
     private func sectionGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
+                .accessibilityAddTraits(.isHeader)
                 .foregroundColor(palette.mute)
                 .padding(.horizontal, 4)
 
@@ -147,18 +147,19 @@ struct SettingsView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 15.5, weight: .medium))
+                        .font(.body.weight(.medium))
                         .foregroundColor(palette.ink)
                     Text(subtitle)
-                        .font(.system(size: 12))
+                        .font(.subheadline)
                         .foregroundColor(palette.mute)
-                        .lineLimit(1)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 6)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(palette.mute.opacity(0.65))
             }
+            .multilineTextAlignment(.leading)
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
             .contentShape(Rectangle())

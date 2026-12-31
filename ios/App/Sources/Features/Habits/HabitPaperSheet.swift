@@ -143,6 +143,8 @@ struct HabitPaperFrame<Content: View>: View {
     let style: HabitStyle
     let title: String
     var nested = false
+    var hasChanges = false
+    @State private var confirmClose = false
     @ViewBuilder let content: () -> Content
     @Environment(\.dismiss) private var dismiss
 
@@ -159,10 +161,17 @@ struct HabitPaperFrame<Content: View>: View {
             content().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }.foregroundColor(style.p.diaryInk).buttonStyle(.plain)
             .background(style.p.diaryCanvas.ignoresSafeArea())
-            .customBackNavigation()
+            .customBackNavigation(hasChanges ? .handle(requestClose) : .pop)
+            .interactiveDismissDisabled(hasChanges)
+            .confirmDiscard($confirmClose) { dismiss() }
     }
+
+    private func requestClose() {
+        if hasChanges { confirmClose = true } else { dismiss() }
+    }
+
     private var close: some View {
-        Button { dismiss() } label: {
+        Button(action: requestClose) {
             Image(systemName: nested ? "chevron.left" : "xmark").frame(width: 44, height: 44)
         }.accessibilityLabel(nested ? "返回" : "关闭")
     }

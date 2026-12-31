@@ -315,6 +315,10 @@ enum TimeTimelineMath {
 // MARK: - Formatting & Date Conversion Helpers
 
 enum TimeFormatting {
+    static func zoomPercent(_ height: CGFloat) -> Int {
+        Int((height / 72 * 100).rounded())
+    }
+
     static func durationChinese(_ seconds: Double) -> String {
         let s = max(0, Int(seconds.rounded()))
         let h = s / 3600

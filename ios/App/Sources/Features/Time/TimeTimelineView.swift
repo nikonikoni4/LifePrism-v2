@@ -316,7 +316,7 @@ struct TimeTimelineView: View {
                             )
                     )
                 } else {
-                    let zoomPct = Int(((hourHeight / 72.0) * 100.0).rounded())
+                    let zoomPct = TimeFormatting.zoomPercent(hourHeight)
                     Button {
                         showingViewOptions = true
                     } label: {
@@ -418,7 +418,7 @@ struct TimeTimelineView: View {
                                     let height = max(24, CGFloat(pos.endHour - pos.startHour) * hourHeight)
                                     Rectangle()
                                         .fill(swatch.washFill(isDark: isDark))
-                                        .frame(width: outerGeo.size.width - rulerWidth, height: height)
+                                        .frame(width: max(0, outerGeo.size.width - rulerWidth), height: height)
                                         .offset(x: rulerWidth, y: top)
                                         .allowsHitTesting(false)
                                 }
@@ -477,7 +477,7 @@ struct TimeTimelineView: View {
                                             startMin: range.start,
                                             endMin: range.end,
                                             left: 4,
-                                            width: tbAreaWidth - 8
+                                            width: max(0, tbAreaWidth - 8)
                                         )
                                     }
                                 }

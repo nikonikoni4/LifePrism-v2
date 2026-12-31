@@ -1,11 +1,20 @@
 import SwiftUI
 import UIKit
 
+// Only the visible navigation stack may override the status bar and alert appearance.
+struct PageColorScheme: PreferenceKey {
+    static let defaultValue: ColorScheme? = nil
+    static func reduce(value: inout ColorScheme?, nextValue: () -> ColorScheme?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 struct RootTabView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var voice: VoiceOverlayController
     @Environment(\.scenePhase) private var scenePhase
     @State private var isKeyboardVisible = false
+    @State private var pageScheme: ColorScheme?
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -17,7 +26,8 @@ struct RootTabView: View {
                 mainShell
             }
         }
-        .preferredColorScheme(palette.colorScheme)
+        .onPreferenceChange(PageColorScheme.self) { pageScheme = $0 }
+        .preferredColorScheme(pageScheme ?? palette.colorScheme)
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
                 store.handleAppBecameActive()
@@ -86,8 +96,11 @@ struct RootTabView: View {
 
             if let toast = store.toastMessage, !toast.isEmpty {
                 toastBanner(toast)
-                    .padding(.bottom, isKeyboardVisible ? 16 : 64)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.bottom, store.isChatRoot ? 0 : isKeyboardVisible ? 16 : 64)
+                    .padding(.top, store.isChatRoot ? 64 : 0)
+                    .frame(maxHeight: .infinity, alignment: store.isChatRoot ? .top : .bottom)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                     .zIndex(9)
             }
 
@@ -121,6 +134,7 @@ struct RootTabView: View {
                     destinationView(for: dest)
                 }
         }
+        .transformPreference(PageColorScheme.self) { if !isActive { $0 = nil } }
         .opacity(isActive ? 1 : 0)
         .allowsHitTesting(isActive)
         .accessibilityHidden(!isActive)
@@ -141,8 +155,8 @@ struct RootTabView: View {
             CommitmentsPlaceholderView(store: store)
         case .habits:
             HabitsView(store: store)
-        case .records(let external, let day, let typeId):
-            RecordsView(store: store, external: external, day: day, initialTypeId: typeId)
+        case .records(let external, let day, let typeId, let query):
+            RecordsView(store: store, external: external, day: day, initialTypeId: typeId, initialQuery: query)
         case .timeTimeline(let date):
             TimeTimelineView(store: store, initialDate: date)
         case .timeOverview(let date):
@@ -166,7 +180,7 @@ struct RootTabView: View {
 
     private func toastBanner(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 13.5, weight: .medium))
+            .font(.subheadline.weight(.medium))
             .foregroundColor(.white)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)

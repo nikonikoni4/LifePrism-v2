@@ -63,6 +63,12 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["全部完成"].waitForExistence(timeout: 5))
         button("撤销").tap()
         XCTAssertTrue(button("打卡 Walk").isHittable)
+
+        // The completed group stays useful even when the transient undo action is gone.
+        button("打卡 Walk").tap()
+        button("已完成 · 1").tap()
+        button("撤销打卡 Walk").tap()
+        XCTAssertTrue(button("打卡 Walk").isHittable)
     }
 
     func testManualRecords() { checkRoundTrip("records-all", marker: "搜索记录") }
@@ -83,6 +89,41 @@ final class NavigationTests: XCTestCase {
         XCTAssertTrue(button("心情记录").isHittable)
         swipeBack()
         expectBrowse("mood")
+    }
+
+    private func expectProtectedDraft(_ editor: XCUIElement, close: String) {
+        XCTAssertTrue(editor.waitForExistence(timeout: 5))
+        editor.tap()
+        editor.typeText("12345")
+        button(close).tap()
+        let prompt = app.alerts.firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 3))
+        prompt.buttons["继续编辑"].tap()
+        XCTAssertEqual(editor.value as? String, "12345")
+        button(close).tap()
+        prompt.buttons["放弃修改"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 4))
+    }
+
+    func testHabitDraftCanResumeOrDiscard() {
+        open("habits")
+        button("新建习惯").tap()
+        expectProtectedDraft(app.textFields["habit.name"], close: "关闭")
+    }
+
+    func testBlockDraftCanResumeOrDiscard() {
+        open("time-timeline")
+        button("新建时段记录").tap()
+        expectProtectedDraft(app.textViews.firstMatch, close: "取消")
+    }
+
+    func testTypeDraftCanResumeOrDiscard() {
+        open("records-all")
+        button("新建记录").tap()
+        let create = app.buttons["records.createType"]
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        create.tap()
+        expectProtectedDraft(app.textFields["recordType.name"], close: "关闭")
     }
 
     func testDiaryDraftRequiresConfirmationAndSurvivesCancel() {

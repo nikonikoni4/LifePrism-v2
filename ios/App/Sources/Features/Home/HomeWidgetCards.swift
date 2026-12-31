@@ -117,11 +117,11 @@ struct HomeDiaryWidgetCard: View {
 
     private var preview: (title: String, excerpt: String) {
         guard let entry = snapshot.todayDiary else {
-            return ("今天还没写日记", "轻点开始记录此刻的想法与片段。")
+            return ("今天还没写日记", "写下今天的见闻或想法")
         }
         let parsed = DateFormatters.diaryPreview(from: entry.contentMd)
         if parsed.title.isEmpty {
-            return ("暂无正文", "点击继续编辑今天的日记。")
+            return ("暂无正文", "继续写今天的日记")
         }
         return parsed
     }
@@ -276,7 +276,7 @@ struct HomeMoodWidgetCard: View {
         if !entry.moodWords.isEmpty {
             return entry.moodWords.prefix(2).joined(separator: " · ")
         }
-        return MoodColorScale.label(for: entry.score)
+        return MoodScene.descriptor(entry.score).label
     }
 
     var body: some View {
@@ -375,7 +375,7 @@ struct HomeMoodWidgetCard: View {
 
                     Spacer(minLength: isWide ? 4 : 16)
 
-                    Text("轻点滑动记录此刻心境")
+                    Text("记录此刻")
                         .font(.system(size: 12))
                         .foregroundColor(palette.mute)
                         .lineLimit(1)
@@ -517,7 +517,7 @@ struct HomeActivityWidgetCard: View {
                                         .foregroundColor(isSelected ? palette.brand : palette.text)
                                         .lineLimit(1)
                                     Spacer(minLength: 4)
-                                    Text(TimeFormatting.durationCompact(item.seconds))
+                                    Text(TimeFormatting.durationChinese(item.seconds))
                                         .font(.system(size: 11.5))
                                         .foregroundColor(palette.mute)
                                         .monospacedDigit()
@@ -561,7 +561,7 @@ struct HomeActivityWidgetCard: View {
                         Text("今日暂无 Windows 活动同步")
                             .font(.system(size: 14.5, weight: .medium))
                             .foregroundColor(palette.ink)
-                        Text("电脑活动在移动端为只读视图，完成局域网同步后将自动呈现时长分布。")
+                        Text("与 Windows 同步后查看活动时长")
                             .font(.system(size: 12))
                             .foregroundColor(palette.mute)
                             .lineLimit(2)
