@@ -195,11 +195,23 @@ final class S3SigV4AndClientTests: XCTestCase {
         }
         server.stallPagination = false
 
-        // 9. Disabling conditional writes forces readOnlyRestoreOnly = true
+        // A provider ignoring conditions must still allow verified basic read/write.
         server.disableConditionalWrites = true
-        let badReport = await client.probeCapabilities(probeId: "swift-probe-fail")
-        XCTAssertFalse(badReport.writable)
-        XCTAssertTrue(badReport.readOnlyRestoreOnly)
+        let limited = await client.probeCapabilities(probeId: "swift-probe-limited")
+        XCTAssertTrue(limited.writable, limited.detail)
+        XCTAssertFalse(limited.readOnlyRestoreOnly)
+        XCTAssertFalse(limited.putIfNoneMatchSupported)
+        XCTAssertFalse(limited.concurrentCreateRaceSafe)
+        XCTAssertFalse(limited.putIfMatchSupported)
+        XCTAssertFalse(limited.multipartIfNoneMatchSupported)
+        XCTAssertTrue(limited.rangeIfMatchSupported)
+        XCTAssertFalse(limited.failedChecks.isEmpty)
+
+        server.denyProbeRead = true
+        let denied = await client.probeCapabilities(probeId: "swift-probe-denied")
+        XCTAssertFalse(denied.writable)
+        XCTAssertTrue(denied.readOnlyRestoreOnly)
+        XCTAssertTrue(denied.failedChecks.contains("S3_ACCESS_DENIED"))
         #else
         throw XCTSkip("Loopback socket test requires Darwin")
         #endif
@@ -221,6 +233,7 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
     private var uploadSeq = 0
 
     var disableConditionalWrites = false
+    var denyProbeRead = false
     var completeMp200XmlError = false
     var rangeReturnFull200 = false
     var stallPagination = false
@@ -406,6 +419,9 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
         let qs = parseQuery(parts.count > 1 ? parts[1] : nil)
         let key = extractKey(from: path)
 
+        if method == "GET", denyProbeRead {
+            return (403, ["Content-Type": "application/xml"], xmlError("AccessDenied"))
+        }
         if method == "HEAD" {
             lock.lock(); let obj = objects[key]; lock.unlock()
             guard let obj else { return (404, ["Content-Length": "0"], Data()) }
