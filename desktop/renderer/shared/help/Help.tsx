@@ -43,10 +43,15 @@ export function HelpProvider({ topics, preview = false, children }: {
 }
 
 // The shell decides when the main window is safe to interrupt. Empty slots consume no edition.
-export function HelpWelcome({ ready }: { ready: boolean }) {
+export function HelpWelcome({ ready, eligible = true }: { ready: boolean; eligible?: boolean }) {
   const access = useContext(HelpContext);
   const tried = useRef(false);
   useEffect(() => {
+    // Once the user starts navigating, returning home must not trigger a delayed welcome.
+    if (!eligible) {
+      tried.current = true;
+      return;
+    }
     if (!ready || !access || tried.current || !topicsAt(access.topics, 'intro').length) return;
     function present() {
       if (document.visibilityState !== 'visible' || tried.current) return;
@@ -56,7 +61,7 @@ export function HelpWelcome({ ready }: { ready: boolean }) {
     present();
     document.addEventListener('visibilitychange', present);
     return () => document.removeEventListener('visibilitychange', present);
-  }, [ready, access]);
+  }, [ready, eligible, access]);
   return null;
 }
 

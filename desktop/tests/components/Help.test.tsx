@@ -9,9 +9,9 @@ const topics = helpCatalog(['one', 'two'].map((id, order) => JSON.stringify({
   slots: order ? ['intro', 'setting:sync'] : ['intro', 'page:report.view'],
 })));
 
-function tree(items: HelpTopic[], ready = true) {
+function tree(items: HelpTopic[], ready = true, eligible = true) {
   return <StrictMode><HelpProvider topics={items}>
-    <HelpWelcome ready={ready} />
+    <HelpWelcome ready={ready} eligible={eligible} />
     <HelpButton slot="intro" />
     <HelpButton slot="page:report.view" />
     <HelpButton slot="setting:sync" />
@@ -25,6 +25,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  vi.unstubAllGlobals();
 });
 
 it('offers no empty controls, does not claim startup until ready and handles removed registrations', () => {
@@ -39,6 +40,32 @@ it('offers no empty controls, does not claim startup until ready and handles rem
   view.rerender(tree([]));
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(screen.queryByRole('button')).toBeNull();
+});
+
+it('never interrupts navigation or another modal and leaves the edition available for next launch', () => {
+  const view = render(tree(topics, false));
+  view.rerender(tree(topics, false, false));
+  view.rerender(tree(topics));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(localStorage.length).toBe(0);
+  view.unmount();
+  const priority = render(<><div aria-modal="true" role="alertdialog" />{tree(topics)}</>);
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(localStorage.length).toBe(0);
+  priority.unmount();
+  render(tree(topics));
+  expect(screen.getByRole('dialog')).toBeVisible();
+});
+
+it('respects reduced motion and falls back to an accessible description on decode failure', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const media = { kind: 'gif' as const, url: 'example.gif', alt: '动画描述' };
+  render(tree(topics.map(topic => ({ ...topic, media }))));
+  expect(screen.queryByRole('img')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /播放示例/ }));
+  fireEvent.error(screen.getByAltText('动画描述'));
+  expect(screen.getByText('动画描述')).toBeVisible();
+  expect(screen.getByText('占位 one')).toBeVisible();
 });
 
 it('switches freely, handles close, replays despite opt-out, and limits local slots to their own content', () => {

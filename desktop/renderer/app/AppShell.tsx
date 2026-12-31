@@ -153,7 +153,7 @@ export const AppShell: React.FC = () => {
         return allowed;
       }}
     >
-      <HelpWelcome ready={status.state === 'ready' && activeVisit.target.targetId === 'home.canvas'} />
+      <HelpWelcome ready={status.state === 'ready'} eligible={activeVisit.target.targetId === 'home.canvas'} />
       {/* Non-blocking local backend status banner when starting / degraded */}
       {status.state !== 'ready' && (
         <div
