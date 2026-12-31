@@ -12,7 +12,13 @@ const orange = '#FA8C16';
 const control =
   'flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-slate-600 text-sm font-semibold hover:bg-gray-50 hover:border-gray-300 transition-all shadow-sm';
 
-export function Dashboard({ classification }: { classification: React.ReactNode }) {
+export function Dashboard({
+  classification,
+  captureAction,
+}: {
+  classification: React.ReactNode;
+  captureAction: React.ReactNode;
+}) {
   const [day, setDay, today] = useFollowTodayDate();
   const [filter, setFilter] = useState('');
   const { categories, query } = useCategories();
@@ -187,14 +193,28 @@ export function Dashboard({ classification }: { classification: React.ReactNode 
                   />
                 </Suspense>
               ) : (
-                <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-8 text-center text-slate-400">
-                  当天暂无活动记录
+                <div className="bg-white rounded-3xl shadow-sm border border-gray-100 p-8 text-center text-slate-600">
+                  <Monitor className="mx-auto mb-3 text-slate-400" aria-hidden="true" />
+                  <p>当天暂无活动记录</p>
+                  {day === today ? (
+                    captureAction
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setDay(today)}
+                      className="mt-2 px-3 py-2 rounded-lg text-sm font-medium text-blue-700 hover:bg-blue-50"
+                    >
+                      回到今天
+                    </button>
+                  )}
                 </div>
               )}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <Ranking title="常用应用" items={stats.apps} color={blue} icon={Smartphone} />
-                <Ranking title="常用窗口" items={stats.titles} color={orange} icon={Monitor} />
-              </div>
+              {logs.length > 0 && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                  <Ranking title="常用应用" items={stats.apps} color={blue} icon={Smartphone} />
+                  <Ranking title="常用窗口" items={stats.titles} color={orange} icon={Monitor} />
+                </div>
+              )}
             </div>
           )
         )}

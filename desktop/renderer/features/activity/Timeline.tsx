@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Calendar,
-  Smartphone,
   Monitor,
   AlertCircle,
   Clock,
@@ -62,9 +61,12 @@ const formatTime = (time: number): string => {
   const m = Math.round((time - h) * 60);
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
 };
-const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
+const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }> = ({
+  initialDay,
+  captureAction,
+}) => {
   // === 日期状态 ===
-  const [currentDate, setCurrentDate] = useFollowTodayDate(initialDay);
+  const [currentDate, setCurrentDate, today] = useFollowTodayDate(initialDay);
   const dateInputRef = useRef<HTMLInputElement>(null);
 
   // === 缩略图配置 ===
@@ -749,10 +751,10 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                 ) : (
                   /* 事件详情视图 */
                   <>
-                    {!activityLogs.some((log) => log.duration >= minDurationFilter * 60) && (
+                    {activityLogs.length > 0 && !activityLogs.some((log) => log.duration >= minDurationFilter * 60) && (
                       <div className="sticky top-1/3 text-center text-slate-400 text-sm p-5 pointer-events-none">
                         <Monitor className="mx-auto mb-2" />
-                        {activityLogs.length ? '没有符合时长过滤条件的活动' : '该日期暂无活动记录'}
+                        没有符合时长过滤条件的活动
                       </div>
                     )}
                     {/* 水平小时行布局 */}
@@ -1021,19 +1023,26 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                 </div>
               </div>
             </div>
-          ) : (
-            <div className="p-8 h-full flex flex-col items-center justify-center text-center text-slate-400">
-              <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mb-4">
-                <Smartphone size={24} className="text-gray-300" />
-              </div>
-              <h3 className="text-slate-900 font-semibold mb-1">尚未选择时段</h3>
-              <p className="text-sm text-slate-600 max-w-[220px] leading-relaxed">
-                {thumbnailConfig.enabled
-                  ? '选择缩略图查看概览，关闭缩略图可编辑活动。'
-                  : '点击左侧活动块查看详情或修改分类。'}
-              </p>
+          ) : query.isSuccess && categoryQuery.isSuccess ? (
+            <div className="p-6 h-full flex flex-col items-center justify-center text-center text-slate-600">
+              <Monitor size={26} className="mb-4 text-slate-400" aria-hidden="true" />
+              {activityLogs.length ? (
+                <>
+                  <h3 className="text-slate-900 font-semibold mb-1">尚未选择时段</h3>
+                  <p className="text-sm max-w-[220px] leading-relaxed">
+                    {thumbnailConfig.enabled
+                      ? '选择缩略图查看概览，关闭缩略图可编辑活动。'
+                      : '点击左侧活动块查看详情或修改分类。'}
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3 className="text-slate-900 font-semibold">当天暂无电脑活动</h3>
+                  {currentDate === today && captureAction}
+                </>
+              )}
             </div>
-          )}
+          ) : null}
         </div>
       </div>
 

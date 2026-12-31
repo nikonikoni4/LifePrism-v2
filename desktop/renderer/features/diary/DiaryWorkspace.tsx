@@ -388,8 +388,8 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
         </div>
       ) : mode === 'read' && !hasContent ? (
         /* Serene Empty Date State */
-        <div className="flex-1 overflow-y-auto flex items-center justify-center p-8">
-          <div className="relative max-w-lg w-full">
+        <div className="flex-1 overflow-y-auto flex p-6">
+          <div className="relative max-w-lg w-full m-auto">
             <MediaStrip ownerType="diary" ownerId={dateKey} editable={false} />
             <div className="text-center py-8">
               <svg
@@ -409,7 +409,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
                 <circle cx="130" cy="130" r="112" fill="none" stroke="#ECE4D4" strokeWidth="0.6" />
                 <text
                   x="130"
-                  y="124"
+                  y="116"
                   textAnchor="middle"
                   fill="#826130"
                   fontSize="11"
@@ -419,24 +419,23 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
                 </text>
                 <text
                   x="130"
-                  y="148"
+                  y="155"
                   textAnchor="middle"
                   fill="#6E5838"
-                  fontSize="16"
-                  letterSpacing="3"
+                  fontSize="36"
                 >
-                  未记录
+                  {dateKey.slice(-2)}
                 </text>
               </svg>
 
-              <h2 className="font-editorial text-2xl text-[#2E2923] font-medium">
-                {dateInfo.fullLabel}
+              <h2 className="font-editorial text-xl text-[#2E2923] font-medium">
+                {sessionState?.baseState === 'deleted' ? '这篇日记已删除' : '这一天还没有日记'}
               </h2>
-              <p className="font-editorial text-sm text-[#665D53] mt-3 leading-relaxed">
-                {sessionState?.baseState === 'deleted'
-                  ? '这篇日记已删除。重新写入前会请你确认。'
-                  : '这一天还没有日记。'}
-              </p>
+              {sessionState?.baseState === 'deleted' && (
+                <p className="font-editorial text-sm text-[#665D53] mt-3 leading-relaxed">
+                  重新写入前会请你确认。
+                </p>
+              )}
               <button
                 type="button"
                 onClick={handleStartWriting}

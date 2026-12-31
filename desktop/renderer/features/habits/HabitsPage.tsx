@@ -248,12 +248,13 @@ function Workspace({ instance }: { instance: string | null }) {
             <button
               className="icon"
               title={fold ? '展开侧栏' : '收起侧栏'}
+              aria-expanded={!fold}
               onClick={() => setFold(!fold)}
             >
               {fold ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
             </button>
           </div>
-          <nav>
+          <nav aria-label="习惯页面">
             {pages.map(([name, Icon], i) => (
               <button
                 key={name}
@@ -264,7 +265,7 @@ function Workspace({ instance }: { instance: string | null }) {
                 onClick={() => go(i)}
               >
                 <Icon size={19} />
-                <span className="hidefold">{name}</span>
+                <span>{name}</span>
                 {!i && done < planned.length && (
                   <small className="hidefold">{planned.length - done}</small>
                 )}

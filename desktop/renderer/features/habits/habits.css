@@ -316,10 +316,10 @@
     outline-offset: 1px;
   }
   :scope.fold #habit-shell {
-    --side: 74px;
+    --side: 80px;
   }
   :scope.fold #habit-rail {
-    padding: 28px 10px 15px;
+    padding: 20px 8px 15px;
   }
   :scope.fold .brand {
     padding: 0;
@@ -332,6 +332,13 @@
   :scope.fold .hidefold,
   :scope.fold .railgroup {
     display: none;
+  }
+  :scope.fold .nav {
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 16px;
+    min-height: 58px;
   }
   :scope.fold .nav,
   :scope.fold .railfoot > div {

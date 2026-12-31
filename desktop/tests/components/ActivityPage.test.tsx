@@ -29,7 +29,7 @@ const ready = () => {
   );
   useBackendStatusStore.setState({ status: { ...initial, state: 'ready' } });
 };
-const show = () =>
+const show = (pushTarget = vi.fn()) =>
   render(
     <QueryClientProvider client={createAppQueryClient()}>
       <ActivityPage
@@ -38,7 +38,7 @@ const show = () =>
           visitId: 'test',
           canGoBack: false,
           backLabel: null,
-          pushTarget: vi.fn(),
+          pushTarget,
           replaceTarget: vi.fn(),
           goBack: vi.fn(),
           selectSpace: vi.fn(),
@@ -102,6 +102,28 @@ describe('Computer activity', () => {
     act(ready);
     await waitFor(() => expect(requestActivity).toHaveBeenCalledWith({ kind: 'categories' }));
   });
+  it('offers the collection settings from empty activity screens without three blank summaries', async () => {
+    ready();
+    vi.mocked(requestActivity).mockImplementation(async (cmd) =>
+      cmd.kind === 'categories' ? [] : { items: [], total: 0 },
+    );
+    const pushTarget = vi.fn();
+    show(pushTarget);
+    const target = { targetId: 'settings.home', params: { activitySettings: true } };
+    fireEvent.click(await screen.findByRole('button', { name: '活动采集设置' }));
+    expect(pushTarget).toHaveBeenCalledWith(target);
+    fireEvent.click(screen.getByRole('button', { name: '概览' }));
+    await screen.findByText('当天暂无活动记录');
+    expect(screen.queryByText('暂无数据')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '活动采集设置' }));
+    expect(pushTarget).toHaveBeenCalledTimes(2);
+    expect(pushTarget).toHaveBeenLastCalledWith(target);
+    fireEvent.click(screen.getByLabelText('前一天'));
+    expect(screen.queryByRole('button', { name: '活动采集设置' })).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', { name: '回到今天' }));
+    expect(await screen.findByRole('button', { name: '活动采集设置' })).toBeVisible();
+  });
+
   it('opens all five Chinese sections locally and keeps the review and mapping filters separate', async () => {
     ready();
     vi.mocked(requestActivity).mockImplementation(async (cmd) =>
@@ -110,20 +132,20 @@ describe('Computer activity', () => {
     show();
     const nav = screen.getByRole('navigation');
     const tabs = Array.from(nav.querySelectorAll('button'));
-    expect(tabs.map((tab) => tab.title)).toEqual(['概览', '时间线', '分类设置', '数据审核', '映射缓存']);
+    expect(tabs.map((tab) => tab.title)).toEqual(['概览', '时间线', '分类设置', '数据审核', '分类映射']);
     const go = (title: string) => {
       const tab = screen.getByTitle(title);
       fireEvent.click(tab);
       expect(tab.getAttribute('aria-current')).toBe('page');
     };
     fireEvent.click(screen.getByTitle('收起侧栏'));
-    expect(screen.getByRole('button', { name: '映射缓存' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '分类映射' })).toBeTruthy();
     go('分类设置');
     await screen.findByText('新建主分类');
     go('数据审核');
     const search = await screen.findByPlaceholderText('搜索应用名称或窗口标题…');
     fireEvent.change(search, { target: { value: '仅用于审核' } });
-    go('映射缓存');
+    go('分类映射');
     await waitFor(() =>
       expect(requestActivity).toHaveBeenCalledWith(
         expect.objectContaining({

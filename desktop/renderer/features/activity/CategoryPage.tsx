@@ -4,7 +4,7 @@ import { ReviewTab } from './ReviewTab';
 const pages = {
   settings: '分类设置',
   review: '数据审核',
-  mapCache: '映射缓存',
+  mapCache: '分类映射',
 };
 export default function CategoryPage({
   activeTab,
