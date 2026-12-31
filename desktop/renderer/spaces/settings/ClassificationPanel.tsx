@@ -71,7 +71,7 @@ export function ClassificationPanel({ models }: { models: () => void }) {
             {state.running ? '处理中 · ' : ''}已分类 {state.classified} · 待处理 {state.pending} · 失败{' '}
             {state.failed}
           </span>
-          <span className="small">在电脑监控的概览或时间线中可立即分类</span>
+          <span className="small">在「时间 → 概览」可立即分类</span>
         </div>
       }
     >

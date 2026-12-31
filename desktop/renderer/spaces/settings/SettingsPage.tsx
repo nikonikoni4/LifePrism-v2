@@ -143,6 +143,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
     );
   };
   const ready = status.state === 'ready';
+  const backLabel = '返回' + (nav.backLabel ?? (params.tab ? '上一页' : '时间'));
   return (
     <div className={'lp-settings ' + (compact ? 'compact' : '')}>
       <aside>
@@ -185,10 +186,11 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
             <button
               className="nav"
               onClick={nav.goBack}
-              title={params.tab ? '返回上一页' : '返回电脑监控'}
+              title={backLabel}
+              aria-label={backLabel}
             >
               <ArrowLeft />
-              <span>{params.tab ? nav.backLabel ?? '返回' : '返回电脑监控'}</span>
+              <span>{backLabel}</span>
             </button>
           )}
           {['系统', 'AI 服务', '电脑活动'].map((g) => {

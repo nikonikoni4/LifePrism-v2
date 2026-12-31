@@ -141,7 +141,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
   };
   const handleCloseOverview = () => setSelectedTimeRange(null);
   const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.value) setCurrentDate(e.target.value);
+    if (e.target.value && e.target.value !== currentDate && canChangeSelection()) setCurrentDate(e.target.value);
   };
   const handleCalendarClick = () => dateInputRef.current?.showPicker();
   useEffect(() => {
@@ -306,13 +306,13 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
   const handlePrevDay = () => {
     const date = parseLocalDate(currentDate);
     date.setDate(date.getDate() - 1);
-    setCurrentDate(formatDateToYYYYMMDD(date));
+    if (canChangeSelection()) setCurrentDate(formatDateToYYYYMMDD(date));
   };
 
   const handleNextDay = () => {
     const date = parseLocalDate(currentDate);
     date.setDate(date.getDate() + 1);
-    setCurrentDate(formatDateToYYYYMMDD(date));
+    if (canChangeSelection()) setCurrentDate(formatDateToYYYYMMDD(date));
   };
 
   // =========================================================================
@@ -336,7 +336,20 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
     (editedCategory !== (selectedEvent.category_id || null) ||
       editedSubCategory !== (selectedEvent.subcategory_id || null));
 
+  const canChangeSelection = useCallback(
+    () => !isSaving && (!hasChanges || window.confirm('放弃未保存的分类修改？')),
+    [hasChanges, isSaving],
+  );
+  useEffect(() => {
+    if (!hasChanges && !isSaving) return;
+    const guard = (event: Event) => {
+      if (!event.defaultPrevented && !canChangeSelection()) event.preventDefault();
+    };
+    window.addEventListener('lifeprism-before-navigation', guard);
+    return () => window.removeEventListener('lifeprism-before-navigation', guard);
+  }, [canChangeSelection, hasChanges, isSaving]);
   const handleCategoryChange = (categoryId: string) => {
+    if (categoryId === editedCategory) return;
     setEditedCategory(categoryId);
     setEditedSubCategory(null);
   };
@@ -510,6 +523,15 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
             </button>
           </div>
 
+          {currentDate !== today && (
+            <button
+              type="button"
+              className="rounded-md px-2 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50"
+              onClick={() => { if (canChangeSelection()) setCurrentDate(today); }}
+            >
+              回到今天
+            </button>
+          )}
           <button
             type="button"
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
@@ -536,30 +558,34 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
             </select>
           </label>
 
-          {/* 时间过滤器 - 仅在非缩略图模式下显示 */}
-          {hasActivity && !thumbnailConfig.enabled && (
-            <div className="flex items-center gap-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
-              <span className="text-xs font-medium text-gray-600">过滤</span>
-              <input
-                type="number"
-                min={0}
-                aria-label="忽略短于多少分钟的活动"
-                value={minDurationFilter}
-                onChange={(e) => {
-                  setMinDurationFilter(Math.max(0, Number(e.target.value)));
-                  select(null);
-                }}
-                className="w-16 text-xs border rounded px-2 py-1 text-center"
-                placeholder="0"
-              />
-              <span className="text-xs text-gray-500">分钟以下</span>
-            </div>
-          )}
         </div>
 
         {hasActivity ? (
-          <div className="flex items-center gap-3 ml-auto shrink-0 whitespace-nowrap">
-            {thumbnailConfig.enabled && (
+          <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
+            <div role="group" aria-label="电脑活动显示方式" className="flex gap-0.5 rounded-lg bg-slate-100 p-1">
+              {(['缩略图', '活动明细'] as const).map((label) => {
+                const enabled = label === '缩略图';
+                const active = thumbnailConfig.enabled === enabled;
+                return (
+                  <button
+                    type="button"
+                    key={label}
+                    aria-pressed={active}
+                    className={`px-3 py-1.5 text-xs font-medium rounded-md ${
+                      active ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                    onClick={() => {
+                      if (active || !canChangeSelection()) return;
+                      select(null);
+                      setThumbnailConfig((prev) => ({ ...prev, enabled }));
+                    }}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+            {thumbnailConfig.enabled ? (
               <>
                 {/* 时间粒度 */}
                 <select
@@ -571,7 +597,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                       hourGranularity: Number(e.target.value),
                     }))
                   }
-                  className="text-xs border rounded px-2 py-1 bg-white"
+                  className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
                 >
                   <option value={1}>1小时</option>
                   <option value={2}>2小时</option>
@@ -590,7 +616,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                       categoryLevel: e.target.value as ThumbnailConfig['categoryLevel'],
                     }))
                   }
-                  className="text-xs border rounded px-2 py-1 bg-white"
+                  className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
                 >
                   <option value="main">主分类</option>
                   <option value="sub">子分类</option>
@@ -598,7 +624,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
 
                 {/* 显示数量 */}
                 <div className="flex items-center gap-1">
-                  <span className="text-[10px] text-gray-500">显示前</span>
+                  <span className="text-xs text-slate-600">显示前</span>
                   <input
                     type="number"
                     min={1}
@@ -610,36 +636,31 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                         maxCategories: Math.max(1, Math.min(5, Number(e.target.value))),
                       }))
                     }
-                    className="w-12 text-xs border rounded px-1 py-1 text-center"
+                    className="w-12 text-xs border border-slate-300 rounded-md px-1 py-1.5 text-center"
                     aria-label="显示分类数量"
                   />
-                  <span className="text-[10px] text-gray-500">项</span>
+                  <span className="text-xs text-slate-600">项</span>
                 </div>
               </>
-            )}
-
-            {/* Toggle Switch */}
-            <label title="关闭缩略图可按应用查看活动和修改分类" className="flex items-center gap-2 cursor-pointer">
-              <span className="text-xs font-medium text-gray-700">缩略图</span>
-              <div className="relative">
+            ) : (
+              <div className="flex items-center gap-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
+                <span className="text-xs font-medium text-gray-600">最短时长</span>
                 <input
-                  type="checkbox"
-                  checked={thumbnailConfig.enabled}
+                  type="number"
+                  min={0}
+                  aria-label="忽略短于多少分钟的活动"
+                  value={minDurationFilter}
                   onChange={(e) => {
-                    // 切换模式时清除所有选中状态
-                    setSelectedEventId(null);
-                    setSelectedTimeRange(null);
-
-                    setThumbnailConfig((prev) => ({
-                      ...prev,
-                      enabled: e.target.checked,
-                    }));
+                    if (!canChangeSelection()) return;
+                    setMinDurationFilter(Math.max(0, Number(e.target.value)));
+                    select(null);
                   }}
-                  className="sr-only peer"
+                  className="w-16 text-xs border border-slate-300 rounded-md px-2 py-1.5 text-center"
+                  placeholder="0"
                 />
-                <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-500"></div>
+                <span className="text-xs text-gray-500">分钟</span>
               </div>
-            </label>
+            )}
           </div>
         ) : query.isSuccess && categoryQuery.isSuccess ? (
           <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600 [&>button]:mt-0">
@@ -699,8 +720,8 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   {majorTicks.map((t) => (
                     <div
                       key={t}
-                      className="absolute w-full flex justify-end pr-2 text-[10px] font-mono font-medium text-gray-400"
-                      style={{ top: `${t * HOUR_HEIGHT - 6}px` }}
+                      className="absolute w-full flex justify-end pr-2 text-[11px] font-mono font-medium text-slate-500"
+                      style={{ top: `${Math.max(0, Math.min(t * HOUR_HEIGHT - 8, 24 * HOUR_HEIGHT - 17))}px` }}
                     >
                       {formatTime(t)}
                     </div>
@@ -834,7 +855,10 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                                                 ? adjustBrightness(categoryColor, -15)
                                                 : '#D1D5DB',
                                         }}
-                                        onClick={() => select(log.id)}
+                                        aria-pressed={isSelected}
+                                        onClick={() => {
+                                          if (!isSelected && canChangeSelection()) select(log.id);
+                                        }}
                                         onMouseEnter={(e) => {
                                           setHoveredEventId(log.id);
                                           setMousePosition({ x: e.clientX, y: e.clientY });
@@ -881,9 +905,9 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
             <div className="p-4 h-full flex flex-col animate-fade-in">
               {/* Header */}
               <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-2 text-xs font-bold text-gray-400 uppercase tracking-widest">
-                  <Clock size={14} />
-                  {formatTime(selectedTimeRange.startHour)} - {formatTime(selectedTimeRange.endHour)}
+                <div className="flex items-center gap-2 text-sm font-medium text-slate-600">
+                  <Clock size={15} />
+                  时段概览
                 </div>
                 <button
                   onClick={handleCloseOverview}
@@ -907,31 +931,33 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
               </Suspense>
             </div>
           ) : selectedEvent ? (
-            <div className="p-5 xl:p-8 animate-fade-in [overflow-wrap:anywhere]">
-              <div className="flex items-center gap-2 mb-6 text-xs font-bold text-gray-400 uppercase tracking-widest">
-                <Clock size={14} />
-                活动详情
+            <div className="p-4 xl:p-6 animate-fade-in [overflow-wrap:anywhere]">
+              <div className="flex items-center gap-2 mb-1 text-sm font-medium text-slate-600">
+                <Monitor size={16} className="shrink-0" />
+                <span className="truncate" title={selectedEvent.app}>{selectedEvent.app || '活动详情'}</span>
                 <button
                   type="button"
                   aria-label="关闭活动详情"
                   className="ml-auto p-2 rounded-lg text-slate-600 hover:bg-gray-100"
-                  onClick={() => select(null)}
+                  onClick={() => { if (canChangeSelection()) select(null); }}
                 >
                   <X size={16} />
                 </button>
               </div>
 
-              <h2 className="text-2xl font-bold text-slate-900 mb-2 line-clamp-4" title={selectedEvent.title}>
-                {selectedEvent.title || selectedEvent.app}
-              </h2>
-              <div className="flex items-center gap-2 text-slate-500 font-mono text-sm mb-8">
+              {selectedEvent.title && (
+                <h2 className="text-xl font-bold text-slate-900 mb-1 line-clamp-4" title={selectedEvent.title}>
+                  {selectedEvent.title}
+                </h2>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5 text-slate-600 font-mono text-sm mb-4">
                 <span>{clock(selectedEvent.started_at)}</span>→<span>{clock(selectedEvent.ended_at)}</span>
                 <span className="text-slate-300">|</span>
                 <span>{formatDuration(selectedEvent.duration)}</span>
               </div>
 
               {/* Category Editor */}
-              <div className="space-y-6">
+              <div className="space-y-3">
                 {/* Level 1: Category */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-2">主分类</label>
@@ -939,6 +965,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                     {categories.map((cat) => (
                       <button
                         key={cat.id}
+                        aria-pressed={editedCategory === cat.id}
                         onClick={() => handleCategoryChange(cat.id)}
                         className={`px-3 py-2 rounded-lg text-sm font-medium capitalize border transition-all ${
                           editedCategory === cat.id
@@ -954,14 +981,16 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
 
                 {/* Level 2: Sub-category */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-2">子分类</label>
+                  <label htmlFor="timeline-subcategory" className="block text-xs font-bold text-slate-700 mb-2">子分类</label>
                   <div className="relative">
                     <select
+                      disabled={!activeCategoryDef?.subcategories?.length && !editedSubCategory}
+                      id="timeline-subcategory"
                       className="w-full appearance-none bg-white border border-gray-200 text-slate-700 rounded-xl px-4 py-3 pr-8 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300 transition-shadow cursor-pointer hover:bg-gray-50"
                       value={editedSubCategory || ''}
                       onChange={(e) => setEditedSubCategory(e.target.value || null)}
                     >
-                      <option value="">选择子分类…</option>
+                      <option value="">{activeCategoryDef?.subcategories?.length ? '不选子分类' : '暂无子分类'}</option>
                       {activeCategoryDef?.subcategories?.map((sub) => (
                         <option key={sub.id} value={sub.id}>
                           {sub.name}
@@ -972,61 +1001,54 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                       <Tag size={16} />
                     </div>
                   </div>
-                  <p className="text-[10px] text-slate-400 mt-2 font-medium">
-                    所属主分类：
-                    <span className="text-slate-600 font-bold">{activeCategoryDef?.name || '未选择'}</span>
-                  </p>
                 </div>
 
                 {/* Action Buttons */}
-                <div className="flex gap-2 flex-wrap">
-                  <button
-                    onClick={() => {
-                      if (selectedEvent) {
-                        setEditedCategory(selectedEvent.category_id || null);
-                        setEditedSubCategory(selectedEvent.subcategory_id || null);
-                      }
-                    }}
-                    disabled={!hasChanges || isSaving}
-                    className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl font-medium transition-all ${
-                      hasChanges
-                        ? 'bg-gray-200 text-gray-700 hover:bg-gray-300 cursor-pointer'
-                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                    }`}
-                    title="撤销修改"
-                  >
-                    <Undo2 size={16} />
-                  </button>
-                  <button
-                    onClick={() => {
-                      edit.reset();
-                      setSyncHistory(false);
-                      setSyncStart('');
-                      setSyncEnd('');
-                      setShowSaveDialog(true);
-                    }}
-                    disabled={!hasChanges || isSaving}
-                    className={`flex-1 flex items-center justify-center gap-2 px-3 py-3 rounded-xl font-medium transition-all ${
-                      hasChanges
-                        ? 'bg-blue-600 text-white hover:bg-blue-700 cursor-pointer'
-                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <Save size={16} />
-                    {hasChanges ? '保存修改' : '无修改'}
-                  </button>
-
+                <div className="sticky bottom-0 z-10 flex flex-wrap gap-2 bg-white py-2">
+                  {hasChanges && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditedCategory(selectedEvent.category_id || null);
+                          setEditedSubCategory(selectedEvent.subcategory_id || null);
+                        }}
+                        disabled={isSaving}
+                        className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                      >
+                        <Undo2 size={16} />
+                        撤销修改
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          edit.reset();
+                          setSyncHistory(false);
+                          setSyncStart('');
+                          setSyncEnd('');
+                          setShowSaveDialog(true);
+                        }}
+                        disabled={isSaving}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-sm text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        <Save size={16} />
+                        保存修改
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
+                    title="删除活动"
+                    aria-label="删除活动"
                     disabled={isSaving}
                     onClick={() => {
                       edit.reset();
                       setDeleting(selectedEvent.id);
                     }}
-                    className="flex items-center justify-center gap-1 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 px-3 py-3 text-sm font-medium disabled:opacity-50"
+                    className="flex items-center justify-center gap-1 rounded-xl text-red-700 hover:bg-red-50 px-3 py-2 text-sm font-medium disabled:opacity-50"
                   >
                     <Trash2 size={16} />
-                    删除活动
+                    {!hasChanges && '删除活动'}
                   </button>
                 </div>
 
@@ -1035,16 +1057,12 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                     {message(edit.error)}
                   </p>
                 )}
-                {/* Description */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-2">应用说明</label>
-                  <div className="p-4 bg-gray-50 rounded-xl border border-gray-100 space-y-2 text-sm">
-                    <div className="flex">
-                      <span className="text-slate-500 font-mono">{selectedEvent.app}：</span>
-                      <span className="text-slate-700 ml-1">{selectedEvent.app_description || '无'}</span>
-                    </div>
-                  </div>
-                </div>
+                {selectedEvent.app_description && (
+                  <section className="text-sm text-slate-700">
+                    <h3 className="mb-1 font-semibold">应用说明</h3>
+                    <p>{selectedEvent.app_description}</p>
+                  </section>
+                )}
               </div>
             </div>
           ) : null}

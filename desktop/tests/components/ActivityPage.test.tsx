@@ -167,6 +167,12 @@ describe('Computer activity', () => {
     expect(screen.getByRole('button', { name: '添加时段' })).toBeEnabled();
     expect(screen.queryByRole('group', { name: '活动时段' })).not.toBeInTheDocument();
     expect(screen.queryByText('缩略图')).not.toBeInTheDocument();
+    const date = screen.getByLabelText('时间线日期') as HTMLInputElement;
+    const previous = date.value;
+    fireEvent.click(screen.getByRole('button', { name: '前一天' }));
+    expect(date.value).not.toBe(previous);
+    fireEvent.click(await screen.findByRole('button', { name: '回到今天' }));
+    expect(date.value).toBe(previous);
   });
 
   it('renders the daily chart, filters the activity summary and ranks windows without changing their titles', async () => {
@@ -283,7 +289,8 @@ describe('Computer activity', () => {
     expect(block).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('region', { name: '所选活动详情' })).toBeVisible();
     expect(screen.queryByText('删除活动')).toBeNull();
-    fireEvent.click(screen.getByText('缩略图'));
+    fireEvent.click(screen.getByRole('button', { name: '活动明细' }));
+    expect(screen.getByRole('button', { name: '活动明细' })).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByRole('button', { name: 'Code Test 11:00:00' }));
     fireEvent.click(screen.getByText('删除活动'));
     fireEvent.click(screen.getByText('取消'));
@@ -382,9 +389,26 @@ describe('Computer activity', () => {
       return { items: [row], total: 1 };
     });
     show();
-    fireEvent.click(await screen.findByText('缩略图'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Code Test 11:00:00' }));
-    fireEvent.click(screen.getByRole('button', { name: '学习' }));
+    fireEvent.click(await screen.findByRole('button', { name: '活动明细' }));
+    const event = await screen.findByRole('button', { name: 'Code Test 11:00:00' });
+    fireEvent.click(event);
+    const category = screen.getByRole('button', { name: '学习' });
+    fireEvent.click(category);
+    expect(category).toHaveAttribute('aria-pressed', 'true');
+    expect(event).toHaveAttribute('aria-pressed', 'true');
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '关闭活动详情' }));
+      fireEvent.click(screen.getByRole('button', { name: '缩略图' }));
+      fireEvent.click(screen.getByRole('button', { name: '前一天' }));
+      fireEvent.click(screen.getByRole('button', { name: '概览' }));
+      expect(window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }))).toBe(false);
+      expect(confirm).toHaveBeenCalledTimes(5);
+      expect(category).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByRole('region', { name: '所选活动详情' })).toBeVisible();
+    } finally {
+      confirm.mockRestore();
+    }
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
     const dialog = await screen.findByRole('dialog', { name: '修改 1 条活动' });
     fireEvent.click(within(dialog).getByLabelText('同步同类历史活动分类'));

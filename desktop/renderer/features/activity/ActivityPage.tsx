@@ -23,6 +23,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
   const onToggle = () => setCollapsed(!isCollapsed);
   const ready = useBackendStatusStore((s) => s.status.state === 'ready');
   const { action, notice } = useClassification(nav);
+  const canLeave = () => window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }));
   const captureAction = (
     <button
       type="button"
@@ -76,7 +77,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
               className="flex w-full items-center justify-center gap-3 py-3 rounded-2xl text-slate-500 hover:bg-gray-50"
               title={'返回' + nav.backLabel}
               aria-label={'返回' + nav.backLabel}
-              onClick={nav.goBack}
+              onClick={() => { if (canLeave()) nav.goBack(); }}
             >
               <ArrowLeft size={21} />
               {!isCollapsed && <span className="hidden lg:block">返回{nav.backLabel}</span>}
@@ -90,7 +91,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
                 title={item.label}
                 aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
-                onClick={() => setPage(item.id)}
+                onClick={() => { if (!isActive && canLeave()) setPage(item.id); }}
                 className={`w-full flex items-center flex-col gap-1 py-2 ${isCollapsed ? 'justify-center' : 'justify-center lg:flex-row lg:justify-start lg:gap-3 lg:px-4 lg:py-3.5'} rounded-2xl transition-all duration-200 group ${
                   isActive
                     ? 'bg-blue-50 text-blue-600 shadow-sm ring-1 ring-blue-100'
