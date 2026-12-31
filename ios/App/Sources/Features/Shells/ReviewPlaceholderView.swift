@@ -34,6 +34,7 @@ struct ReviewPlaceholderView: View {
                         .font(.system(size: 29, weight: .bold))
                         .foregroundColor(palette.ink)
                     Spacer()
+                    HelpButton(slot: .page("report.view"), palette: palette)
                     Button("今天") {
                         anchorDate = todayLocalDateString()
                     }

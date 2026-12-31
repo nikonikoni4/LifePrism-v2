@@ -15,6 +15,10 @@ struct RootTabView: View {
                 startupErrorView(fatal)
             } else {
                 mainShell
+                    .modifier(HelpWelcome(
+                        eligible: store.isHomeRoot && store.keychainWarning == nil && store.unresolvedConflictCount == 0,
+                        palette: palette
+                    ))
             }
         }
         .preferredColorScheme(palette.colorScheme)

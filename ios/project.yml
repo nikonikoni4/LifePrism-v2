@@ -26,6 +26,12 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: App/Sources
+      - path: ../shared/HelpContent
+        type: folder
+        buildPhase: resources
+      - path: ../shared/HelpPreview
+        type: folder
+        buildPhase: resources
     dependencies:
       - package: LifePrismCore
         product: LifePrismCore
@@ -39,11 +45,15 @@ targets:
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: "$(inherited) HelpPreview"
   LifePrismUITests:
     type: bundle.ui-testing
     platform: iOS
     sources:
       - path: UITests
+      - path: App/Sources/Features/Help/HelpCatalog.swift
     dependencies:
       - target: LifePrism
     settings:

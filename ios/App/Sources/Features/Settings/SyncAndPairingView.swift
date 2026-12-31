@@ -51,6 +51,13 @@ struct SyncAndPairingView: View {
         .scrollDismissesKeyboard(.interactively)
         .background(palette.base.ignoresSafeArea())
         .navigationTitle("配对与同步")
+        .toolbar {
+            if !HelpCatalog.bundled.topics(for: .setting("sync")).isEmpty {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    HelpButton(slot: .setting("sync"), palette: palette)
+                }
+            }
+        }
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if deviceName.isEmpty { deviceName = UIDevice.current.name }

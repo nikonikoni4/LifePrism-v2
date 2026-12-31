@@ -40,6 +40,7 @@ struct SettingsView: View {
                     .buttonStyle(.plain)
                 }
 
+                HelpButton(slot: .intro, palette: palette)
                 sectionGroup("系统与同步") {
                     settingsRow(
                         icon: "arrow.triangle.2.circlepath",
