@@ -4,7 +4,7 @@ import type { MediaAttachmentDto, MoodEntryDto } from '@bridge/types';
 import { MediaStrip } from '@renderer/features/media';
 import { DateSelect } from './DateSelect';
 import { EmotionChart, type ActiveChartTagFilter } from './EmotionChart';
-import { getMoodStyleByScore } from './moodColor';
+import { getMoodEntryLabel, getMoodStyleByScore } from './moodColor';
 import { isoToLocalDateKey } from './moodStats';
 
 const EMPTY_MEDIA: MediaAttachmentDto[] = [];
@@ -34,6 +34,7 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
   const [selectedEntryId, setSelectedEntryId] = useState<string | null>(initialId || null);
   const [activeTag, setActiveTag] = useState<ActiveChartTagFilter | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [showChart, setShowChart] = useState(false);
   const [keyword, setKeyword] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
@@ -62,7 +63,7 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
       if (trimmedKeyword) {
         const hit =
           entry.content.toLowerCase().includes(trimmedKeyword) ||
-          entry.mood_words.some((w) => w.toLowerCase().includes(trimmedKeyword)) ||
+          getMoodEntryLabel(entry.score, entry.mood_words).toLowerCase().includes(trimmedKeyword) ||
           entry.factors.some((f) => f.toLowerCase().includes(trimmedKeyword));
         if (!hit) return false;
       }
@@ -80,9 +81,21 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
   };
 
   return (
-    <div className="w-full h-full pt-24 px-4 md:px-8 lg:px-12 flex flex-col lg:flex-row gap-6 pb-6 overflow-hidden">
-      {/* Left Section: Mind Space Scatter Visualization & Mood-Internal Tag Counts (45%) */}
-      <div className="w-full lg:w-[45%] flex-shrink-0 h-[46%] lg:h-full min-h-[320px] flex flex-col rounded-[2.5rem] overflow-hidden shadow-lg bg-white/40 border border-white/50">
+    <div className="w-full h-full pt-20 px-4 md:px-8 lg:px-10 flex flex-col lg:flex-row gap-3 lg:gap-5 pb-4 overflow-hidden">
+      <div className="flex justify-center gap-1 lg:hidden" role="group" aria-label="心情记录视图">
+        {['记录', '趋势'].map((label, i) => (
+          <button
+            key={label}
+            type="button"
+            aria-pressed={showChart === (i === 1)}
+            className="rounded-lg px-5 py-1.5 text-sm text-slate-600 aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-indigo-700 aria-pressed:shadow-sm"
+            onClick={() => setShowChart(i === 1)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className={`w-full lg:w-[45%] flex-1 lg:flex-none min-h-0 ${showChart ? 'flex' : 'hidden'} lg:flex flex-col rounded-3xl overflow-hidden shadow-sm bg-white/40 border border-white/50`}>
         <EmotionChart
           entries={entries}
           className="h-full w-full border-none shadow-none rounded-none bg-transparent"
@@ -90,10 +103,12 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
           selectedEntryId={selectedEntryId}
           activeTag={activeTag}
           onSelectEntry={(entryId, dateIso) => {
+            setShowChart(false);
             setSelectedEntryId(entryId);
             setFilterDate(dateIso);
           }}
           onSelectTag={(tag) => {
+            setShowChart(false);
             setActiveTag(tag);
             setSelectedEntryId(null);
           }}
@@ -101,16 +116,9 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
       </div>
 
       {/* Right Section: Timeline Log with Media Collage (55%) */}
-      <div className="w-full lg:w-[55%] flex-1 min-h-0 flex flex-col bg-white/60 backdrop-blur-2xl rounded-[2.5rem] border border-white/60 shadow-xl overflow-hidden ring-1 ring-white/40">
-        <div className="px-7 py-5 border-b border-white/40 bg-white/40 z-10 sticky top-0 backdrop-blur-xl flex flex-wrap justify-between items-center gap-3 shadow-sm">
-          <div className="flex flex-col gap-1">
-            <h3 className="text-xl font-bold text-slate-800 tracking-tight">心情时间线</h3>
-            <div className="flex items-center gap-2 text-[10px] tracking-[0.2em] uppercase font-semibold text-slate-400">
-              <span>TIMELINE</span>
-              <span className="w-1 h-1 rounded-full bg-slate-300" />
-              <span>RECORDS</span>
-            </div>
-          </div>
+      <div className={`w-full min-w-0 flex-1 min-h-0 ${showChart ? 'hidden' : 'flex'} lg:flex flex-col bg-white/60 backdrop-blur-2xl rounded-3xl border border-white/60 shadow-sm overflow-hidden`}>
+        <div className="px-5 py-3 border-b border-slate-100 bg-white/60 z-10 flex flex-wrap justify-between items-center gap-3">
+          <h2 className="text-lg font-semibold text-slate-800">心情时间线</h2>
 
           <div className="flex items-center gap-2.5">
             {searchOpen ? (
@@ -123,6 +131,14 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
                   onChange={(e) => setKeyword(e.target.value)}
                   placeholder="搜索备注、心情词或因素…"
                   aria-label="搜索心情记录"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setKeyword('');
+                      setSearchOpen(false);
+                    }
+                  }}
                   className="bg-transparent border-none text-xs text-slate-700 w-36 sm:w-44 focus:outline-none placeholder:text-slate-400"
                 />
                 <button
@@ -157,14 +173,14 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
               entries={entries}
             />
 
-            <div className="hidden sm:flex text-[10px] font-bold text-indigo-500 bg-indigo-50 px-3 py-1.5 rounded-full tracking-wider shadow-sm tabular-nums">
+            <div className="hidden sm:flex text-xs font-medium text-indigo-700 bg-indigo-50 px-3 py-1.5 rounded-full tracking-wider shadow-sm tabular-nums">
               {filteredEntries.length} 条记录
             </div>
           </div>
         </div>
 
         {/* Active Filter Pill Bar (Scatter Dot / Tag / Date) */}
-        {hasActiveFilter && (
+        {hasActiveFilter && filteredEntries.length > 0 && (
           <div className="px-7 py-2.5 bg-indigo-50/60 border-b border-indigo-100/60 flex items-center justify-between gap-2 text-xs text-indigo-700">
             <div className="flex flex-wrap items-center gap-2">
               {selectedEntry && (
@@ -205,10 +221,10 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
 
         <div
           data-testid="mood-timeline-list"
-          className="flex-1 overflow-y-auto p-4 md:p-6 space-y-3"
+          className="flex-1 overflow-y-auto p-4 md:p-5 space-y-3"
         >
           {filteredEntries.length === 0 ? (
-            <div className="h-full flex flex-col items-center justify-center gap-5 min-h-[220px]">
+            <div className="h-full flex flex-col items-center justify-center gap-4 min-h-[172px]">
               <div className="w-16 h-16 rounded-[1.5rem] bg-indigo-50 flex items-center justify-center transform -rotate-3 shadow-inner">
                 {hasActiveFilter ? (
                   <Filter size={28} className="text-indigo-400" strokeWidth={1.5} />
@@ -269,7 +285,7 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
                             backgroundColor: style.color,
                             color: style.isDark ? '#ffffff' : '#1e293b',
                           }}
-                          title={`心情：${entry.score} 分（${style.label}）`}
+                          title={`心情：${entry.score} 分（${getMoodEntryLabel(entry.score, entry.mood_words)}）`}
                         >
                           {entry.score}
                         </div>
@@ -286,7 +302,7 @@ export const EmotionRecord: React.FC<EmotionRecordProps> = ({
                           </div>
                         ) : (
                           <span className="text-sm font-semibold text-slate-700">
-                            {style.label}
+                            {getMoodEntryLabel(entry.score, [])}
                           </span>
                         )}
                       </div>

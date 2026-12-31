@@ -15,7 +15,7 @@ import {
   Sprout,
   Languages,
   Flower2,
-  Ellipsis,
+  ChevronRight,
 } from 'lucide-react';
 import type { Card, Chain } from '@bridge/habits';
 import type { CSSProperties } from 'react';
@@ -119,18 +119,16 @@ export function HabitTile({
       aria-label={h.profile.name}
       className={'habit ' + (h.done ? 'done' : '')}
     >
-      <div className="cardtop">
-        <button className="identity grow" title={h.profile.name} onClick={detail}>
+      <button className="cardtop" title={h.profile.name} aria-label={'习惯详情 · ' + h.profile.name} onClick={detail}>
+        <span className="identity grow">
           <Tile icon={h.profile.icon} />
-          <strong className="clip">{h.profile.name}</strong>
-        </button>
+          <strong>{h.profile.name}</strong>
+        </span>
         <span className="level" title={levels[c.level]}>
           Lv.{c.level}
         </span>
-        <button className="icon more" aria-label={'更多操作 · ' + h.profile.name} onClick={detail}>
-          <Ellipsis size={17} />
-        </button>
-      </div>
+        <ChevronRight size={17} className="more" aria-hidden="true" />
+      </button>
       <div className="cardmeta">
         <span className="freq" title={label}>
           <span className="clip">

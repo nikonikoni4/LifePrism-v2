@@ -1,3 +1,4 @@
+import { getSensoryMoodDescriptor, score100To10 } from './sensoryPalette';
 import type { LucideIcon } from 'lucide-react';
 import {
   Book,
@@ -151,6 +152,11 @@ export function isHexDark(hex: string): boolean {
   // Relative perceptual luminance (YIQ)
   const luminance = (r * 299 + g * 587 + b * 114) / 1000;
   return luminance < 148;
+}
+
+// A saved entry keeps the canvas wording. Chart scale labels describe the scale only.
+export function getMoodEntryLabel(score: number, words: readonly string[]): string {
+  return words.join(' · ') || getSensoryMoodDescriptor(score100To10(score)).label;
 }
 
 export function getMoodLabelByScore(score: number): string {

@@ -356,6 +356,7 @@ describe('MoodPage UI behavior (score slider, media support, mood-internal stats
     await waitFor(() => {
       expect(createEntry).toHaveBeenCalledTimes(1);
     });
+    expect(await screen.findByText('已保存 · 74 喜悦')).toBeVisible();
     expect(createEntry).toHaveBeenCalledWith(
       expect.objectContaining({
         score: 74,
@@ -364,6 +365,24 @@ describe('MoodPage UI behavior (score slider, media support, mood-internal stats
         content: '顺滑的一天',
       }),
     );
+  });
+
+  it('finds the visible description of a quick entry and clears the search with Escape', async () => {
+    const { bridge, createEntry } = createMoodMockBridge();
+    await createEntry({ score: 64 });
+    window.lifeprism = bridge;
+    renderMoodPage();
+    await screen.findByTestId('mood-step-score');
+    fireEvent.click(screen.getByTestId('mood-nav-record'));
+    await screen.findByTestId('mood-entry-card-mood-created-1');
+    fireEvent.click(screen.getByRole('button', { name: '搜索心情记录' }));
+    const search = screen.getByRole('textbox', { name: '搜索心情记录' });
+    fireEvent.change(search, { target: { value: '舒朗' } });
+    expect(screen.getByTestId('mood-entry-card-mood-created-1')).toHaveTextContent('舒朗');
+    expect(screen.queryByTestId('mood-entry-card-mood-entry-evening')).not.toBeInTheDocument();
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(screen.getByTestId('mood-entry-card-mood-entry-evening')).toBeVisible();
+    expect(screen.queryByRole('textbox', { name: '搜索心情记录' })).not.toBeInTheDocument();
   });
 
   it('shows strictly mood-internal tag capsules (no external Life Factors), renders preloaded media without N+1, and focuses exact clicked scatter dot', async () => {
@@ -396,10 +415,13 @@ describe('MoodPage UI behavior (score slider, media support, mood-internal stats
     expect(mediaList).toHaveBeenCalledWith({ ownerType: 'mood_entry' });
     expect(mediaList).toHaveBeenCalledTimes(1);
 
+    fireEvent.click(screen.getByRole('button', { name: '趋势' }));
+    expect(screen.getByRole('button', { name: '趋势' })).toHaveAttribute('aria-pressed', 'true');
     // Click specific morning scatter dot -> right timeline shows ONLY that specific entry
     fireEvent.click(screen.getByTestId('mood-scatter-dot-mood-entry-morning'));
     expect(screen.getByTestId('mood-entry-card-mood-entry-morning')).toBeInTheDocument();
     expect(screen.queryByTestId('mood-entry-card-mood-entry-evening')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '记录' })).toHaveAttribute('aria-pressed', 'true');
 
     // Click same dot again -> restores full timeline
     fireEvent.click(screen.getByTestId('mood-scatter-dot-mood-entry-morning'));

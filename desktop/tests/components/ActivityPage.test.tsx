@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { activityCommand, type ActivityCommand } from '@bridge/activity';
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { ActivityPage } from '@renderer/features/activity/ActivityPage';
@@ -48,6 +48,22 @@ const show = () =>
   );
 
 describe('Computer activity', () => {
+  // jsdom does not implement the browser's native dialog top layer.
+  beforeEach(() => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = true;
+      },
+    });
+    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = false;
+      },
+    });
+  });
+
   it('opens a valid time range without hovering and guards unsaved text', async () => {
     ready();
     vi.mocked(requestActivity).mockImplementation(async (cmd) =>
@@ -56,6 +72,8 @@ describe('Computer activity', () => {
     show();
     fireEvent.click(await screen.findByRole('button', { name: '添加时段' }));
     const dialog = screen.getByRole('dialog', { name: '新建时段记录' });
+    expect(dialog.tagName).toBe('DIALOG');
+    expect(dialog).toHaveAttribute('open');
     const field = within(dialog).getByPlaceholderText('输入活动描述...');
     expect((within(dialog).getByLabelText('开始时间') as HTMLInputElement).value <
       (within(dialog).getByLabelText('结束时间') as HTMLInputElement).value).toBe(true);
@@ -64,6 +82,8 @@ describe('Computer activity', () => {
     try {
       fireEvent.keyDown(window, { key: 'Escape' });
       expect(confirm).toHaveBeenCalled();
+      expect(field).toHaveValue('改到一半');
+      expect(window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }))).toBe(false);
       expect(field).toHaveValue('改到一半');
       confirm.mockReturnValue(true);
       fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
@@ -202,18 +222,6 @@ describe('Computer activity', () => {
 
   it('requires confirmation, keeps failed deletes visible, refreshes totals and removes only one matching window', async () => {
     ready();
-    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
     const stamp = (minute: number) => {
       const date = new Date();
       date.setHours(11, minute, 0, 0);
@@ -266,18 +274,6 @@ describe('Computer activity', () => {
 
   it('sends an empty sync range as all history when reviewing an activity classification', async () => {
     ready();
-    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
     const date = new Date();
     date.setHours(11, 0, 0, 0);
     const row = {
@@ -320,18 +316,6 @@ describe('Computer activity', () => {
 
   it('shows a date-range dialog when saving a timeline classification change', async () => {
     ready();
-    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
     const date = new Date();
     date.setHours(11, 0, 0, 0);
     const row = {

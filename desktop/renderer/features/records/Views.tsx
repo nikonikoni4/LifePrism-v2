@@ -4,7 +4,7 @@ import {
   BookOpen,
   Camera,
   Coffee,
-  Ellipsis,
+  ChevronRight,
   Footprints,
   Heart,
   Leaf,
@@ -116,7 +116,7 @@ function Card({
         <Badge type={type} />
         <time>{localTime(new Date(entry.occurred_at)).slice(11)}</time>
         <button aria-label={'打开' + type.name + '记录'} onClick={() => open(item)}>
-          <Ellipsis size={20} />
+          <ChevronRight size={18} />
         </button>
       </div>
       {strip(visual)}

@@ -2,7 +2,7 @@ import type { CardProps } from '@renderer/shared/widgets';
 import { Summary, Loading, clock } from '@renderer/shared/ui/Summary';
 import { Clock3 } from 'lucide-react';
 import { Sunset } from '@renderer/shared/ui/Illustrations';
-import { getMoodLabelByScore, useMoodEntries } from './index';
+import { getMoodEntryLabel, useMoodEntries } from './index';
 import { getTodayLocalDateKey } from '@renderer/shared/navigation';
 import type { MoodEntryDto } from '@bridge/types';
 import { shiftDay } from '@renderer/shared/calendar';
@@ -14,7 +14,7 @@ export function MoodHome({ widget, today, frame }: CardProps) {
   });
 }
 type DayProps = { today: string; wide: boolean };
-const moodLabel = (e: MoodEntryDto) => e.mood_words.join(' · ') || getMoodLabelByScore(e.score);
+const moodLabel = (e: MoodEntryDto) => getMoodEntryLabel(e.score, e.mood_words);
 
 export function MoodCard({ today, wide }: DayProps) {
   const { data, isError, refetch } = useMoodEntries({

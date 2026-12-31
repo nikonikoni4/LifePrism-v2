@@ -285,7 +285,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
     const factorsToSave = mode === 'quick' ? [] : selectedFactors;
     const contentToSave = mode === 'quick' ? '' : note;
     const savingScore = score;
-    const savingLabel = descriptor.label;
+    const savingLabel = wordsToSave[0] ?? descriptor.label;
 
     try {
       if (editingEntryId) {
@@ -555,6 +555,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
 
               {/* Sensory Whisper or Gesture Cue */}
               <p
+                role="status"
                 className="mt-3 max-w-md text-xs sm:text-sm font-light tracking-[0.08em] leading-relaxed transition-colors duration-300"
                 style={{ color: ink.secondary }}
               >
@@ -660,7 +661,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
                     className="text-xs tracking-[0.18em] font-medium"
                     style={{ color: ink.secondary }}
                   >
-                    心情词（多选）
+                    心情词
                   </span>
                   <button
                     type="button"
@@ -765,7 +766,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
                     className="text-xs tracking-[0.18em] font-medium"
                     style={{ color: ink.secondary }}
                   >
-                    影响因素（多选）
+                    影响因素
                   </span>
                 </div>
 
@@ -917,7 +918,7 @@ export const MoodPage: React.FC<PageComponentProps<'mindspace.mood'>> = ({ nav, 
                         border: `1px solid ${scoreAccentStyle.color}55`,
                       }}
                     >
-                      {score} · {descriptor.label}
+                      {score}{!selectedWords.length && ` · ${descriptor.label}`}
                     </span>
                     {selectedWords.map((w) => (
                       <span

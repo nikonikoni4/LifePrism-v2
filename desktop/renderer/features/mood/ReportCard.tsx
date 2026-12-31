@@ -6,7 +6,7 @@ import { Sunset } from '@renderer/shared/ui/Illustrations';
 import { localDay, shiftDay } from '@renderer/shared/calendar';
 import { isoToLocalDateKey } from '@renderer/shared/time';
 import { useMoodEntries } from './api';
-import { getMoodStyleByScore, getMoodLabelByScore } from './moodColor';
+import { getMoodStyleByScore, getMoodEntryLabel } from './moodColor';
 
 function Face({ score }: { score: number }) {
   const { color } = getMoodStyleByScore(score);
@@ -23,7 +23,7 @@ function Face({ score }: { score: number }) {
     </svg>
   );
 }
-const label = (e: MoodEntryDto) => e.mood_words.join(' · ') || getMoodLabelByScore(e.score);
+const label = (e: MoodEntryDto) => getMoodEntryLabel(e.score, e.mood_words);
 export function MoodReport(props: CardProps) {
   const { frame, days, today, view, date, nav } = props;
   const first = days[0]!,

@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { BookOpen, Monitor, Smile } from 'lucide-react';
 import { asLog, formatDuration, overviewData, useDay } from '@renderer/features/activity';
 import { deriveDiaryDisplayTitle, shiftDateKey, useDiarySnapshot } from '@renderer/features/diary';
-import { getMoodLabelByScore, useMoodEntries } from '@renderer/features/mood';
+import { getMoodEntryLabel, useMoodEntries } from '@renderer/features/mood';
 import { getTodayLocalDateKey } from '@renderer/shared/navigation';
 
 export interface RecordPreview {
@@ -35,7 +35,7 @@ export function RecordPicker({ onPick }: { onPick: (record: RecordPreview) => vo
     },
     {
       Icon: Smile, label: '心情', query: mood,
-      summary: latest && (latest.mood_words.join(' · ') || getMoodLabelByScore(latest.score)),
+      summary: latest && getMoodEntryLabel(latest.score, latest.mood_words),
     },
   ];
   return (
