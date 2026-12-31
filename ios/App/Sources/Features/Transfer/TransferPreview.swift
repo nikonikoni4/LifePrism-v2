@@ -8,10 +8,10 @@ struct TransferPreviewEntry: View {
         && ProcessInfo.processInfo.environment["LP_TRANSFER_PREVIEW"] != nil
     let palette: LifePrismPalette
     @State private var isOpen = false
-    @StateObject private var thread = TransferPreviewThread()
+    @StateObject private var thread = TransferPreviewThread.example()
 
     var body: some View {
-        Button { isOpen = true } label: {
+        Button { thread.refresh(); isOpen = true } label: {
             Image(systemName: "paperplane")
                 .font(.system(size: 18, weight: .medium))
                 .frame(width: 44, height: 44)
@@ -21,6 +21,12 @@ struct TransferPreviewEntry: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("文件传输助手")
+        .task {
+            while !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { break }
+                thread.refresh()
+            }
+        }
         .fullScreenCover(isPresented: $isOpen) {
             TransferPreview(thread: thread)
                 .preferredColorScheme(thread.isNight ? .dark : .light)
@@ -28,47 +34,50 @@ struct TransferPreviewEntry: View {
     }
 }
 
-private enum Attachment: String {
-    case photo = "湖畔日落.png"
-    case document = "湖畔徒步路线.pdf"
-
+private extension TransferSample {
     // Both files are generated examples copied only into the preview simulator bundle.
     var url: URL? { Bundle.main.url(forResource: rawValue, withExtension: nil) }
-}
-
-private struct Message: Identifiable {
-    enum Content {
-        case text(String)
-        case attachment(Attachment)
-    }
-    enum Delivery { case sending, received, failed }
-
-    let id = UUID()
-    let fromPhone: Bool
-    let content: Content
-    var delivery: Delivery = .received
+    var bytes: Data? { url.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) } }
 }
 
 @MainActor
 private final class TransferPreviewThread: ObservableObject {
-    @Published var messages: [Message] = []
+    @Published private var session: PersonalTransferSession
     @Published var draft = ""
-    @Published var attachment: Attachment?
+    @Published var attachment: TransferSample?
+    @Published var issue: String?
+    var messages: [PersonalTransferSession.Message] { session.messages }
+    private let clock: () -> Date
     let isNight: Bool
-    let photo: UIImage?
 
-    init() {
+    init(session: PersonalTransferSession, isNight: Bool, clock: @escaping () -> Date) {
+        self.session = session
+        self.isNight = isNight
+        self.clock = clock
+    }
+
+    static func example() -> TransferPreviewThread {
         let scene = ProcessInfo.processInfo.environment["LP_TRANSFER_PREVIEW"]
-        isNight = scene == "night"
-        photo = Attachment.photo.url.flatMap { UIImage(contentsOfFile: $0.path) }
-        guard scene != "empty" else { return }
-        messages = [
-            Message(fromPhone: false, content: .text("周六 07:30　东门集合")),
-            Message(fromPhone: false, content: .attachment(.document)),
-            Message(fromPhone: true, content: .attachment(.photo)),
-            Message(fromPhone: true, content: .text("沿湖步道，往返 8 公里"),
-                    delivery: scene == "failure" ? .failed : .received)
-        ]
+        let peer = MemoryTransferPeer()
+        var session = PersonalTransferSession(port: peer)
+        let now = Date()
+        let start = scene == "expired" ? now.addingTimeInterval(-TransferPacket.lifetime) : now
+        if scene != "empty" {
+            session.receive(TransferPacket(id: UUID(), createdAt: start, content: .text("周六 07:30　东门集合")), at: start)
+            if let data = TransferSample.document.bytes {
+                session.receive(TransferPacket(id: UUID(), createdAt: start, content: .attachment(.document, data)), at: start)
+            }
+            if let data = TransferSample.photo.bytes { session.send(.attachment(.photo, data), at: start) }
+            switch scene {
+            case "failure": peer.route = .loseNextReceipt
+            case "offline": peer.route = .offline
+            case "relay": peer.route = .relay
+            default: break
+            }
+            session.send(.text("沿湖步道，往返 8 公里"), at: start)
+            session.refresh(at: now)
+        }
+        return TransferPreviewThread(session: session, isNight: scene == "night", clock: Date.init)
     }
 
     var canSend: Bool {
@@ -76,29 +85,23 @@ private final class TransferPreviewThread: ObservableObject {
     }
 
     func send() {
+        guard draft.utf8.count <= TransferPacket.maxTextBytes else {
+            issue = "文字超过 64 KB，请分段发送。"
+            return
+        }
+        let now = clock()
         if let attachment {
-            add(.attachment(attachment))
+            guard let data = attachment.bytes else { issue = "附件暂时无法打开"; return }
+            guard data.count <= TransferPacket.maxBytes else { issue = "附件超过 8 MB，请选择较小的文件。"; return }
+            session.send(.attachment(attachment, data), at: now)
             self.attachment = nil
         }
-        if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { add(.text(draft)) }
+        if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { session.send(.text(draft), at: now) }
         draft = ""
     }
 
-    private func add(_ content: Message.Content) {
-        let item = Message(fromPhone: true, content: content, delivery: .sending)
-        messages.append(item)
-        deliver(item.id)
-    }
-
-    func deliver(_ id: UUID) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        messages[index].delivery = .sending
-        Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 720_000_000)
-            guard let self, let index = self.messages.firstIndex(where: { $0.id == id }) else { return }
-            self.messages[index].delivery = .received
-        }
-    }
+    func refresh() { session.refresh(at: clock()) }
+    func deliver(_ id: UUID) { session.retry(id, at: clock()) }
 }
 
 private struct TransferPreview: View {
@@ -106,7 +109,6 @@ private struct TransferPreview: View {
     @Environment(\.dismiss) private var dismiss
     @FocusState private var typing: Bool
     @State private var preview: URL?
-    @State private var unavailable = false
     @State private var copied: UUID?
 
     private var colors: LifePrismPalette { .forPhase(thread.isNight ? .night : .day) }
@@ -119,7 +121,7 @@ private struct TransferPreview: View {
             header
             if let failed = thread.messages.first(where: { $0.delivery == .failed }) {
                 HStack {
-                    Label("连接中断，消息未发送", systemImage: "exclamationmark.circle")
+                    Label("未能确认送达", systemImage: "exclamationmark.circle")
                     Spacer()
                     Button("重试") { thread.deliver(failed.id) }
                         .frame(minWidth: 44, minHeight: 44)
@@ -134,7 +136,10 @@ private struct TransferPreview: View {
         .tint(accent)
         .foregroundStyle(colors.text)
         .quickLookPreview($preview)
-        .alert("附件暂时无法打开", isPresented: $unavailable) {
+        .alert(thread.issue ?? "", isPresented: Binding(
+            get: { thread.issue != nil },
+            set: { if !$0 { thread.issue = nil } }
+        )) {
             Button("知道了", role: .cancel) {}
         }
     }
@@ -193,11 +198,11 @@ private struct TransferPreview: View {
         }
     }
 
-    private func row(_ message: Message) -> some View {
+    private func row(_ message: PersonalTransferSession.Message) -> some View {
         HStack(alignment: .top, spacing: 10) {
             if message.fromPhone { Spacer(minLength: 32) } else { avatar(phone: false) }
             VStack(alignment: message.fromPhone ? .trailing : .leading, spacing: 6) {
-                switch message.content {
+                switch message.packet.content {
                 case .text(let text):
                     Text(text)
                         .font(.body).lineSpacing(3)
@@ -216,13 +221,13 @@ private struct TransferPreview: View {
                                 if !Task.isCancelled { copied = nil }
                             }
                         }
-                case .attachment(let file):
-                    Button { open(file) } label: {
-                        if file == .photo, let photo = thread.photo {
+                case .attachment(let file, let data):
+                    Button { open(file, expected: data) } label: {
+                        if file == .photo, let photo = UIImage(data: data) {
                             Image(uiImage: photo).resizable().scaledToFit()
                                 .frame(maxWidth: 248).clipShape(bubble)
                         } else {
-                            fileCard(file)
+                            fileCard(file, byteCount: data.count)
                         }
                     }
                     .buttonStyle(.plain)
@@ -233,7 +238,8 @@ private struct TransferPreview: View {
                 } else if message.fromPhone {
                     switch message.delivery {
                     case .failed: Text("发送失败").font(.caption).foregroundStyle(colors.danger)
-                    case .sending: caption("发送中…")
+                    case .waiting: caption("等待设备上线", symbol: "clock")
+                    case .relayed: caption("已中转，等待接收", symbol: "cloud")
                     case .received:
                         if thread.messages.last?.id == message.id { caption("已送达") }
                     }
@@ -245,8 +251,8 @@ private struct TransferPreview: View {
 
     private var bubble: RoundedRectangle { RoundedRectangle(cornerRadius: 14, style: .continuous) }
 
-    private func caption(_ text: String) -> some View {
-        Label(text, systemImage: text == "发送中…" ? "clock" : "checkmark")
+    private func caption(_ text: String, symbol: String = "checkmark") -> some View {
+        Label(text, systemImage: symbol)
             .labelStyle(.titleAndIcon).font(.caption).foregroundStyle(colors.mute)
     }
 
@@ -259,7 +265,7 @@ private struct TransferPreview: View {
             .accessibilityLabel(phone ? "iPhone" : "电脑")
     }
 
-    private func fileCard(_ file: Attachment) -> some View {
+    private func fileCard(_ file: TransferSample, byteCount: Int) -> some View {
         HStack(spacing: 12) {
             Image(systemName: "doc.fill").resizable().scaledToFit()
                 .foregroundStyle(Color(lpHex: "#D65F4A"))
@@ -270,7 +276,7 @@ private struct TransferPreview: View {
                 }
             VStack(alignment: .leading, spacing: 5) {
                 Text(file.rawValue).font(.body.weight(.medium)).lineLimit(2)
-                Text(file == .document ? "646 KB" : "570 KB").font(.caption).foregroundStyle(colors.mute)
+                Text("\((byteCount + 1023) / 1024) KB").font(.caption).foregroundStyle(colors.mute)
             }
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(colors.mute)
@@ -279,10 +285,11 @@ private struct TransferPreview: View {
         .background(colors.card, in: bubble)
     }
 
-    private func open(_ attachment: Attachment) {
+    private func open(_ attachment: TransferSample, expected: Data? = nil) {
         typing = false
+        if let expected, expected != attachment.bytes { thread.issue = "附件暂时无法打开"; return }
         preview = attachment.url
-        unavailable = preview == nil
+        if preview == nil { thread.issue = "附件暂时无法打开" }
     }
 
     private var composer: some View {
