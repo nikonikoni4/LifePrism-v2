@@ -119,7 +119,7 @@ struct ObjectStorageSection: View {
             Text(offer.bucket + " · " + offer.region).font(.headline)
             Text(offer.endpoint + "/" + offer.prefix).font(.footnote)
             Text(offer.credentials ? "包含访问凭据" : "需手动填写访问凭据")
-            Text(offer.decryption ? "允许解密全部历史" : "不含解密授权")
+            Text(offer.decryption ? (offer.write ? "允许解密全部历史并写入" : "允许解密全部历史，只读") : "不含解密授权")
             HStack {
                 Button(config.endpoint.isEmpty ? "领取一次" : "确认替换本机配置") {
                     run { service in

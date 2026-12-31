@@ -16,6 +16,7 @@ from lifeprism.contexts.sync.application.auto_scheduler import AutoSyncScheduler
 from lifeprism.contexts.sync.infra.s3_state_store import LocalS3FileStaging
 from lifeprism.infra.config import Settings
 from lifeprism.infra.s3_transfer import S3Delivery, S3Offer, S3Transfers
+from lifeprism.s3_service import S3Input, S3Service
 from lifeprism.shared import InstanceId, ValidationError
 
 
@@ -128,6 +129,13 @@ def test_pinned_grant(tmp_path: Path) -> None:
             )
 
         app.s3_transfers.authorize(offer, deliver)
+        service = S3Service(app)
+        pending = service.status().pending_transfers
+        assert len(pending) == 1
+        assert pending[0].peer_id == peer
+        assert pending[0].credentials
+        assert not pending[0].decryption
+        assert offer.grant_id not in service.status().model_dump_json()
         route = "/sync/v1/s3-config-transfers/"
         with TestClient(
             create_sync_app(app), base_url="https://testserver", headers=headers
@@ -149,6 +157,7 @@ def test_pinned_grant(tmp_path: Path) -> None:
             assert phone.post(route + "claim", json=body).status_code == 400
             body["signature"] = base64.b64encode(key.sign(offer.challenge())).decode()
             response = phone.post(route + "claim", json=body)
+            assert not service.status().pending_transfers
             assert response.json()["secret_access_key"] == sample
             assert response.json()["rdk"] is None
             assert response.headers["cache-control"] == "no-store"
@@ -162,4 +171,27 @@ def test_pinned_grant(tmp_path: Path) -> None:
             )
             app.s3_transfers.authorize(offer, deliver)
             now = 120
+            assert not service.status().pending_transfers
             assert phone.get(route + "pending").json() is None
+
+
+def test_saved_location_is_visible_without_credentials(tmp_path: Path) -> None:
+    with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+        service = S3Service(app)
+        assert service.status().location is None
+        public = dict(
+            endpoint="https://example.org", region="us-east-1", bucket="example", prefix="data"
+        )
+        with (
+            patch("lifeprism.s3_service.protect_connection", side_effect=bytes),
+            patch("lifeprism.s3_service.unprotect_connection", side_effect=bytes),
+        ):
+            service.execute(
+                "config",
+                S3Input.model_validate(
+                    {**public, "access_key": "private-id", "secret_key": "private-secret"}
+                ),
+            )
+            result = S3Service(app).status()
+            assert result.model_dump()["location"] == public
+            assert "private-" not in result.model_dump_json()

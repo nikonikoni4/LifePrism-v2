@@ -75,7 +75,7 @@ extension S3ObjectSyncEngineTests {
     }
 
     func testMobileS3ProofAndGrantScope() throws {
-        let json = #"{"bucket":"example","config_revision":4,"credentials":true,"decryption":false,"endpoint":"https://s3.example.org","grant_id":"ffffffffffffffffffffffffffffffffffffffffffffffff","host_id":"win#host","mobile_id":"ios#test","peer_id":"peer","prefix":"sync","region":"us-east-1","vault_id":"test"}"#
+        let json = #"{"bucket":"example","config_revision":4,"credentials":true,"decryption":false,"endpoint":"https://s3.example.org","grant_id":"ffffffffffffffffffffffffffffffffffffffffffffffff","host_id":"win#host","mobile_id":"ios#test","peer_id":"peer","prefix":"sync","region":"us-east-1","vault_id":"test","write":false}"#
         let offer = try JSONDecoder().decode(S3ConfigOffer.self, from: Data(json.utf8))
         let challenge = try offer.challenge(peer: "peer", host: "win#host", mobile: "ios#test")
         XCTAssertEqual(challenge, Data(("LP2-S3-IMPORT|" + json).utf8))
@@ -92,6 +92,16 @@ extension S3ObjectSyncEngineTests {
         delivery["recovery_key"] = "forbidden"
         XCTAssertThrowsError(try S3ConfigDelivery.decode(JSONEncoder().encode(delivery), for: offer))
         XCTAssertThrowsError(try S3ConfigDelivery.decode(Data(count: 4097), for: offer))
+
+        let readOnlyJson = #"{"bucket":"example","config_revision":4,"credentials":false,"decryption":true,"endpoint":"https://s3.example.org","grant_id":"ffffffffffffffffffffffffffffffffffffffffffffffff","host_id":"win#host","mobile_id":"ios#test","peer_id":"peer","prefix":"sync","region":"us-east-1","vault_id":"test","write":false}"#
+        let readOnlyOffer = try JSONDecoder().decode(S3ConfigOffer.self, from: Data(readOnlyJson.utf8))
+        let readOnlyDelivery = [
+            "grant_id": readOnlyOffer.grant_id,
+            "rdk": Data(repeating: 1, count: 32).base64EncodedString(),
+            "admin_public_key": Data(repeating: 2, count: 32).base64EncodedString(),
+        ]
+        let decodedReadOnly = try S3ConfigDelivery.decode(JSONEncoder().encode(readOnlyDelivery), for: readOnlyOffer)
+        XCTAssertNil(decodedReadOnly.slot_id)
     }
 
     func testSafetyBackupIndependentMutableFilesAndVerifiedMedia() throws {

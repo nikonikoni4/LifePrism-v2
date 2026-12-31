@@ -191,6 +191,7 @@ export const settingsCommand = z.discriminatedUnion('kind', [
       prefix: z.string().max(1024), access_key: z.string().max(1024), secret_key: z.string().max(1024),
       recovery_key: z.string().max(256), passphrase: z.string().max(1024), ticket: z.string().max(32768),
       peer_id: id, credentials: z.boolean(), decryption: z.boolean(), auto: z.boolean(),
+      write: z.boolean(),
       backup_id: z.string().regex(/^[a-f0-9]{32}$/),
     }).partial(),
   }),

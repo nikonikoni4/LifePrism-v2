@@ -66,7 +66,7 @@ from lifeprism.contexts.sync.domain.s3_models import (
     S3UploadedPart,
 )
 from lifeprism.contexts.sync.domain.s3_ports import BinaryWriterPort, ObjectStorePort
-from lifeprism.shared import ClockPort, DataIntegrityError, ValidationError
+from lifeprism.shared import ClockPort, DataIntegrityError, DomainError, ValidationError
 
 _STATIC_USER_AGENT = "LifePrism-S3Sync/2.0"
 _MAX_LIST_PARTS_PAGES = 1000
@@ -804,12 +804,14 @@ class BotocoreS3Client(ObjectStorePort):
         config: S3Config,
         credentials: S3Credentials,
         *,
+        capabilities: S3CapabilityReport | None = None,
         connect_timeout: float = 10.0,
         read_timeout: float = 30.0,
         clock: ClockPort | None = None,
     ) -> None:
         self._config = config
         self._credentials = credentials
+        self._capabilities = capabilities
         self._client = create_isolated_botocore_s3_client(
             config,
             credentials,
@@ -927,6 +929,12 @@ class BotocoreS3Client(ObjectStorePort):
                 if return_none_on_404:
                     return None
                 raise S3NotFoundError(f"S3 HTTP 404: {safe_msg}", code="S3_NOT_FOUND") from exc
+            if status == 501 or err_code in (
+                "NotImplemented",
+                "UnsupportedHeader",
+                "UnsupportedOperation",
+            ):
+                raise S3StorageError("S3 operation unsupported", code="S3_UNSUPPORTED") from exc
             if status >= 500 and is_write:
                 raise S3AmbiguousWriteError(
                     f"S3 HTTP {status} during write; remote state must be re-verified",
@@ -1158,6 +1166,31 @@ class BotocoreS3Client(ObjectStorePort):
             body_stream.close()
         return S3HeadResult(etag=etag, content_length=total)
 
+    def _prepare_write(self, rel_key: str, operation: str, expected: str) -> bool:
+        """Return whether to send the native condition. HEAD reduces, but cannot close, the race."""
+        report = self._capabilities
+        if report is None:
+            return True
+        native = {
+            "create": report.put_if_none_match_supported and report.concurrent_create_race_safe,
+            "update": report.put_if_match_supported,
+            "multipart": report.multipart_if_none_match_supported,
+        }
+        if native[operation]:
+            return True
+        current = self.head_object(rel_key)
+        if operation == "update":
+            if (
+                current is None
+                or not current.etag
+                or _unquote_etag(current.etag) != _unquote_etag(expected)
+            ):
+                raise S3PreconditionFailedError("Remote version changed before update")
+        elif current is not None:
+            raise S3PreconditionFailedError("Remote object already exists")
+        # Keep server-side conditions unless this operation explicitly rejected the header.
+        return f"{operation}_condition:S3_UNSUPPORTED" not in report.failed_checks
+
     @override
     def put_object(
         self,
@@ -1177,9 +1210,9 @@ class BotocoreS3Client(ObjectStorePort):
             "ContentLength": len(body),
             "ContentType": content_type,
         }
-        if if_none_match is not None:
+        if if_none_match is not None and self._prepare_write(rel_key, "create", if_none_match):
             kwargs["IfNoneMatch"] = if_none_match
-        if if_match is not None:
+        if if_match is not None and self._prepare_write(rel_key, "update", if_match):
             kwargs["IfMatch"] = if_match
         try:
             resp = cast(Mapping[str, Any], self._client.put_object(**kwargs))
@@ -1377,7 +1410,7 @@ class BotocoreS3Client(ObjectStorePort):
                 "Parts": [{"PartNumber": p.part_number, "ETag": p.etag} for p in ordered]
             },
         }
-        if if_none_match is not None:
+        if if_none_match is not None and self._prepare_write(rel_key, "multipart", if_none_match):
             kwargs["IfNoneMatch"] = if_none_match
         try:
             resp = cast(Mapping[str, Any], self._client.complete_multipart_upload(**kwargs))
@@ -1404,43 +1437,90 @@ class BotocoreS3Client(ObjectStorePort):
         *,
         probe_id_factory: Callable[[], str] | None = None,
     ) -> S3CapabilityReport:
-        """Probe conditional PutObject, concurrent create race, If-Match, Range+If-Match, and CompleteMultipartUpload."""
+        """Test native support without letting a prior client-side fallback mask failures."""
+        if self._capabilities is not None:
+            raw = copy.copy(self)
+            raw._capabilities = None
+            return raw.probe_capabilities(probe_id_factory=probe_id_factory)
         probe_id = probe_id_factory() if probe_id_factory is not None else uuid.uuid4().hex
         base = f"_probes/{probe_id}"
         key_put = f"{base}/cond.bin"
         key_race = f"{base}/race.bin"
         key_mp = f"{base}/mp.bin"
+        key_basic = f"{base}/basic.bin"
 
-        put_inm_ok = False
-        race_ok = False
-        put_im_ok = False
-        range_im_ok = False
-        mp_inm_ok = False
+        put_inm_ok = race_ok = put_im_ok = range_im_ok = mp_inm_ok = False
         failed: list[str] = []
         created_keys: list[str] = []
         mp_uploads_to_abort: list[tuple[str, str]] = []
+        blocked = False
+
+        def failure(stage: str, exc: Exception) -> None:
+            nonlocal blocked
+            code = exc.code if isinstance(exc, DomainError) else "S3_OPERATION_FAILED"
+            failed.append(f"{stage}:{code}")
+            # Missing optional operations do not imply failure of ordinary reads or writes.
+            if code != "S3_UNSUPPORTED" and not (
+                stage == "range" and code == "S3_RANGE_UNSUPPORTED"
+            ):
+                blocked = True
 
         try:
-            # 1. PutObject If-None-Match: * create + duplicate 412.
+            # Independently prove a complete write/read cycle, including the version used by HEAD.
+            payload = b"0123456789abcdef-lifeprism-probe"
+            created_keys.append(key_basic)
+            stage = "write"
+            try:
+                written = self.put_object(key_basic, payload)
+                stage = "read"
+                head = self.head_object(key_basic)
+                got = self.get_object(key_basic, max_bytes=len(payload))
+                if (
+                    not written.etag
+                    or not head
+                    or not got
+                    or not got.etag
+                    or _unquote_etag(head.etag) != _unquote_etag(written.etag)
+                    or _unquote_etag(got.etag) != _unquote_etag(head.etag)
+                    or got.body != payload
+                ):
+                    raise S3StorageError("Basic readback failed", code="S3_READBACK_MISMATCH")
+            except Exception as exc:
+                failure(stage, exc)
+                return S3CapabilityReport(
+                    writable=False,
+                    read_only_restore_only=True,
+                    put_if_none_match_supported=False,
+                    concurrent_create_race_safe=False,
+                    put_if_match_supported=False,
+                    range_if_match_supported=False,
+                    multipart_if_none_match_supported=False,
+                    failed_checks=tuple(failed),
+                    detail=failed[0],
+                )
+
+            try:
+                rg = self.get_object(key_basic, if_match=head.etag, byte_range=(0, 15))
+                if rg is None or rg.body != payload[:16]:
+                    raise S3StorageError("Range readback failed", code="S3_READBACK_MISMATCH")
+                range_im_ok = True
+            except Exception as exc:
+                failure("range", exc)
+
+            created_keys.append(key_put)
             try:
                 r1 = self.put_object(key_put, b"lifeprism-probe-v1", if_none_match="*")
-                created_keys.append(key_put)
-                if r1.etag:
-                    try:
-                        self.put_object(key_put, b"lifeprism-probe-dup", if_none_match="*")
-                        failed.append("put_if_none_match_duplicate_not_rejected")
-                    except (S3PreconditionFailedError, S3ConditionalConflictError):
-                        put_inm_ok = True
-                    except Exception as exc:
-                        failed.append(
-                            f"put_if_none_match_duplicate_unexpected:{type(exc).__name__}"
-                        )
-                else:
-                    failed.append("put_if_none_match_missing_etag")
+                if not r1.etag:
+                    raise S3StorageError("Missing version", code="S3_READBACK_MISMATCH")
+                try:
+                    self.put_object(key_put, b"lifeprism-probe-dup", if_none_match="*")
+                    failed.append("put_if_none_match_duplicate_not_rejected")
+                except (S3PreconditionFailedError, S3ConditionalConflictError):
+                    put_inm_ok = True
             except Exception as exc:
-                failed.append(f"put_if_none_match_create_failed:{type(exc).__name__}")
+                failure("create_condition", exc)
 
-            # 2. Concurrent conditional create race (2 parallel If-None-Match: * -> strictly 1 wins).
+            # Concurrent conditional create race (2 parallel If-None-Match: * -> strictly 1 wins).
             try:
                 created_keys.append(key_race)
                 barrier = threading.Barrier(2, timeout=5.0)
@@ -1459,59 +1539,52 @@ class BotocoreS3Client(ObjectStorePort):
                     outcomes = sorted([f1.result(), f2.result()])
                 if outcomes == ["conflict", "ok"]:
                     race_ok = True
+                elif outcomes == ["ok", "ok"]:
+                    failed.append("concurrent_create_both_succeeded")
                 else:
-                    failed.append(f"concurrent_create_race_outcomes:{outcomes}")
+                    blocked = True
+                    failed.append("concurrent_create_failed")
             except Exception as exc:
-                failed.append(f"concurrent_create_race_error:{type(exc).__name__}")
+                failure("race", exc)
 
-            # 3. PutObject wrong If-Match (412) + right If-Match (200) + Range+If-Match (206).
-            if put_inm_ok:
-                head1 = self.head_object(key_put)
-                etag1 = head1.etag if head1 is not None else ""
-                wrong_etag = '"00000000000000000000000000000000"'
-                if _unquote_etag(etag1) == _unquote_etag(wrong_etag):
-                    wrong_etag = '"11111111111111111111111111111111"'
+            # Use the independent baseline object even if the duplicate PUT overwrote cond.bin.
+            wrong_etag = '"00000000000000000000000000000000"'
+            if _unquote_etag(head.etag) == _unquote_etag(wrong_etag):
+                wrong_etag = '"11111111111111111111111111111111"'
+            try:
                 try:
-                    self.put_object(key_put, b"wrong-etag-update", if_match=wrong_etag)
+                    self.put_object(key_basic, b"wrong-etag-update", if_match=wrong_etag)
                     failed.append("put_if_match_wrong_etag_not_rejected")
                 except (S3PreconditionFailedError, S3ConditionalConflictError):
-                    try:
-                        payload2 = b"0123456789abcdef-lifeprism-probe-v2"
-                        r2 = self.put_object(key_put, payload2, if_match=etag1)
-                        if r2.etag:
-                            put_im_ok = True
-                            # 4. Range + If-Match strict 206 verification.
-                            try:
-                                rg = self.get_object(key_put, if_match=r2.etag, byte_range=(0, 15))
-                                if rg is not None and rg.body == payload2[:16]:
-                                    range_im_ok = True
-                                else:
-                                    failed.append("range_if_match_body_mismatch")
-                            except Exception as exc:
-                                failed.append(f"range_if_match_failed:{type(exc).__name__}")
-                        else:
-                            failed.append("put_if_match_missing_etag")
-                    except Exception as exc:
-                        failed.append(f"put_if_match_valid_failed:{type(exc).__name__}")
-                except Exception as exc:
-                    failed.append(f"put_if_match_wrong_unexpected:{type(exc).__name__}")
+                    updated = self.put_object(key_basic, b"valid-update", if_match=head.etag)
+                    if not updated.etag:
+                        raise S3StorageError(
+                            "Missing version", code="S3_READBACK_MISMATCH"
+                        ) from None
+                    put_im_ok = True
+            except Exception as exc:
+                failure("update_condition", exc)
 
-            # 5. CompleteMultipartUpload If-None-Match: * create + duplicate reject (412 or HTTP 200 XML <Error>).
+            # CompleteMultipartUpload If-None-Match: * create + duplicate reject (412 or HTTP 200 XML <Error>).
+            mp_stage = "multipart_upload"
             try:
                 u1 = self.create_multipart_upload(key_mp)
                 mp_uploads_to_abort.append((key_mp, u1))
                 p1 = self.upload_part(key_mp, upload_id=u1, part_number=1, body=b"mp-probe-part-1")
+                mp_stage = "multipart_condition"
                 res_mp = self.complete_multipart_upload(
                     key_mp, upload_id=u1, parts=[p1], if_none_match="*"
                 )
                 mp_uploads_to_abort.remove((key_mp, u1))
                 created_keys.append(key_mp)
                 if res_mp.etag:
+                    mp_stage = "multipart_upload"
                     u2 = self.create_multipart_upload(key_mp)
                     mp_uploads_to_abort.append((key_mp, u2))
                     p2 = self.upload_part(
                         key_mp, upload_id=u2, part_number=1, body=b"mp-probe-part-dup"
                     )
+                    mp_stage = "multipart_condition"
                     try:
                         self.complete_multipart_upload(
                             key_mp, upload_id=u2, parts=[p2], if_none_match="*"
@@ -1520,14 +1593,10 @@ class BotocoreS3Client(ObjectStorePort):
                         failed.append("multipart_if_none_match_duplicate_not_rejected")
                     except (S3PreconditionFailedError, S3ConditionalConflictError):
                         mp_inm_ok = True
-                    except Exception as exc:
-                        failed.append(
-                            f"multipart_if_none_match_duplicate_unexpected:{type(exc).__name__}"
-                        )
                 else:
-                    failed.append("multipart_if_none_match_missing_etag")
+                    raise S3StorageError("Missing multipart version", code="S3_READBACK_MISMATCH")
             except Exception as exc:
-                failed.append(f"multipart_if_none_match_failed:{type(exc).__name__}")
+                failure(mp_stage, exc)
         finally:
             for k, uid in mp_uploads_to_abort:
                 with contextlib.suppress(Exception):
@@ -1536,17 +1605,16 @@ class BotocoreS3Client(ObjectStorePort):
                 with contextlib.suppress(Exception):
                     self.delete_object(k)
 
-        all_ok = put_inm_ok and race_ok and put_im_ok and range_im_ok and mp_inm_ok and not failed
         return S3CapabilityReport(
-            writable=all_ok,
-            read_only_restore_only=not all_ok,
+            writable=not blocked,
+            read_only_restore_only=blocked,
             put_if_none_match_supported=put_inm_ok,
             concurrent_create_race_safe=race_ok,
             put_if_match_supported=put_im_ok,
             range_if_match_supported=range_im_ok,
             multipart_if_none_match_supported=mp_inm_ok,
             failed_checks=tuple(failed),
-            detail="all capability checks passed" if all_ok else "; ".join(failed),
+            detail="all capability checks passed" if not failed else "; ".join(failed),
         )
 
     @override

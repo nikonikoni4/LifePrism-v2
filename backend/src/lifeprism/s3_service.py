@@ -6,9 +6,11 @@ import base64
 import json
 import secrets
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import asdict
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
@@ -16,14 +18,20 @@ from lifeprism.adapters.sync.s3_client import BotocoreS3Client
 from lifeprism.adapters.sync.s3_crypto import CryptographySyncCryptoAdapter
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.sync.application.object_engine import ObjectSyncEngine
-from lifeprism.contexts.sync.domain.s3_models import DeviceRetirementTicket, S3Config, S3Credentials
+from lifeprism.contexts.sync.domain.s3_models import (
+    DeviceRetirementTicket,
+    S3CapabilityReport,
+    S3Config,
+    S3Credentials,
+)
 from lifeprism.contexts.sync.domain.s3_wal import (
     PreMergeSafetyBackupReceipt,
+    S3SyncStateRecord,
     compute_bucket_fingerprint,
 )
 from lifeprism.contexts.sync.infra.s3_keystore import protect_connection, unprotect_connection
 from lifeprism.infra.s3_transfer import S3Delivery, S3Offer, denied
-from lifeprism.shared import InstanceId, ValidationError
+from lifeprism.shared import DomainError, InstanceId, ValidationError
 
 
 class S3Input(BaseModel):
@@ -40,11 +48,93 @@ class S3Input(BaseModel):
     peer_id: str = ""
     credentials: bool = False
     decryption: bool = False
+    write: bool = False
     auto: bool = True
     backup_id: str = Field(default="", pattern="^([a-f0-9]{32})?$")
 
 
+def _current_probe(st: S3SyncStateRecord | None) -> S3CapabilityReport | None:
+    if (
+        not st
+        or not st.capability_report_json
+        or st.probe_config_revision != st.config_revision
+        or st.probe_bucket_fingerprint != st.bucket_fingerprint
+    ):
+        return None
+    data = json.loads(st.capability_report_json)
+    data["failed_checks"] = tuple(data.get("failed_checks", ()))
+    return S3CapabilityReport(**data)
+
+
+def _probe_issues(report: S3CapabilityReport) -> list[str]:
+    # Return only stable labels and diagnostic codes, never raw service messages.
+    issues: list[str] = []
+    if report.writable:
+        for name, supported in (
+            ("create", report.put_if_none_match_supported),
+            ("race", report.concurrent_create_race_safe),
+            ("update", report.put_if_match_supported),
+            ("range", report.range_if_match_supported),
+            ("multipart", report.multipart_if_none_match_supported),
+        ):
+            if not supported:
+                issues.append(name)
+    for failure in report.failed_checks:
+        stage, _, code = failure.partition(":")
+        if (
+            stage
+            in (
+                "read",
+                "write",
+                "multipart_upload",
+                "range",
+                "multipart_condition",
+                "update_condition",
+                "create_condition",
+                "race",
+            )
+            and stage not in issues
+        ):
+            issues.append(stage)
+        if (
+            code
+            in {
+                "S3_ACCESS_DENIED",
+                "S3_STORAGE_ERROR",
+                "S3_NOT_FOUND",
+                "S3_TLS_ERROR",
+                "S3_REDIRECT_BLOCKED",
+                "S3_AMBIGUOUS_WRITE",
+                "S3_TRANSPORT_ERROR",
+                "S3_READBACK_MISMATCH",
+                "S3_ETAG_MISMATCH",
+                "S3_RANGE_INVALID",
+                "S3_RESPONSE_TOO_LARGE",
+            }
+            and code not in issues
+        ):
+            issues.append(code)
+    return issues
+
+
+class S3Location(BaseModel):
+    endpoint: str
+    region: str
+    bucket: str
+    prefix: str
+
+
+class PendingS3Transfer(BaseModel):
+    peer_id: str
+    credentials: bool
+    decryption: bool
+    write: bool
+    expires_at_ms: int
+
+
 class S3Result(BaseModel):
+    pending_transfers: list[PendingS3Transfer] = Field(default_factory=list[PendingS3Transfer])
+    location: S3Location | None = None
     state: str
     backup: str
     restore: str
@@ -53,6 +143,8 @@ class S3Result(BaseModel):
     auto: bool
     enabled: bool
     writable: bool
+    probe_mode: Literal["untested", "protected", "compatible", "blocked"] = "untested"
+    probe_issues: list[str] = Field(default_factory=list)
     pending: int
     pushed: int
     halt: str | None = None
@@ -87,17 +179,37 @@ class S3Service:
         return cfg, S3Credentials(**values["credentials"])
 
     @contextmanager
-    def engine(self) -> Generator[ObjectSyncEngine]:
+    def client(self) -> Generator[BotocoreS3Client]:
         cfg, creds = self.connection()
-        client = BotocoreS3Client(cfg, creds)
+        report = _current_probe(self.app.s3_state_store.get_state())
+        client = BotocoreS3Client(
+            cfg, creds, capabilities=report if report and report.writable else None
+        )
         try:
-            yield self.app.build_object_sync_engine(client, crypto=self.crypto)
+            yield client
         finally:
             client.close()
+
+    @contextmanager
+    def engine(self) -> Generator[ObjectSyncEngine]:
+        with self.client() as client:
+            yield self.app.build_object_sync_engine(client, crypto=self.crypto)
 
     def pending_count(self, vault_id: str) -> int:
         with self.app.db.read() as conn:
             return self.app.s3_state_store.count_pending_outbox_in_tx(conn, f"s3:{vault_id}")
+
+    def _saved_location(self) -> S3Location | None:
+        if not self.path.is_file():
+            return None
+        try:
+            cfg, _ = self.connection()
+        except (DomainError, ValueError, KeyError, TypeError, OSError):
+            # Keep the settings page available to repair a missing or invalid connection.
+            return None
+        return S3Location(
+            endpoint=cfg.endpoint, region=cfg.region, bucket=cfg.bucket, prefix=cfg.prefix
+        )
 
     def status(self) -> S3Result:
         app = self.app
@@ -108,7 +220,30 @@ class S3Service:
             if st and st.vault_id
             else None
         )
+        report = _current_probe(st)
+        issues = _probe_issues(report) if report else []
         return S3Result(
+            pending_transfers=[
+                PendingS3Transfer(
+                    peer_id=offer.peer_id,
+                    credentials=offer.credentials,
+                    decryption=offer.decryption,
+                    write=offer.write,
+                    expires_at_ms=int((time.time() + left) * 1000),
+                )
+                for offer, left in app.s3_transfers.pending_offers()
+            ],
+            location=self._saved_location(),
+            probe_mode=(
+                "untested"
+                if not report
+                else "blocked"
+                if not report.writable
+                else "compatible"
+                if issues
+                else "protected"
+            ),
+            probe_issues=issues,
             state=st.init_state if st else "UNCONFIGURED",
             backup=st.backup_status if st else "unknown",
             restore=restore.phase if restore else "none",
@@ -181,6 +316,8 @@ class S3Service:
         )
         if not peer or not st or not st.vault_id or st.init_state != "READY" or not st.key_ref:
             raise denied()
+        recovery_text = body.recovery_key.get_secret_value().strip()
+        write_requested = body.decryption and (body.write or bool(recovery_text))
         offer = S3Offer(
             grant_id=secrets.token_hex(24),
             peer_id=peer.peer_id,
@@ -194,13 +331,10 @@ class S3Service:
             region=cfg.region,
             credentials=body.credentials,
             decryption=body.decryption,
+            write=write_requested,
         )
-        recovery = (
-            self.crypto.parse_recovery_key(body.recovery_key.get_secret_value())
-            if body.decryption
-            else None
-        )
-        password = body.passphrase.get_secret_value() or None if body.decryption else None
+        recovery = self.crypto.parse_recovery_key(recovery_text) if write_requested else None
+        password = body.passphrase.get_secret_value() or None if write_requested else None
 
         def deliver(public: bytes) -> S3Delivery:
             with self.lock:
@@ -221,20 +355,23 @@ class S3Service:
                 if offer.credentials:
                     result.access_key_id = keys.access_key_id
                     result.secret_access_key = keys.secret_access_key
-                if recovery is not None:
+                if offer.decryption:
                     material = app.s3_key_store.load(state.key_ref)
                     if not material or material.vault_id != offer.vault_id:
                         raise denied()
-                    with self.engine() as eng:
-                        slot, _, _, _ = eng.register_device_slot(
-                            new_instance_id=InstanceId(offer.mobile_id),
-                            proven_public_key=public,
-                            rk_16b=recovery,
-                            passphrase=password,
-                        )
-                    result.slot_id = slot
                     result.admin_public_key = base64.b64encode(material.admin_pubkey_32b).decode()
                     result.rdk = base64.b64encode(material.rdk_32b).decode()
+                    if offer.write:
+                        if recovery is None:
+                            raise denied()
+                        with self.engine() as eng:
+                            slot, _, _, _ = eng.register_device_slot(
+                                new_instance_id=InstanceId(offer.mobile_id),
+                                proven_public_key=public,
+                                rk_16b=recovery,
+                                passphrase=password,
+                            )
+                        result.slot_id = slot
                 return result
 
         app.s3_transfers.authorize(offer, deliver)

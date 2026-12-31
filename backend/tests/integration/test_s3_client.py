@@ -27,6 +27,7 @@ from lifeprism.adapters.sync.s3_client import (
     create_isolated_botocore_s3_client,
 )
 from lifeprism.adapters.sync.tls import compute_cert_fingerprint_der
+from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.sync.domain.s3_models import (
     MAX_S3_CONTROL_BODY_BYTES,
     S3AmbiguousWriteError,
@@ -37,7 +38,9 @@ from lifeprism.contexts.sync.domain.s3_models import (
     S3ResponseTooLargeError,
     S3StorageError,
 )
-from lifeprism.shared import ValidationError
+from lifeprism.infra.config import Settings
+from lifeprism.s3_service import S3Input, S3Service
+from lifeprism.shared import ExpectedVersion, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SIGV4_FIXTURE_PATH = REPO_ROOT / "contracts" / "fixtures" / "s3_sigv4_v1.json"
@@ -73,6 +76,9 @@ class _FakeS3State:
     )
     upload_seq: int = 0
     disable_conditional_writes: bool = False
+    reject_condition_headers: bool = False
+    deny_read: bool = False
+    corrupt_read: bool = False
     complete_mp_200_xml_error: bool = False
     range_return_full_200: bool = False
     redirect_keys: set[str] = field(default_factory=_empty_str_set)
@@ -150,6 +156,10 @@ def _make_fake_s3_handler(state: _FakeS3State, bucket: str) -> type[BaseHTTPRequ
 
             with state.lock:
                 state.request_count += 1
+
+            if state.deny_read:
+                self._send_s3_error(403, "AccessDenied")
+                return
 
             # ListObjectsV2
             if qs.get("list-type") == ["2"]:
@@ -255,7 +265,7 @@ def _make_fake_s3_handler(state: _FakeS3State, bucket: str) -> type[BaseHTTPRequ
             rng = self.headers.get("Range")
             if rng:
                 if state.range_return_full_200:
-                    self._send(200, data, {"ETag": etag})
+                    self._send(200, b"bad" if state.corrupt_read else data, {"ETag": etag})
                     return
                 # Parse bytes=start-end
                 spec = rng.replace("bytes=", "").split("-")
@@ -267,7 +277,7 @@ def _make_fake_s3_handler(state: _FakeS3State, bucket: str) -> type[BaseHTTPRequ
                     {"ETag": etag, "Content-Range": f"bytes {s}-{e}/{len(data)}"},
                 )
                 return
-            self._send(200, data, {"ETag": etag})
+            self._send(200, b"bad" if state.corrupt_read else data, {"ETag": etag})
 
         def do_PUT(self) -> None:
             parsed = urlparse(self.path)
@@ -280,6 +290,9 @@ def _make_fake_s3_handler(state: _FakeS3State, bucket: str) -> type[BaseHTTPRequ
                 state.request_count += 1
                 if state.put_scripted_statuses:
                     forced = state.put_scripted_statuses.pop(0)
+                    if forced == 403:
+                        self._send_s3_error(403, "AccessDenied")
+                        return
                     if forced == 500:
                         self._send_s3_error(500, "InternalError", "injected 500")
                         return
@@ -302,6 +315,11 @@ def _make_fake_s3_handler(state: _FakeS3State, bucket: str) -> type[BaseHTTPRequ
                 return
 
             # PutObject
+            if state.reject_condition_headers and (
+                self.headers.get("If-Match") or self.headers.get("If-None-Match")
+            ):
+                self._send_s3_error(501, "NotImplemented")
+                return
             if_none = self.headers.get("If-None-Match")
             if_match = self.headers.get("If-Match")
             etag = f'"{hashlib.md5(body).hexdigest()}"'  # noqa: S324
@@ -347,6 +365,9 @@ def _make_fake_s3_handler(state: _FakeS3State, bucket: str) -> type[BaseHTTPRequ
             if "uploadId" in qs:
                 uid = qs["uploadId"][0]
                 if_none = self.headers.get("If-None-Match")
+                if state.reject_condition_headers and if_none:
+                    self._send_s3_error(501, "NotImplemented")
+                    return
                 root = ET.fromstring(body)  # noqa: S314
                 req_parts: list[int] = []
                 for elem in root.iter():
@@ -646,6 +667,10 @@ def test_fake_s3_full_primitives_probe_and_fault_injections() -> None:
             with pytest.raises(S3StorageError) as exc_rng:
                 client.get_object("items/a.lpe", byte_range=(0, 3))
             assert exc_rng.value.code == "S3_RANGE_UNSUPPORTED"
+            partial = client.probe_capabilities()
+            assert partial.writable
+            assert not partial.range_if_match_supported
+            assert partial.put_if_match_supported
             state.range_return_full_200 = False
 
             # 7. >1000 keys multi-page ListObjectsV2 & multi-page ListParts resume
@@ -697,11 +722,19 @@ def test_fake_s3_full_primitives_probe_and_fault_injections() -> None:
             assert exc_stall.value.code == "S3_PAGINATION_STALLED"
             state.stall_pagination = False
 
-            # 9. Disabling conditional writes forces read_only_restore_only=True
+            # 9. Missing overwrite protection is distinct from inability to read/write.
             state.disable_conditional_writes = True
-            bad_report = client.probe_capabilities()
-            assert bad_report.writable is False
-            assert bad_report.read_only_restore_only is True
+            limited = client.probe_capabilities()
+            assert limited.writable
+            assert not limited.read_only_restore_only
+            assert limited.range_if_match_supported
+            assert not limited.put_if_match_supported
+            assert not limited.concurrent_create_race_safe
+            assert not limited.multipart_if_none_match_supported
+            assert "put_if_none_match_duplicate_not_rejected" in limited.failed_checks
+            assert "multipart_if_none_match_duplicate_not_rejected" in limited.failed_checks
+            assert not client.list_objects("_probes/").objects
+            assert not state.uploads
         finally:
             client.close()
     finally:
@@ -851,3 +884,81 @@ def test_production_plaintext_http_rejected() -> None:
             allow_insecure_loopback_http=True,
         )
     assert exc2.value.code == "S3_TLS_REQUIRED"
+
+
+@pytest.mark.parametrize("reject", [False, True])
+def test_limited_storage_still_checks_existing_objects_and_syncs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject: bool
+) -> None:
+    state = _FakeS3State(disable_conditional_writes=True, reject_condition_headers=reject)
+    srv, endpoint = _start_fake_s3(state)
+    cfg = S3Config(endpoint, "us-east-1", "lifeprism-test", allow_insecure_loopback_http=True)
+    try:
+        with AppContainer.build(Settings.for_testing(tmp_path)) as app:
+            app.s3_state_store.configure_bucket(cfg)
+            service = S3Service(app)
+            monkeypatch.setattr(service, "connection", lambda: (cfg, _test_creds()))
+            probe = service.execute("probe", S3Input())
+            assert probe.writable
+            assert probe.probe_mode == "compatible"
+            assert service.status().probe_issues == probe.probe_issues
+            assert "create" in probe.probe_issues
+            assert "multipart" in probe.probe_issues
+            assert service.execute("init", S3Input()).state == "READY"
+            for day in ("2026-12-29", "2026-12-30"):
+                app.diary_service.save_diary(
+                    day, "test", expected=ExpectedVersion.absent(app.instance_id)
+                )
+                synced = service.execute("sync", S3Input())
+                assert synced.pushed == app.sync_store.current_sync_seq() > 0
+                assert not synced.halt
+            assert len([key for key in state.objects if "/segments/" in key]) >= 2
+            with service.client() as client:
+                first = client.put_object("check", b"first", if_none_match="*")
+                with pytest.raises(S3PreconditionFailedError):
+                    client.put_object("check", b"duplicate", if_none_match="*")
+                with pytest.raises(S3PreconditionFailedError):
+                    client.put_object("check", b"changed", if_match='"stale"')
+                client.put_object("check", b"second", if_match=first.etag)
+                for n in range(2):
+                    uid = client.create_multipart_upload("mp")
+                    part = client.upload_part("mp", upload_id=uid, part_number=1, body=b"test")
+                    if n:
+                        with pytest.raises(S3PreconditionFailedError):
+                            client.complete_multipart_upload(
+                                "mp", upload_id=uid, parts=[part], if_none_match="*"
+                            )
+                        client.abort_multipart_upload("mp", upload_id=uid)
+                    else:
+                        client.complete_multipart_upload(
+                            "mp", upload_id=uid, parts=[part], if_none_match="*"
+                        )
+            assert service.execute("probe", S3Input()).probe_mode == "compatible"
+            state.disable_conditional_writes = state.reject_condition_headers = False
+            assert service.execute("probe", S3Input()).probe_mode == "protected"
+            state.corrupt_read = True
+            corrupt = service.execute("probe", S3Input())
+            assert not corrupt.writable
+            assert "S3_READBACK_MISMATCH" in corrupt.probe_issues
+            state.corrupt_read = False
+            state.deny_read = True
+            blocked = service.execute("probe", S3Input())
+            assert not blocked.writable
+            assert blocked.probe_mode == "blocked"
+            assert "S3_ACCESS_DENIED" in blocked.probe_issues
+            state.deny_read = False
+            state.put_scripted_statuses = [403]
+            denied = service.execute("probe", S3Input())
+            assert not denied.writable
+            assert "S3_ACCESS_DENIED" in denied.probe_issues
+            state.put_scripted_statuses = [500]
+            error = service.execute("probe", S3Input())
+            assert not error.writable
+            assert "S3_AMBIGUOUS_WRITE" in error.probe_issues
+            assert not state.uploads
+            app.s3_state_store.configure_bucket(cfg)
+            assert service.status().probe_mode == "untested"
+            assert not service.status().probe_issues
+    finally:
+        srv.shutdown()
+        srv.server_close()

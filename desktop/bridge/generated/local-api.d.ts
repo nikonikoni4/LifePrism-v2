@@ -3466,6 +3466,19 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** PendingS3Transfer */
+        PendingS3Transfer: {
+            /** Credentials */
+            credentials: boolean;
+            /** Decryption */
+            decryption: boolean;
+            /** Expires At Ms */
+            expires_at_ms: number;
+            /** Peer Id */
+            peer_id: string;
+            /** Write */
+            write: boolean;
+        };
         /** Plan */
         Plan: {
             /** Days */
@@ -3672,6 +3685,22 @@ export interface components {
              * @default
              */
             ticket: string;
+            /**
+             * Write
+             * @default false
+             */
+            write: boolean;
+        };
+        /** S3Location */
+        S3Location: {
+            /** Bucket */
+            bucket: string;
+            /** Endpoint */
+            endpoint: string;
+            /** Prefix */
+            prefix: string;
+            /** Region */
+            region: string;
         };
         /** S3Result */
         S3Result: {
@@ -3692,6 +3721,7 @@ export interface components {
             freeze: string;
             /** Halt */
             halt?: string | null;
+            location?: components["schemas"]["S3Location"] | null;
             /**
              * Missing
              * @default 0
@@ -3701,6 +3731,16 @@ export interface components {
             paused: boolean;
             /** Pending */
             pending: number;
+            /** Pending Transfers */
+            pending_transfers?: components["schemas"]["PendingS3Transfer"][];
+            /** Probe Issues */
+            probe_issues?: string[];
+            /**
+             * Probe Mode
+             * @default untested
+             * @enum {string}
+             */
+            probe_mode: "untested" | "protected" | "compatible" | "blocked";
             /** Pushed */
             pushed: number;
             /** Recovery Key */

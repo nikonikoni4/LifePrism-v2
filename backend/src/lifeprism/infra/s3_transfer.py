@@ -41,6 +41,9 @@ class S3Offer(BaseModel):
     prefix: str
     credentials: bool
     decryption: bool
+    # A decryption grant can be read-only when the primary has lost its
+    # recovery key. Writable grants still require the recovery-key path.
+    write: bool = False
 
     def challenge(self) -> bytes:
         return (
@@ -92,6 +95,17 @@ class S3Transfers:
             raise denied()
         with self._lock:
             self._grants[offer.peer_id] = _Grant(offer, self.clock() + 120, deliver)
+
+    def pending_offers(self) -> list[tuple[S3Offer, float]]:
+        """Only unclaimed grants can still be withdrawn."""
+        with self._lock:
+            self.expire()
+            now = self.clock()
+            return [
+                (g.offer, g.expires - now)
+                for g in self._grants.values()
+                if g.deliver and g.expires > now
+            ]
 
     def pending(self, peer: str) -> S3Offer | None:
         with self._lock:

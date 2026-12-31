@@ -2493,4 +2493,34 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path) -> None:
             assert (
                 client.post(lan + "confirm", json={"grant_id": offer.grant_id}).status_code == 200
             )
+            # A lost recovery key still permits a local Windows admin to send a
+            # read-only decryption grant. No new device slot is signed.
+            readonly = pc.post(
+                local + "lan-config-transfer",
+                json=dict(
+                    peer_id=paired.peer.peer_id,
+                    credentials=False,
+                    decryption=True,
+                    write=False,
+                ),
+            )
+            assert readonly.status_code == 200, readonly.text
+            ro_offer = S3Offer.model_validate(client.get(lan + "pending").json())
+            assert ro_offer.decryption
+            assert not ro_offer.write
+            ro_seed, ro_pub = crypto.generate_ed25519_keypair()
+            ro_proof = dict(
+                grant_id=ro_offer.grant_id,
+                public_key=encode_strict_base64(ro_pub),
+                signature=encode_strict_base64(crypto.ed25519_sign(ro_seed, ro_offer.challenge())),
+            )
+            ro_delivery = client.post(lan + "claim", json=ro_proof)
+            assert ro_delivery.status_code == 200, ro_delivery.text
+            assert ro_delivery.json()["slot_id"] is None
+            assert ro_delivery.json()["rdk"]
+            assert ro_delivery.json()["admin_public_key"]
+            assert (
+                client.post(lan + "confirm", json={"grant_id": ro_offer.grant_id}).status_code
+                == 200
+            )
             store.assert_zero_non_probe_deletes()

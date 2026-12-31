@@ -425,7 +425,7 @@ class ObjectSyncEngine:
                 )
             if st.read_only_restore_only:
                 raise S3TrustError(
-                    "Bucket failed or has not passed conditional-write capability probe",
+                    "Connection is read-only or requires a successful storage probe",
                     code="S3_READ_ONLY_BUCKET",
                 )
             if st.local_role != "windows_primary":

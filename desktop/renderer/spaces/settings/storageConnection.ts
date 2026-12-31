@@ -1,0 +1,100 @@
+import type { Results } from '@bridge/settings';
+
+export const fields = {
+  endpoint: 'HTTPS 端点',
+  region: '区域',
+  bucket: '存储桶',
+  prefix: '目录前缀',
+  access_key: '访问密钥 ID',
+  secret_key: '访问密钥',
+};
+export const empty = { endpoint: '', region: '', bucket: '', prefix: '', access_key: '', secret_key: '' };
+
+export type Field = keyof typeof fields;
+export const keys = Object.keys(fields) as Field[];
+const regionHint = '请填写 S3 区域代码，例如 cn-east-1，不能填写中文地区名。';
+
+export function validate(c: typeof empty): [Field, string] | undefined {
+  for (const k of keys) {
+    if (k !== 'prefix' && !c[k]) return [k, '请填写' + fields[k]];
+    if (c[k].length > 1024) return [k, fields[k] + '过长'];
+  }
+  const origin = /^https:\/\/(?:\[[\da-fA-F:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?\/?$/.exec(c.endpoint);
+  if (!origin || (origin[1] && (+origin[1] < 1 || +origin[1] > 65535))) {
+    return ['endpoint', '请填写 HTTPS 服务端点，不含路径、参数或账号信息。'];
+  }
+  if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(c.region)) return ['region', regionHint];
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(c.bucket)) {
+    return ['bucket', '桶名需为 3–63 位小写字母、数字、点或短横线，首尾为字母或数字。'];
+  }
+  if (/^\/|\/$|\/\//.test(c.prefix) || Array.from(c.prefix).some((ch) => ch < ' ' || ch === '\x7f')) {
+    return ['prefix', '前缀不能包含控制字符、连续斜杠或首尾斜杠。'];
+  }
+  for (const k of ['access_key', 'secret_key'] as const) {
+    if (/\s/.test(c[k])) return [k, fields[k] + '不能包含空白字符'];
+  }
+}
+
+export const storageErrors: Record<string, string> = {
+  S3_BUCKET_SWITCH_REQUIRES_RESET:
+    '当前保险库已绑定存储位置，不能直接更换。请使用原来的端点、区域、桶名和目录。',
+  S3_CONFIG_MISMATCH: '连接信息已变化，请重新保存并检测。',
+  S3_OPERATION_FAILED: '操作未完成，请检查网络和存储配置。',
+  INVALID_S3_TRANSFER: '授权无效或已过期，请检查配对状态后重新授权。',
+  INVALID_RECOVERY_KEY: '恢复密钥无效，请核对建库时保存的密钥。',
+  S3_NOT_CONFIGURED: '尚未配置对象存储，请先保存连接。',
+  INVALID_S3_CONFIG: '连接配置无效，请检查端点、区域代码、桶名和目录前缀。',
+  S3_STORAGE_ERROR: '存储服务未完成请求，请检查端点、区域和桶名后重试。',
+  S3_UNSUPPORTED: '存储服务不支持本次操作。请检查服务商支持的 S3 功能。',
+  S3_READ_ONLY_BUCKET: '当前连接未开放写入。请先检测存储桶，查看检测结果。',
+  S3_ACCESS_DENIED: '访问被拒绝，请核对密钥、区域代码和存储桶权限。',
+  S3_NOT_FOUND: '未找到存储桶或对象，请核对端点、桶名和目录前缀。',
+  S3_TLS_ERROR: 'HTTPS 证书验证失败，请检查端点和证书。',
+  S3_REDIRECT_BLOCKED: '服务要求跳转，请检查端点和区域代码是否匹配。',
+  S3_AMBIGUOUS_WRITE: '无法确认写入结果，请检查网络和存储服务后重试。',
+  S3_TRANSPORT_ERROR: '无法连接存储服务，请检查网络和端点后重试。',
+  S3_READBACK_MISMATCH: '写入后读到的内容或版本不一致，请检查存储服务。',
+  S3_ETAG_MISMATCH: '读取期间文件版本发生变化，请重新检测。',
+  S3_RANGE_INVALID: '分段读取返回了错误的数据范围，请检查存储服务。',
+  S3_RESPONSE_TOO_LARGE: '存储服务返回的数据超出预期大小，请核对端点。',
+  S3_PRECONDITION_FAILED: '远端文件已存在或已更新，已停止覆盖，请重新同步。',
+  S3_CONDITIONAL_CONFLICT: '检测到并发写入，请稍后重新同步。',
+};
+
+export function probeMessage(result: Results['s3']): string {
+  const issues = result.probe_issues ?? [];
+  if (result.probe_mode === 'blocked') {
+    const reason = issues.find((code) => storageErrors[code]);
+    const stages: Record<string, string> = {
+      read: '读取',
+      write: '写入',
+      range: '分段读取',
+      multipart_upload: '分片上传',
+      multipart_condition: '分片提交',
+      create_condition: '条件创建',
+      update_condition: '条件更新',
+      race: '并发创建',
+    };
+    const stage = issues.find((code) => stages[code]);
+    return (
+      (stage ? stages[stage] : '存储桶') +
+      '检测未通过，暂未开放写入。' +
+      (reason ? storageErrors[reason] : '请重新检测存储桶，并检查服务配置。')
+    );
+  }
+  if (!result.writable) return '本机处于只读恢复状态，不能发布更改。';
+  if (result.probe_mode !== 'compatible') return '支持安全写入';
+  const labels: Record<string, string> = {
+    create: '同名文件创建',
+    race: '并发创建',
+    update: '版本更新',
+    multipart: '分片上传',
+  };
+  const missing = issues.filter((code) => labels[code]).map((code) => labels[code]);
+  let text = result.enabled ? '基础读写通过，可继续同步。' : '基础读写通过，可继续建库和同步。';
+  if (missing.length)
+    text += missing.join('、') + '的防覆盖能力有限。并发写入同一文件时可能丢失更改，请避免同时建库或接管。';
+  if (issues.includes('range')) text += '分段读取不可用，附件下载可能失败。';
+  if (issues.includes('multipart_upload')) text += '分片上传不可用，大附件可能无法同步。';
+  return text;
+}

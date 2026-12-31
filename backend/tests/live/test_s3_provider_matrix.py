@@ -69,7 +69,8 @@ def test_live_s3_provider_compatibility_matrix(
     try:
         # 1. Full conditional-write, race, Range+If-Match, and CompleteMultipartUpload probe
         report = client.probe_capabilities()
-        assert report.writable, f"{provider} failed capability probe: {report.detail}"
+        assert report.writable
+        assert not report.failed_checks, f"{provider} failed full protection probe: {report.detail}"
 
         # 2. Special Unicode/space/+/percent key round-trip
         special_key = f"live/{run_id}/a b+c%20中文~-_.lpe"

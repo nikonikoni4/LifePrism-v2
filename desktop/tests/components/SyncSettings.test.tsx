@@ -18,6 +18,7 @@ afterEach(() => {
 function mountSync(
   paired = false,
   options?: {
+    vaultReady?: boolean;
     probeOverride?: () => unknown;
     peersOverride?: () => unknown;
     syncRequestOverride?: (kind: 'requestSync' | 'syncRequestStatus' | 'cancelSyncRequest') => unknown;
@@ -25,8 +26,18 @@ function mountSync(
 ) {
   const store = useBackendStatusStore.getState();
   store.setStatus({ ...store.status, state: 'ready', instanceId: 'win#abc123def456' });
+  let pending: SettingsCommand[] = [];
   request.mockImplementation(async (raw: SettingsCommand) => {
     const cmd = settingsCommand.parse(raw);
+    if (cmd.kind === 's3') {
+      if(cmd.action==='lan-config-transfer') pending=[cmd];
+      if(cmd.action==='revoke-transfer') pending=[];
+      return {
+        pending_transfers:pending.map(item=>item.kind==='s3'?{...item.data,expires_at_ms:Date.now()+120000}:null),
+        enabled: !!options?.vaultReady, state: options?.vaultReady ? 'READY' : 'UNCONFIGURED',
+        writable: true, probe_mode:'protected', freeze:'none', restore:'none', pending:0, pushed:0,
+      };
+    }
     if (cmd.kind === 'device') {
       return {
         instance_id: 'win#abc123def456',
@@ -190,7 +201,7 @@ it('shows local host ready (not false phone-connected) when no peers are paired'
   expect(detailsEl).not.toBeNull();
   expect(detailsEl?.open).toBe(false);
 
-  fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+  fireEvent.click(screen.getByRole('button', { name: /测试局域网连接/ }));
   expect(await screen.findByText('本机同步服务就绪')).toBeInTheDocument();
   expect(screen.queryByText('手机端连通正常')).not.toBeInTheDocument();
   expect(request).toHaveBeenCalledWith({ kind: 'probeSync', address: '172.20.10.3' });
@@ -236,7 +247,7 @@ it('waits for real phone handshake and upgrades to verified only after phone hit
   });
 
   await screen.findByText('My iPhone');
-  fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+  fireEvent.click(screen.getByRole('button', { name: /测试局域网连接/ }));
 
   expect(await screen.findByText(/本机服务就绪，正在等待手机握手验证/)).toBeInTheDocument();
   expect(screen.queryByText('手机端连通正常')).not.toBeInTheDocument();
@@ -272,7 +283,7 @@ it('shows honest troubleshooting warning instead of success when no phone handsh
   });
 
   await screen.findByText('Phone');
-  fireEvent.click(screen.getByRole('button', { name: /测试连接/ }));
+  fireEvent.click(screen.getByRole('button', { name: /测试局域网连接/ }));
   expect(await screen.findByText(/正在等待手机握手验证/)).toBeInTheDocument();
 
   // User cancels wait -> honest unverified host-only state with firewall/port guidance.
@@ -369,7 +380,7 @@ it('triggers Windows immediate sync, displays live completion summary, and suppo
   });
 
   expect(await screen.findByText('在线')).toBeInTheDocument();
-  const syncBtn = await screen.findByRole('button', { name: /立即同步/ });
+  const syncBtn = await screen.findByRole('button', { name: /局域网同步/ });
   await waitFor(() => expect(syncBtn).toBeEnabled());
 
   fireEvent.click(syncBtn);
@@ -455,5 +466,65 @@ it('displays and updates local device name without altering instance_id', async 
   expect(request).toHaveBeenCalledWith({
     kind: 'setDeviceName',
     data: { device_name: '书房主力电脑' },
+  });
+});
+
+
+it('shows where to create the vault before offering phone access', async () => {
+  mountSync(true);
+  fireEvent.click(await screen.findByText('发送对象存储配置'));
+  expect(screen.getByText('创建加密保险库')).toBeVisible();
+  expect(screen.getByText('生成恢复密钥')).toBeVisible();
+  expect(screen.queryByText('核对并发送')).toBeNull();
+  expect(request.mock.calls.some(([c])=>c.kind==='s3' && c.action!=='status')).toBe(false);
+});
+
+it.each([false,true])('makes the access key choice explicit before phone import (%s)', async (includeKeys) => {
+  mountSync(true, {vaultReady:true});
+  fireEvent.click(await screen.findByText('发送对象存储配置'));
+  expect(screen.getByLabelText('接收设备')).toHaveValue('paired');
+  expect(screen.queryByText('撤回未领取的授权')).toBeNull();
+  const preview=screen.getByText('核对并发送');
+  expect(preview).toBeDisabled();
+  fireEvent.click(screen.getByText(includeKeys?'连接和访问密钥':'仅连接信息'));
+  fireEvent.click(preview);
+  expect(request.mock.calls.some(([c])=>c.action==='lan-config-transfer')).toBe(false);
+  fireEvent.click(screen.getByText(includeKeys?'确认发送配置和访问密钥':'确认仅发送连接信息'));
+  await screen.findByText(/两分钟内打开手机/);
+  expect(screen.getByText(includeKeys?/已授权领取访问密钥 ID 和访问密钥/:/本次不含访问密钥/)).toBeVisible();
+  expect(request).toHaveBeenCalledWith({kind:'s3', action:'lan-config-transfer', data:{
+    peer_id:'paired',credentials:includeKeys,decryption:false,write:false,
+  }});
+  fireEvent.click(screen.getByText('撤回未领取的授权'));
+  await screen.findByText('已撤回未领取的授权。');
+  await waitFor(()=>expect(screen.queryByText('撤回未领取的授权')).toBeNull());
+});
+
+it('asks for the vault key only for write authorization',async()=>{
+  mountSync(true, {vaultReady:true});
+  fireEvent.click(await screen.findByText('仅连接信息'));
+  expect(screen.queryByLabelText('保险库恢复密钥')).toBeNull();
+  fireEvent.click(screen.getByText('解密历史并允许写入'));
+  expect(screen.getByText('核对并发送')).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('保险库恢复密钥'),{target:{value:'test-fixture'}});
+  fireEvent.click(screen.getByText('核对并发送'));
+  expect(screen.getByText(/手机还将获得/)).toBeVisible();
+  fireEvent.click(screen.getByText('返回修改'));
+  expect(request.mock.calls.some(([c])=>c.action==='lan-config-transfer')).toBe(false);
+});
+
+it('offers read-only decryption when the recovery key is unavailable', async () => {
+  mountSync(true, { vaultReady: true });
+  fireEvent.click(await screen.findByText('发送对象存储配置'));
+  fireEvent.click(screen.getByText('仅连接信息'));
+  fireEvent.click(screen.getByText('只读解密授权'));
+  fireEvent.click(screen.getByText('核对并发送'));
+  expect(screen.getByText(/手机将获得解密全部历史的权限，加入后保持只读/)).toBeVisible();
+  fireEvent.click(screen.getByText('确认仅发送连接信息'));
+  await screen.findByText(/两分钟内打开手机/);
+  expect(request).toHaveBeenCalledWith({
+    kind: 's3',
+    action: 'lan-config-transfer',
+    data: { peer_id: 'paired', credentials: false, decryption: true, write: false },
   });
 });

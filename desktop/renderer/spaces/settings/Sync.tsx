@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -89,6 +89,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
   const [address, setAddress] = useState('');
   const [loading, setLoading] = useState(false);
   const [qr, setQR] = useState<{ image: Results['pair']; previous: string[] }>();
+  const openStorageTransfer = useRef<(peerId: string) => void>(null);
   const [target, setTarget] = useState<string>();
   const device = useSettings('device');
   const [deviceDraft, setDeviceDraft] = useState<string | null>(null);
@@ -169,10 +170,10 @@ export function Sync({ shell, update, busy }: ShellProps) {
 
   return (
     <>
-      <header>
+      <header className="sync-heading">
         <div>
           <h1>设备与同步</h1>
-          <p>用 iPhone 扫描二维码即可完成局域网配对与加密同步。</p>
+          <p>在这里设置云端同步，或用局域网直接连接 iPhone。</p>
         </div>
         <div className="flex">
           {notice?.action ? (
@@ -182,7 +183,6 @@ export function Sync({ shell, update, busy }: ShellProps) {
             </button>
           ) : (
             <button
-              className={hasPairedPeers ? 'primary' : undefined}
               disabled={!canSync || isSyncInFlight}
               title={
                 !data?.enabled
@@ -194,7 +194,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
               onClick={() => void handleRequestSync()}
             >
               <RefreshCw />
-              {ctrl.storage.data?.enabled ? '局域网备用同步' : '立即同步'}
+              局域网同步
             </button>
           )}
           <button
@@ -202,7 +202,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
             onClick={() => void handleTestSync(chosen)}
           >
             <Activity />
-            {testing ? '正在测试…' : '测试连接'}
+            {testing ? '正在测试…' : '测试局域网连接'}
           </button>
           <button
             disabled={!chosen || !data?.enabled || !peers.data || loading || busy}
@@ -221,7 +221,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
         </p>
       )}
 
-      <ObjectStorage status={ctrl.storage.data} peers={ctrl.activePeers} refresh={ctrl.storage.refetch} />
+      <ObjectStorage lanEnabled={!!data?.enabled} storageError={ctrl.storage.error} openTransferRef={openStorageTransfer} status={ctrl.storage.data} peers={ctrl.activePeers} refresh={ctrl.storage.refetch} />
       <Panel title="本机设备信息">
         {device.error ? (
           <Load error={device.error} />
@@ -459,11 +459,18 @@ export function Sync({ shell, update, busy }: ShellProps) {
               }
               icon={<Smartphone />}
             >
+              <div className="options sync-peer-buttons">
               <button
                 disabled={loading || !data?.enabled || peer.is_revoked}
                 onClick={() => setTarget(peer.peer_id)}
               >
                 发送模型配置
+              </button>
+              <button
+                disabled={loading || peer.is_revoked}
+                onClick={() => openStorageTransfer.current?.(peer.peer_id)}
+              >
+                发送对象存储配置
               </button>
               <button
                 disabled={loading}
@@ -479,6 +486,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
               >
                 撤销配对
               </button>
+              </div>
             </Row>
           ))
         ) : (

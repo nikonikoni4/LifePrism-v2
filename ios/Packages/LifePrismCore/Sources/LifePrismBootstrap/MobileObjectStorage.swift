@@ -184,10 +184,14 @@ public actor MobileObjectStorage {
             value.secretKey = secret
         }
         if offer.decryption {
+            guard delivery.rdk != nil, delivery.admin_public_key != nil,
+                  (delivery.slot_id != nil) == offer.write else {
+                throw SyncCoreError.validation(code: "INVALID_S3_TRANSFER", detail: "解密授权范围与电脑声明不一致")
+            }
             value.slot = delivery.slot_id
             value.rdk = delivery.rdk
             value.adminPublic = delivery.admin_public_key
-            value.deviceSeed = pair.seed32B
+            value.deviceSeed = offer.write ? pair.seed32B : nil
         }
         try save(value)
         _ = try await client.s3Transfer(.confirm, fields: grant)

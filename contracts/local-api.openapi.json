@@ -4780,6 +4780,39 @@
         "title": "PairingImage",
         "type": "object"
       },
+      "PendingS3Transfer": {
+        "properties": {
+          "credentials": {
+            "title": "Credentials",
+            "type": "boolean"
+          },
+          "decryption": {
+            "title": "Decryption",
+            "type": "boolean"
+          },
+          "expires_at_ms": {
+            "title": "Expires At Ms",
+            "type": "integer"
+          },
+          "peer_id": {
+            "title": "Peer Id",
+            "type": "string"
+          },
+          "write": {
+            "title": "Write",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "peer_id",
+          "credentials",
+          "decryption",
+          "write",
+          "expires_at_ms"
+        ],
+        "title": "PendingS3Transfer",
+        "type": "object"
+      },
       "Plan": {
         "properties": {
           "days": {
@@ -5243,9 +5276,42 @@
             "maxLength": 32768,
             "title": "Ticket",
             "type": "string"
+          },
+          "write": {
+            "default": false,
+            "title": "Write",
+            "type": "boolean"
           }
         },
         "title": "S3Input",
+        "type": "object"
+      },
+      "S3Location": {
+        "properties": {
+          "bucket": {
+            "title": "Bucket",
+            "type": "string"
+          },
+          "endpoint": {
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "prefix": {
+            "title": "Prefix",
+            "type": "string"
+          },
+          "region": {
+            "title": "Region",
+            "type": "string"
+          }
+        },
+        "required": [
+          "endpoint",
+          "region",
+          "bucket",
+          "prefix"
+        ],
+        "title": "S3Location",
         "type": "object"
       },
       "S3Result": {
@@ -5293,6 +5359,16 @@
             ],
             "title": "Halt"
           },
+          "location": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/S3Location"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "missing": {
             "default": 0,
             "title": "Missing",
@@ -5305,6 +5381,31 @@
           "pending": {
             "title": "Pending",
             "type": "integer"
+          },
+          "pending_transfers": {
+            "items": {
+              "$ref": "#/components/schemas/PendingS3Transfer"
+            },
+            "title": "Pending Transfers",
+            "type": "array"
+          },
+          "probe_issues": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Probe Issues",
+            "type": "array"
+          },
+          "probe_mode": {
+            "default": "untested",
+            "enum": [
+              "untested",
+              "protected",
+              "compatible",
+              "blocked"
+            ],
+            "title": "Probe Mode",
+            "type": "string"
           },
           "pushed": {
             "title": "Pushed",
