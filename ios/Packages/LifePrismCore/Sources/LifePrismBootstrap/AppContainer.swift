@@ -50,6 +50,7 @@ public final class AppContainer: @unchecked Sendable {
     public let agentTools: AgentTools
     public let report: ReportService
     public let homeLayout: HomeLayoutStore
+    public let syncActivity: SyncActivityStore
 
     public let credentialStore: any CredentialStoreProtocol
     public let llmKeyStore: LlmProviderKeychainStore
@@ -240,6 +241,7 @@ public final class AppContainer: @unchecked Sendable {
         self.chat = ChatService(db: db, files: sessionFiles, images: ChatImageStorage(media: media), provider: agentTools)
         self.report = ReportService(db: db)
         self.homeLayout = HomeLayoutStore(db: db)
+        self.syncActivity = SyncActivityStore(db: db)
 
         self.credentialStore = credentialStore
         self.llmKeyStore = llmKeyStore

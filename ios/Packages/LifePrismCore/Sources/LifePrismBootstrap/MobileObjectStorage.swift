@@ -59,9 +59,13 @@ public struct MobileS3Settings: Codable, Sendable {
     }
 }
 
-public struct MobileS3Status: Sendable {
+public struct MobileS3Status: Sendable, Equatable {
     public let ready, automatic, paused, writable: Bool
-    public let hasAccessKeys, hasWriteGrant, canRetryGrant: Bool
+    public let bucket: String
+    public let activity: SyncActivity
+    public let failureCode: String?
+    public let haltReason: String?
+    public let hasAccessKeys, hasDecryptionGrant, hasWriteGrant, canRetryGrant: Bool
     public let storageWarning: String?
     public let pending: Int
     public let pushed: Int64
@@ -79,6 +83,7 @@ public actor MobileObjectStorage {
     private var policy = AutoSyncCoordinator()
     private var running = false
     private var saved: MobileS3Settings?
+    private var lastAttempt: (vault: String, activity: SyncActivity, code: String?)?
     private let account: String
 
     init(container: AppContainer) {
@@ -130,6 +135,12 @@ public actor MobileObjectStorage {
         value.rdk = nil
         value.deviceSeed = nil
         return value
+    }
+
+    public func retirementTicket() throws -> String? {
+        guard let state = try owner?.s3StateStore.getState(), state.handoverFreezeState == .frozenForRetirement,
+              state.remoteHaltReason == nil else { return nil }
+        return state.handoverFreezeTicketJson
     }
 
     public func setAutomatic(_ enabled: Bool) throws {
@@ -306,21 +317,34 @@ public actor MobileObjectStorage {
         return risks.isEmpty ? nil : risks.joined()
     }
 
+    private func pendingCount(_ app: AppContainer, vault: String) throws -> Int {
+        try app.db.inRead {
+            try app.db.queryOne("SELECT COUNT(*) FROM sync_publish_outbox WHERE destination_key=?",
+                                params: [.text("s3:" + vault)]) { Int($0.int64(0)) } ?? 0
+        }
+    }
+
     public func status() throws -> MobileS3Status {
         guard let app = owner else { throw invalid }
         let state = try app.s3StateStore.getState()
         let vault = state?.vaultId ?? ""
         let check = try app.s3StateStore.getLatestBackupVerification(vaultId: vault)
-        let pending = try app.syncOutbox.listPending(destinationKey: "s3:" + vault)
+        let attempt = lastAttempt?.vault == vault ? lastAttempt : nil
+        let activity = state?.vaultId.flatMap { id in
+            attempt?.activity ?? (try? app.syncActivity.load(.cloud(vaultID: id)))
+        } ?? SyncActivity()
         let settings = try load()
         return MobileS3Status(ready: state?.initState == .ready, automatic: settings.automatic,
             paused: policy.paused || state?.remoteHaltReason != nil,
             writable: state?.readOnlyRestoreOnly == false && state?.localSlotId != nil,
+            bucket: settings.bucket, activity: activity, failureCode: attempt?.code,
+            haltReason: state?.remoteHaltReason,
             hasAccessKeys: !settings.accessKey.isEmpty && !settings.secretKey.isEmpty,
+            hasDecryptionGrant: settings.rdk != nil,
             hasWriteGrant: settings.slot != nil && settings.rdk != nil && settings.deviceSeed != nil,
             canRetryGrant: try pendingGrant() != nil,
             storageWarning: Self.warning(try? Self.storedProbe(state)),
-            pending: pending.count, pushed: state?.localLastPushedSeq ?? 0,
+            pending: try pendingCount(app, vault: vault), pushed: state?.localLastPushedSeq ?? 0,
             backup: state?.backupStatus.rawValue ?? "unconfigured",
             restore: try app.s3StateStore.getRestoreState()?.phase.rawValue ?? "idle",
             freeze: state?.handoverFreezeState.rawValue ?? "none", verified: check?.verifiedAt,
@@ -329,7 +353,9 @@ public actor MobileObjectStorage {
 
     public func networkRecovered() { if !policy.paused { policy.reset() } }
 
-    public func poll(active: Bool) async {
+    /// Returns true only when an automatic attempt ran, never for an idle queue check.
+    @discardableResult
+    public func poll(active: Bool, onStart: @MainActor @Sendable () -> Void = {}) async -> Bool {
         guard let app = owner, !running, !Task.isCancelled,
               let st = try? app.s3StateStore.getState(), st.initState == .ready,
               let vault = st.vaultId, st.localSlotId != nil, !st.readOnlyRestoreOnly,
@@ -338,14 +364,14 @@ public actor MobileObjectStorage {
               let version = try? app.db.inRead({
                   try app.db.queryOne("SELECT COALESCE(MAX(sync_seq),0) FROM sync_publish_outbox WHERE destination_key=?",
                                       params: [.text("s3:" + vault)]) { $0.int64(0) } ?? 0
-              }) else { return }
+              }) else { return false }
         let now = ProcessInfo.processInfo.systemUptime
-        guard let work = policy.next(now: now, active: active, pending: version) else { return }
+        guard let work = policy.next(now: now, active: active, pending: version) else { return false }
         do {
-            _ = try await perform(work == .sync ? .sync : .pull, automatic: true)
+            _ = try await perform(work == .sync ? .sync : .pull, automatic: true, onStart: onStart)
             policy.completed(work, now: ProcessInfo.processInfo.systemUptime)
         } catch {
-            if Task.isCancelled { return }
+            if Task.isCancelled { return true }
             var transient = error is URLError
             if let problem = error as? SyncCoreError {
                 if case .network(let status, _, _) = problem {
@@ -355,19 +381,55 @@ public actor MobileObjectStorage {
             }
             policy.failed(work, now: ProcessInfo.processInfo.systemUptime, transient: transient)
         }
+        return true
     }
 
     @discardableResult
     public func perform(_ action: MobileS3Action, recovery: String = "", passphrase: String = "",
-                        automatic: Bool = false) async throws -> String {
+                        automatic: Bool = false, onStart: @MainActor @Sendable () -> Void = {}) async throws -> String {
         guard let app = owner, !running else { throw invalid }
         running = true
         defer { running = false }
         if !automatic { policy.reset() }
         if action == .backup { return try app.safetyBackup.create().backupId }
+        let state = try app.s3StateStore.getState()
+        let tracking = action == .sync || action == .pull
+        if tracking && automatic { await onStart() }
+        var pull: S3PullReport?
+        var failure: Error?
+        defer {
+            if tracking, state?.initState == .ready, let vault = state?.vaultId {
+                let outcome: SyncActivity.Outcome
+                if Task.isCancelled || failure is CancellationError { outcome = .cancelled }
+                else if let pull, let pending = try? pendingCount(app, vault: vault) {
+                    outcome = .cloud(pull, pending: pending)
+                } else { outcome = .failed }
+                let target = SyncActivityStore.Target.cloud(vaultID: vault)
+                let date = Date()
+                // A display preference must never change the protocol result or retry policy.
+                var activity: SyncActivity
+                do { activity = try app.syncActivity.record(outcome, for: target, at: date) }
+                catch {
+                    activity = (lastAttempt?.vault == vault ? lastAttempt?.activity : nil)
+                        ?? (try? app.syncActivity.load(target)) ?? SyncActivity()
+                    activity.record(outcome, at: date)
+                }
+                lastAttempt = (vault, activity, (failure as? SyncCoreError)?.code)
+            }
+        }
+        do {
+            return try await execute(action, app: app, state: state, recovery: recovery,
+                                     passphrase: passphrase, pull: &pull)
+        } catch {
+            failure = error
+            throw error
+        }
+    }
+
+    private func execute(_ action: MobileS3Action, app: AppContainer, state: S3SyncStateRecord?,
+                         recovery: String, passphrase: String, pull: inout S3PullReport?) async throws -> String {
         var settings = try load()
         let cfg = try settings.config()
-        let state = try app.s3StateStore.getState()
         let fingerprint = try computeBucketFingerprint(cfg)
         if let state, state.initState != .unconfigured, fingerprint != state.bucketFingerprint {
             throw SyncCoreError.validation(code: "S3_BUCKET_SWITCH_REQUIRES_RESET", detail: "Bound bucket changed")
@@ -409,8 +471,8 @@ public actor MobileObjectStorage {
             if empty { _ = try await engine.restoreFromSnapshot() }
             return settings.slot == nil ? "已加入保险库，仅可读取和恢复。" : "已加入保险库，可以双向同步。"
         case .restore: _ = try await engine.restoreFromSnapshot()
-        case .sync: _ = try await engine.syncOnce()
-        case .pull: _ = try await engine.pullRemoteChanges()
+        case .sync: pull = try await engine.syncOnce().pull
+        case .pull: pull = try await engine.pullRemoteChanges()
         case .verify: _ = try await engine.verifyBackupCompleteness()
         case .retire:
             let ticket = try await engine.prepareMobileRetirement()
