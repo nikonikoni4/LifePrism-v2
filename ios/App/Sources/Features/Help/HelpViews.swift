@@ -109,6 +109,7 @@ private struct HelpViewer: View {
             }
         }
         .tint(palette.brand)
+        .presentationDetents(topics.count == 1 && topics.first?.media == nil ? [.medium, .large] : [.large])
         .presentationDragIndicator(.visible)
     }
 
@@ -142,8 +143,6 @@ private struct HelpViewer: View {
             VStack(alignment: .leading, spacing: 14) {
                 if let media = topic.media {
                     HelpMediaView(media: media, active: active)
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
                 Text(topic.category)
                     .font(.subheadline.weight(.semibold))

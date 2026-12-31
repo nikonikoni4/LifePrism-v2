@@ -8,6 +8,7 @@ struct HelpMediaView: View {
     let active: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var loaded = false
     @State private var playable = false
     @State private var image: UIImage?
 
@@ -15,20 +16,28 @@ struct HelpMediaView: View {
     private var isVideo: Bool { ["mp4", "m4v", "mov"].contains(media.url.pathExtension) }
 
     var body: some View {
-        ZStack {
-            if isVideo && playable && play {
-                HelpVideo(url: media.url)
-            } else if let image {
-                if image.images != nil && play {
-                    HelpAnimation(image: image)
-                } else {
-                    Image(uiImage: image.images?.first ?? image).resizable().scaledToFit()
-                }
+        VStack(alignment: .leading, spacing: 0) {
+            if loaded && image == nil && !(playable && play) {
+                Text(media.alt).font(.callout).foregroundStyle(.secondary)
             } else {
-                Text(media.alt).font(.callout).foregroundStyle(.secondary).padding()
+                ZStack {
+                    if playable && play {
+                        HelpVideo(url: media.url)
+                    } else if let image {
+                        if image.images != nil && play {
+                            HelpAnimation(image: image)
+                        } else {
+                            Image(uiImage: image.images?.first ?? image).resizable().scaledToFit()
+                        }
+                    } else {
+                        Color.clear
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .aspectRatio(16 / 9, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(media.alt)
         .task(id: media.url) {
@@ -41,6 +50,7 @@ struct HelpMediaView: View {
                     loadHelpImage(url)
                 }.value
             }
+            loaded = true
         }
     }
 }
@@ -52,15 +62,21 @@ private func loadHelpImage(_ url: URL) -> UIImage? {
         return UIImage(contentsOfFile: url.path)
     }
     let count = CGImageSourceGetCount(source)
+    guard count > 0 else { return nil }
+    // Sample the whole loop. Bound retained thumbnails to 12 megapixels in total.
+    let samples = min(count, 60)
+    let edge = min(960, Int((12_000_000.0 / Double(samples)).squareRoot()))
     let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                   kCGImageSourceThumbnailMaxPixelSize: 640] as CFDictionary
+                   kCGImageSourceThumbnailMaxPixelSize: edge] as CFDictionary
     var frames: [UIImage] = []
     var duration = 0.0
-    for index in 0..<(count > 60 ? 1 : count) {
+    for sample in 0..<samples {
+        let index = sample * count / samples
+        let span = (sample + 1) * count / samples - index
         guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options) else { return frames.first }
         let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any]
         let gif = properties?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
-        duration += max(0.02, gif?[kCGImagePropertyGIFDelayTime] as? Double ?? 0.1)
+        duration += Double(span) * max(0.02, gif?[kCGImagePropertyGIFDelayTime] as? Double ?? 0.1)
         frames.append(UIImage(cgImage: frame))
     }
     return frames.count > 1 ? UIImage.animatedImage(with: frames, duration: duration) : frames.first
