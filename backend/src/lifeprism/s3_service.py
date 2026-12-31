@@ -35,7 +35,7 @@ from lifeprism.contexts.sync.domain.s3_wal import (
     compute_bucket_fingerprint,
 )
 from lifeprism.contexts.sync.infra.s3_keystore import protect_connection, unprotect_connection
-from lifeprism.infra.s3_hello import HelloRecovery
+from lifeprism.contexts.sync.infra.s3_recovery import HelloRecovery, VerifiedRecovery
 from lifeprism.infra.s3_transfer import S3Delivery, S3Offer, denied
 from lifeprism.s3_change import Change
 from lifeprism.shared import DomainError, InstanceId, ValidationError
@@ -210,11 +210,10 @@ class S3Service:
 
     def bind_recovery(
         self,
-        key: bytes,
+        access: VerifiedRecovery,
         supplied: bytes | None,
         password: str | None,
         *,
-        hello: HelloRecovery | None = None,
         rotate: bool = False,
     ) -> bytes:
         st = self.app.s3_state_store.get_state()
@@ -227,7 +226,6 @@ class S3Service:
         ):
             raise ValidationError("Primary required", code="S3_CHANGE_PRIMARY")
         material = self.app.s3_key_store.load(st.key_ref)
-        store = hello or self.hello
         with self.client() as client:
             obj = client.get_object(VAULT_HEADER_REL_KEY, max_bytes=MAX_S3_CONTROL_BODY_BYTES)
             if not obj or not material:
@@ -238,7 +236,7 @@ class S3Service:
                 or header.vault_admin_pubkey_bytes != material.admin_pubkey_32b
             ):
                 raise ValidationError("Wrong vault", code="S3_VERIFY_FAILED")
-            rk = supplied or store.read(st.vault_id, obj.body, key)
+            rk = supplied or access.read(st.vault_id, obj.body)
             try:
                 opened = self.crypto.unwrap_vault_keys(header, rk_16b=rk, passphrase=password)
             except S3CryptoError:
@@ -248,7 +246,7 @@ class S3Service:
             if opened.rdk != material.rdk_32b:
                 raise ValidationError("Wrong data key", code="S3_VERIFY_FAILED")
             if supplied:
-                store.save(st.vault_id, obj.body, key, rk)
+                access.save(st.vault_id, obj.body, rk)
             if rotate:
                 if (
                     not obj.etag
@@ -263,7 +261,7 @@ class S3Service:
                     raise ValidationError("New key mismatch", code="S3_VERIFY_FAILED")
                 raw = new.to_canonical_bytes()
                 # Both sealed copies survive uncertain PUT outcomes. The remote header selects one.
-                store.save(st.vault_id, raw, key, rk)
+                access.save(st.vault_id, raw, rk)
                 try:
                     client.put_object(VAULT_HEADER_REL_KEY, raw, if_match=obj.etag)
                     current = client.get_object(
@@ -275,7 +273,7 @@ class S3Service:
                     raise ValidationError(
                         "Check active header", code="S3_ROTATION_UNKNOWN"
                     ) from None
-                store.forget(st.vault_id, keep=raw)
+                access.store.forget(st.vault_id, keep=raw)
             return rk
 
     def connection(self) -> tuple[S3Config, S3Credentials]:
@@ -635,13 +633,16 @@ class S3Service:
             a.auto_sync.reset()
             password = b.passphrase.get_secret_value() or None
 
-            management_key: bytes | None = None
+            management_access: VerifiedRecovery | None = None
 
             def rk() -> bytes:
                 supplied = b.recovery_key.get_secret_value().strip()
-                if management_key is not None and action in ("retire-mobile", "cancel-retirement"):
+                if management_access is not None and action in (
+                    "retire-mobile",
+                    "cancel-retirement",
+                ):
                     return self.bind_recovery(
-                        management_key,
+                        management_access,
                         self.crypto.parse_recovery_key(supplied) if supplied else None,
                         password,
                     )
@@ -656,7 +657,7 @@ class S3Service:
                 "emergency-handover",
                 "complete-retirement",
             ):
-                management_key = self.hello.unlock()
+                management_access = self.hello.unlock()
             with self.engine() as engine:
                 if action == "probe":
                     engine.probe_and_record_capabilities(self.connection()[0])

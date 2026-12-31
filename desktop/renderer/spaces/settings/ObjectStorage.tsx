@@ -145,7 +145,7 @@ function Vault({
           <LockKeyhole />
           先保存你的恢复密钥
         </h3>
-        <p>请另存一份。创建时会通过 Windows Hello 加密保存本机副本，之后授权手机无需再输入。</p>
+        <p>请另存一份。本机将加密保存副本，之后授权手机只需通过 Windows Hello 验证。</p>
         <code>{issued}</code>
         <div className="os-end">
           <button

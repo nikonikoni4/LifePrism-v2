@@ -14,7 +14,7 @@ export function StorageOptions({ status, open }: { status: Status; open: (page: 
           <button className="plain" onClick={() => open('keys')}>
             <KeyRound />
             <span>恢复密钥</span>
-            <small>{status.recovery_saved ? 'Windows Hello 已保护' : '未在本机保存'}</small>
+            <small>{status.recovery_saved ? '已在本机加密保存' : '未在本机保存'}</small>
             <ChevronRight />
           </button>
           {!status.recovery_saved && (

@@ -304,3 +304,11 @@ def protect_connection(data: bytes) -> bytes:
 
 def unprotect_connection(data: bytes) -> bytes:
     return _dpapi_unprotect(data, b"LifePrism-S3-connection-v1")
+
+
+def protect_recovery(data: bytes, context: bytes) -> bytes:
+    return _dpapi_protect(data, b"LifePrism-S3-LP2-v2|" + context)
+
+
+def unprotect_recovery(data: bytes, context: bytes) -> bytes:
+    return _dpapi_unprotect(data, b"LifePrism-S3-LP2-v2|" + context)

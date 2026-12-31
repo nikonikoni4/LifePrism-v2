@@ -38,7 +38,15 @@ export function validate(c: typeof empty): [Field, string] | undefined {
 
 export const storageErrors: Record<string, string> = {
   S3_HELLO_FAILED:'Windows Hello 验证未完成，请重试。',
-  S3_HELLO_UNAVAILABLE:'本机未提供所需的 Windows Hello 密钥保护。请检查系统版本和登录选项。',
+  S3_HELLO_UNAVAILABLE:'本机无法使用 Windows Hello。请检查 Windows 设置中的「账户 → 登录选项」。',
+  S3_HELLO_NOT_CONFIGURED:'请先在 Windows 设置的「账户 → 登录选项」中设置 PIN。',
+  S3_HELLO_DISABLED:'系统策略已禁用 Windows Hello，请检查登录策略。',
+  S3_HELLO_BUSY:'Windows Hello 正在使用中，请关闭其他验证窗口后重试。',
+  S3_HELLO_RETRIES:'已达到 Windows Hello 验证次数上限，请稍后重试。',
+  S3_HELLO_CANCELLED:'已取消 Windows Hello 验证，本次操作已停止。',
+  S3_HELLO_FOCUS:'请将 LifePrism 窗口切到前台后重试。如果刚更新过，请完全退出并重新打开应用。',
+  S3_HELLO_TIMEOUT:'Windows Hello 验证已超时，请重新发起操作。',
+  S3_RECOVERY_SAVE_FAILED:'无法在本机加密保存恢复密钥。请保留另存的密钥，检查磁盘空间和 Windows 账户权限。',
   S3_RECOVERY_REQUIRED:'本机副本无法解锁。请在「恢复密钥」中使用原密钥，或用本机数据重建。',
   S3_UNLOCK_FAILED:'恢复密钥或附加口令不匹配，也可能是云端密钥文件损坏。请核对旧库解锁选项。',
   S3_CHANGE_STALE:'本机数据已变化或确认已过期，请重新检查。',

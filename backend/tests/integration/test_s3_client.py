@@ -887,6 +887,7 @@ def test_production_plaintext_http_rejected() -> None:
 
 
 @pytest.mark.parametrize("reject", [False, True])
+@pytest.mark.usefixtures("recovery_protection")
 def test_limited_storage_still_checks_existing_objects_and_syncs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reject: bool
 ) -> None:
@@ -897,7 +898,9 @@ def test_limited_storage_still_checks_existing_objects_and_syncs(
         with AppContainer.build(Settings.for_testing(tmp_path)) as app:
             app.s3_state_store.configure_bucket(cfg)
             service = S3Service(app)
-            monkeypatch.setattr(service.hello, "unlock", lambda: bytes(32))
+            monkeypatch.setattr(
+                "lifeprism.contexts.sync.infra.s3_recovery.verify_user", lambda: None
+            )
             monkeypatch.setattr(service, "connection", lambda: (cfg, _test_creds()))
             probe = service.execute("probe", S3Input())
             assert probe.writable

@@ -576,3 +576,13 @@ it('takes the owner directly from a missing key to safe rebuild', async () => {
   expect(screen.queryByText(/同时删除/)).toBeNull();
   expect(request.mock.calls.some(([c]) => c.action === 'disconnect' || c.action === 'rebuild')).toBe(false);
 });
+
+it('keeps the invitation unsent when the owner cancels Windows Hello', async () => {
+  mountSync(true, { vaultReady: true, recoverySaved: true });
+  fireEvent.click(await screen.findByText('授权云端同步'));
+  request.mockRejectedValueOnce(new Error('S3_HELLO_CANCELLED'));
+  fireEvent.click(screen.getByText('确认授权'));
+  expect(await screen.findByText(/已取消 Windows Hello 验证/)).toBeVisible();
+  expect(screen.queryByText(/等待手机领取/)).toBeNull();
+  expect(screen.getByText('确认授权')).toBeEnabled();
+});

@@ -20,6 +20,7 @@ from lifeprism.s3_cleanup import checked_inventory, remove_checked
 from lifeprism.shared import ValidationError
 
 if TYPE_CHECKING:
+    from lifeprism.contexts.sync.infra.s3_recovery import VerifiedRecovery
     from lifeprism.s3_service import S3Input, S3Service
 
 # Only destination-scoped control rows may cross the staging boundary.
@@ -129,7 +130,7 @@ class Change:
             )
         with app.sync_coordinator.s3_lease("storage-change"), ExitStack() as stack:
             _check(app, old)
-            key = service.hello.unlock()
+            access = service.hello.unlock()
             before = service.path
             try:
                 receipt = service.backup()
@@ -182,7 +183,7 @@ class Change:
                         enable_diary_mirror=False,
                         reconcile_before_sync=False,
                     ) as staged:
-                        self._migrate(service, staged, b, key, target, creds, old)
+                        self._migrate(service, staged, b, access, target, creds, old)
             else:
                 with app.db.transaction() as conn:
                     self._commit_guard(app, conn, old)
@@ -221,7 +222,7 @@ class Change:
         service: S3Service,
         staged: AppContainer,
         b: S3Input,
-        key: bytes,
+        access: VerifiedRecovery,
         cfg: S3Config,
         creds: S3Credentials,
         old: S3SyncStateRecord,
@@ -264,7 +265,7 @@ class Change:
         name = secrets.token_hex(16)
         target = service.connection_path(name)
         try:
-            self._install(service, staged, candidate, key, rk, old, st, name, target)
+            self._install(service, staged, candidate, access, rk, old, st, name, target)
         except Exception:
             current = app.s3_state_store.get_state()
             if not current or current.vault_id != st.vault_id:
@@ -278,7 +279,7 @@ class Change:
         service: S3Service,
         staged: AppContainer,
         candidate: S3Service,
-        key: bytes,
+        access: VerifiedRecovery,
         rk: bytes,
         old: S3SyncStateRecord,
         st: S3SyncStateRecord,
@@ -291,7 +292,7 @@ class Change:
         material = staged.s3_key_store.load(st.key_ref)
         if not material or material.vault_id != st.vault_id:
             raise ValidationError("Missing keys", code="S3_VERIFY_FAILED")
-        candidate.bind_recovery(key, rk, None, hello=service.hello)
+        candidate.bind_recovery(access, rk, None)
         app.s3_key_store.save(st.key_ref, material)
         if app.s3_key_store.load(st.key_ref) != material:
             raise ValidationError("Missing persisted keys", code="S3_VERIFY_FAILED")

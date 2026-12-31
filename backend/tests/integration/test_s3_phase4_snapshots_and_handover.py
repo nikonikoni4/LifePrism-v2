@@ -2372,6 +2372,7 @@ def test_phase4_mobile_retirement_wire_from_swift() -> None:
 
 
 @pytest.mark.parametrize("complete", [False, True])
+@pytest.mark.usefixtures("recovery_protection")
 def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path, complete: bool) -> None:
     """Real local/paired HTTP adapters and engine, isolated data, fake object storage."""
     from lifeprism.s3_service import S3Service
@@ -2402,9 +2403,7 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path, complete: bool) 
             return identifier
 
         with (
-            patch(
-                "lifeprism.s3_service.HelloRecovery.unlock", return_value=secrets.token_bytes(32)
-            ),
+            patch("lifeprism.contexts.sync.infra.s3_recovery.verify_user"),
             patch("lifeprism.s3_service.BotocoreS3Client", return_value=store),
             patch("lifeprism.s3_service.protect_connection", side_effect=protect),
             patch("lifeprism.s3_service.unprotect_connection", side_effect=encrypted.__getitem__),
@@ -2562,7 +2561,9 @@ def test_phase5_full_local_api_and_mobile_claim(tmp_path: Path, complete: bool) 
 
 
 @pytest.mark.parametrize("delete", [False, True])
+@pytest.mark.usefixtures("recovery_protection")
 def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
+    from lifeprism.infra.windows_consent import verify_user
     from lifeprism.s3_service import S3Input, S3Service
 
     stores: dict[str, FakeS3ObjectStore] = {}
@@ -2593,7 +2594,7 @@ def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
             ),
         )
         service.execute("probe", S3Input())
-        with patch.object(service.hello, "unlock", return_value=secrets.token_bytes(32)):
+        with patch("lifeprism.contexts.sync.infra.s3_recovery.verify_user"):
             old = service.execute("init", S3Input())
         _save_diary(app, "2026-12-28", "sample")
         attachment = app.media_service.attach_bytes(
@@ -2609,13 +2610,24 @@ def test_storage_rebuild_and_disconnect(tmp_path: Path, delete: bool) -> None:
         with pytest.raises(ValidationError, match="Confirmation"):
             service.execute("disconnect", S3Input())
         assert service.status().enabled
-        with patch.object(service.hello, "unlock", return_value=secrets.token_bytes(32)) as hello:
+        with patch("lifeprism.contexts.sync.infra.s3_recovery.verify_user") as hello:
             plan = service.execute("prepare-change", S3Input(write=True))
             assert plan.change_id
             assert plan.recovery_key
             request = S3Input.model_validate(
                 dict(change_id=plan.change_id, confirmed=True, recovery_key=plan.recovery_key)
             )
+            with (
+                patch("lifeprism.infra.windows_consent._consent", side_effect=[0, 6]),
+                patch("lifeprism.contexts.sync.infra.s3_recovery.verify_user", wraps=verify_user),
+                patch.object(service, "backup") as backup,
+                pytest.raises(ValidationError) as cancelled,
+            ):
+                service.execute("rebuild", request)
+            assert cancelled.value.code == "S3_HELLO_CANCELLED"
+            backup.assert_not_called()
+            assert service.status().location == old.location
+            assert stores[cfg.prefix].objects == previous
             with (
                 patch.object(app.safety_backup, "restore", side_effect=OSError),
                 pytest.raises(ValidationError),

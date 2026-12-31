@@ -330,6 +330,7 @@ export class BackendProcessManager {
     const childEnv: NodeJS.ProcessEnv = { ...process.env };
     delete childEnv.LIFEPRISM_LOCAL_API_TOKEN;
     childEnv.PYTHONIOENCODING = 'utf-8';
+    childEnv.LIFEPRISM_DESKTOP_PID = String(process.pid);
 
     let spawned: ChildProcess;
     try {
