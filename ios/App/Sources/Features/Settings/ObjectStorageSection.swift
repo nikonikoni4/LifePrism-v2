@@ -32,13 +32,24 @@ struct ObjectStorageSection: View {
                     .accessibilityFocused($errorFocused)
                     .onAppear { errorFocused = true }
             }
+            if state?.canRetryGrant == true || (state?.ready == true && state?.restore != "idle") {
+                Button("重试连接") {
+                    run { service in try await service.retryGrant(); return "已接入云端同步" }
+                }
+            }
             if let state, state.ready {
                 status(state)
             }
             if store.pairedCredential != nil {
                 Button("从已配对电脑导入") {
                     run { service in
-                        offer = try await service.preview()
+                        let incoming = try await service.preview()
+                        if let incoming, incoming.fullAccess {
+                            offer = nil
+                            store.presentInvitation(incoming)
+                            return ""
+                        }
+                        offer = incoming
                         return offer == nil ? "请先在电脑上授权" : ""
                     }
                 }
@@ -46,7 +57,7 @@ struct ObjectStorageSection: View {
             }
             DisclosureGroup("连接设置", isExpanded: $expanded) { manual }
             if state?.ready == true {
-                DisclosureGroup("恢复与退服") { recoveryControls }
+                DisclosureGroup("移除这台手机") { recoveryControls }
             } else {
                 unlock
                 Button("加入保险库") { pending = .join }
@@ -63,8 +74,8 @@ struct ObjectStorageSection: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .tint(palette.brand)
-        .disabled(busy)
-        .task { await reload() }
+        .disabled(busy || store.receivingStorage)
+        .task(id: store.storageRevision) { await reload() }
         .confirmationDialog("确认继续？", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }), presenting: pending) { action in
             Button("继续", role: action == .rejoin ? .destructive : nil) { perform(action) }
             Button("取消", role: .cancel) {}
@@ -78,10 +89,10 @@ struct ObjectStorageSection: View {
     private var joinHint: String {
         if config.endpoint.isEmpty { return "先从已配对电脑导入配置，或在连接设置中手动填写。" }
         guard state?.hasAccessKeys == true else {
-            return "尚未保存存储访问密钥。请在电脑上选择「连接和访问密钥」重新发送，或手动填写。"
+            return "尚未保存存储访问密钥。请在电脑上点击「授权云端同步」重新发送，或手动填写。"
         }
         if state?.hasWriteGrant == true { return "已收到电脑的解密与写入授权，可直接加入，无需填写恢复密钥。" }
-        return "已保存访问密钥。要双向同步，请在电脑上开启「允许这台手机解密历史并写入」并重新导入。仅输入恢复密钥会以只读方式加入。"
+        return "已保存访问密钥。要双向同步，请在电脑上点击「授权云端同步」。仅输入恢复密钥会以只读方式加入。"
     }
 
     private func status(_ state: MobileS3Status) -> some View {
@@ -101,16 +112,6 @@ struct ObjectStorageSection: View {
                 run { service in try await service.setAutomatic(enabled); return "" }
             }))
             if state.pending > 0 { Text("待上传 \(state.pending) 条").font(.footnote) }
-            Divider()
-            HStack {
-                Text(state.backup == "backup_complete" ? "备份已验证" : "备份尚未完整验证")
-                Spacer()
-                Button("验证") { perform(.verify) }
-            }
-            if let date = state.verified.flatMap(DateFormatters.utcMicrosToLocalDate) {
-                Text("上次验证 \(date.formatted(date: .abbreviated, time: .shortened))")
-                    .font(.footnote).foregroundStyle(palette.mute)
-            }
         }
     }
 
@@ -139,9 +140,9 @@ struct ObjectStorageSection: View {
 
     private var manual: some View {
         VStack(alignment: .leading, spacing: 12) {
-            TextField("HTTPS 端点", text: $config.endpoint).keyboardType(.URL)
-            TextField("区域", text: $config.region)
-            TextField("存储桶", text: $config.bucket)
+            TextField("HTTPS 端点（必填）", text: $config.endpoint).keyboardType(.URL)
+            TextField("区域（必填）", text: $config.region)
+            TextField("存储桶（必填）", text: $config.bucket)
             TextField("目录前缀（可选）", text: $config.prefix)
             SecureField("访问密钥 ID", text: $config.accessKey)
             SecureField("访问密钥", text: $config.secretKey)
@@ -156,15 +157,12 @@ struct ObjectStorageSection: View {
     private var unlock: some View {
         Group {
             SecureField("恢复密钥（已授权可留空）", text: $recovery)
-            SecureField("附加口令（可选）", text: $password)
+            DisclosureGroup("旧库解锁选项") { SecureField("附加口令（设置过才需要）", text: $password) }
         }
     }
 
     private var recoveryControls: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Button("创建本地安全备份") { perform(.backup) }
-            Button("从快照恢复") { pending = .restore }
-            Button("隔离差异并重新加入") { pending = .rejoin }
             if state?.freeze == "none" {
                 Button("准备退服", role: .destructive) { pending = .retire }
             } else {
@@ -193,30 +191,7 @@ struct ObjectStorageSection: View {
         failureMessage = nil
         Task { @MainActor in
             do { result = try await operation(service) }
-            catch let failure as SyncCoreError {
-                switch failure.code {
-                case "INVALID_S3_CREDENTIALS": failureMessage = "缺少有效的存储访问密钥。请在电脑上选择「连接和访问密钥」重新发送，或在连接设置中手动填写。"
-                case "INVALID_S3_CONFIG", "S3_TLS_REQUIRED": failureMessage = "请检查 HTTPS 端点、桶名和区域代码。七牛云华东浙江的区域代码为 cn-east-1。"
-                case "MISSING_VAULT_CREDENTIALS": failureMessage = "尚未获得解密授权。请在电脑上开启「允许这台手机解密历史并写入」并重新导入，或输入恢复密钥只读加入。"
-                case let code where code.hasPrefix("INVALID_RECOVERY_KEY"):
-                    failureMessage = "请使用电脑建库时保存的 LP2- 恢复密钥，不能填写存储商的访问密钥。"
-                case "AEAD_AUTH_FAILED": failureMessage = "解密验证失败，请核对恢复密钥、附加口令和保险库。"
-                case "S3_ACCESS_DENIED": failureMessage = "存储商拒绝访问，请核对存储密钥、区域和桶权限。"
-                case "S3_TLS_ERROR", "S3_REDIRECT_BLOCKED": failureMessage = "无法验证存储端点，请检查 HTTPS 地址及所在区域。"
-                case "S3_TRANSPORT_ERROR", "S3_AMBIGUOUS_WRITE": failureMessage = "网络中断或无法确认写入结果，请在网络稳定后重新检测。"
-                case "S3_READBACK_MISMATCH", "S3_ETAG_MISMATCH": failureMessage = "存储桶返回的文件内容或版本不一致，请重新检测。"
-                case "S3_PROBE_STALE", "S3_PROBE_FAILED": failureMessage = "存储桶读写验证未完成，请在连接设置中重新检测。"
-                case "VAULT_NOT_FOUND", "ROSTER_NOT_FOUND": failureMessage = "未找到完整的保险库，请核对存储桶和目录前缀，确认电脑已完成建库。"
-                case "UNKNOWN_LOCAL_SLOT", "LOCAL_SLOT_UNAUTHORIZED": failureMessage = "手机写入授权无效，请在电脑核对设备并重新授权。"
-                case "VAULT_VERSION_MISMATCH": failureMessage = "保险库版本不兼容，请确认电脑与手机使用相同版本的同步协议。"
-                case "PRE_MERGE_SAFETY_BACKUP_REQUIRED": failureMessage = "未完成加入前的本地备份，请检查手机剩余空间后重试。"
-                case "S3_NOT_READY", "SYNC_BUSY": failureMessage = "当前操作尚未就绪，请检查配对状态，等待已有同步完成后重试。"
-                case "S3_BUCKET_SWITCH_REQUIRES_RESET": failureMessage = "本机已绑定保险库，请使用原来的存储位置。"
-                case "INVALID_S3_TRANSFER", "S3_TRANSFER_FAILED": failureMessage = "导入未完成，请在电脑上重新授权。"
-                case "RESTORE_IN_PROGRESS": failureMessage = "恢复尚未完成，请在「恢复与退服」中继续恢复。"
-                default: failureMessage = "对象存储操作未完成（\(failure.code)）。请保留此错误码以便排查。"
-                }
-            } catch { failureMessage = "操作未完成，请检查网络后重试。" }
+            catch { failureMessage = storageFailureMessage(error) }
             config.accessKey = ""
             config.secretKey = ""
             recovery = ""
@@ -224,5 +199,33 @@ struct ObjectStorageSection: View {
             await reload()
             busy = false
         }
+    }
+}
+
+func storageFailureMessage(_ error: Error) -> String {
+    guard let failure = error as? SyncCoreError else { return "操作未完成，请检查网络后重试。" }
+    switch failure.code {
+    case "S3_CHANGE_BUSY": return "手机已有绑定、未同步的更改或进行中的操作。请先完成同步，再重试授权。"
+    case "VAULT_MISMATCH": return "云端位置与电脑授权的保险库不同，未切换连接。"
+    case "INVALID_S3_CREDENTIALS": return "缺少有效的存储访问密钥。请在电脑上点击「授权云端同步」重新发送，或在连接设置中手动填写。"
+    case "INVALID_S3_CONFIG", "S3_TLS_REQUIRED": return "请检查 HTTPS 端点、桶名和区域代码。七牛云华东浙江的区域代码为 cn-east-1。"
+    case "MISSING_VAULT_CREDENTIALS": return "尚未获得解密授权。请在电脑上点击「授权云端同步」，或输入恢复密钥只读加入。"
+    case let code where code.hasPrefix("INVALID_RECOVERY_KEY"):
+                    return "请使用电脑建库时保存的 LP2- 恢复密钥，不能填写存储商的访问密钥。"
+    case "AEAD_AUTH_FAILED": return "解密验证失败，请核对恢复密钥、附加口令和保险库。"
+    case "S3_ACCESS_DENIED": return "存储商拒绝访问，请核对存储密钥、区域和桶权限。"
+    case "S3_TLS_ERROR", "S3_REDIRECT_BLOCKED": return "无法验证存储端点，请检查 HTTPS 地址及所在区域。"
+    case "S3_TRANSPORT_ERROR", "S3_AMBIGUOUS_WRITE": return "网络中断或无法确认写入结果，请在网络稳定后重新检测。"
+    case "S3_READBACK_MISMATCH", "S3_ETAG_MISMATCH": return "存储桶返回的文件内容或版本不一致，请重新检测。"
+    case "S3_PROBE_STALE", "S3_PROBE_FAILED": return "存储桶读写验证未完成，请在连接设置中重新检测。"
+    case "VAULT_NOT_FOUND", "ROSTER_NOT_FOUND": return "未找到完整的保险库，请核对存储桶和目录前缀，确认电脑已完成建库。"
+    case "UNKNOWN_LOCAL_SLOT", "LOCAL_SLOT_UNAUTHORIZED": return "手机写入授权无效，请在电脑核对设备并重新授权。"
+    case "VAULT_VERSION_MISMATCH": return "保险库版本不兼容，请确认电脑与手机使用相同版本的同步协议。"
+    case "PRE_MERGE_SAFETY_BACKUP_REQUIRED": return "未完成加入前的本地备份，请检查手机剩余空间后重试。"
+    case "S3_NOT_READY", "SYNC_BUSY": return "当前操作尚未就绪，请检查配对状态，等待已有同步完成后重试。"
+    case "S3_BUCKET_SWITCH_REQUIRES_RESET": return "本机已绑定保险库，请使用原来的存储位置。"
+    case "INVALID_S3_TRANSFER", "S3_TRANSFER_FAILED": return "导入未完成，请在电脑上重新授权。"
+    case "RESTORE_IN_PROGRESS": return "恢复尚未完成，请在同步设置里重试。"
+    default: return "对象存储操作未完成（\(failure.code)）。请保留此错误码以便排查。"
     }
 }

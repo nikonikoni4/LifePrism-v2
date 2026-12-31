@@ -7,15 +7,7 @@ struct LifePrismApp: App {
 
     var body: some Scene {
         WindowGroup {
-            #if targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("-StorageInvitationPreview") {
-                StorageInvitationPreview()
-            } else {
-                RootTabView(store: store, voice: voice)
-            }
-            #else
             RootTabView(store: store, voice: voice)
-            #endif
         }
         .backgroundTask(.appRefresh("com.lifeprism.app.sync")) {
             await store.objectStorage?.poll(active: true)

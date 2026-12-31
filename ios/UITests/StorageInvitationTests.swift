@@ -17,24 +17,21 @@ final class StorageInvitationTests: XCTestCase {
             XCTAssertTrue(button.waitForExistence(timeout: 8), title)
             button.tap()
         }
-        for dark in [false, true] {
-            app.launchArguments = ["-LifePrismNavigationTest", "-StorageInvitationPreview"]
-                + (dark ? ["-PreviewDark", "-PreviewOffline"] : [])
+        app.launchArguments = ["-LifePrismNavigationTest"]
+        app.launchEnvironment["LP_TEST_STORAGE_OFFER"] = #"{"bucket":"lifeprism","config_revision":1,"credentials":true,"decryption":true,"endpoint":"https://s3.example.test","grant_id":"ffffffffffffffffffffffffffffffffffffffffffffffff","host_id":"win#fixture","mobile_id":"ios#fixture","peer_id":"test","prefix":"sync","region":"us-east-1","vault_id":"fixture","write":true}"#
+        for accept in [false, true] {
             app.launch()
-            XCTAssertTrue(app.buttons["接受并连接"].waitForExistence(timeout: 8))
-            capture(dark ? "invite-dark" : "invite-light")
-            tap("拒绝")
-            tap("从已配对电脑导入")
-            tap("接受并连接")
-            if dark {
-                XCTAssertTrue(app.buttons["重试"].waitForExistence(timeout: 8))
-                capture("failed")
-                tap("重试")
+            let button = app.buttons[accept ? "接受并连接" : "拒绝"]
+            XCTAssertTrue(button.waitForExistence(timeout: 15))
+            capture(accept ? "invitation-accept" : "invitation-decline")
+            button.tap()
+            // The test sandbox has no pairing. A real claim must not be sent.
+            if accept {
+                XCTAssertTrue(app.buttons["查看同步设置"].waitForExistence(timeout: 12))
+                capture("unpaired")
+                app.buttons["查看同步设置"].tap()
             }
-            XCTAssertTrue(app.buttons["立即同步"].waitForExistence(timeout: 8))
-            capture(dark ? "connected-dark" : "connected-light")
-            tap("立即同步")
-            XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "刚刚同步")).firstMatch.waitForExistence(timeout: 8))
+            XCTAssertFalse(app.buttons["接受并连接"].exists)
             app.terminate()
         }
         #else

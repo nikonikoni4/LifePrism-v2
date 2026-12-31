@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import SyncContext
 
 struct RootTabView: View {
     @ObservedObject var store: AppStore
@@ -18,6 +19,21 @@ struct RootTabView: View {
             }
         }
         .preferredColorScheme(palette.colorScheme)
+        .alert("接入云端同步？", isPresented: Binding(get: { store.storageInvitation != nil },
+            set: { if !$0 { store.storageInvitation = nil } }), presenting: store.storageInvitation) { offer in
+            Button("接受并连接") { store.answerInvitation(offer, accept: true) }
+            Button("拒绝", role: .cancel) { store.answerInvitation(offer, accept: false) }
+        } message: { offer in
+            let change = store.storageReady ? "接入后将切换当前云端连接，保留本机记录。" : ""
+            Text("已配对的「\(store.pairedHostDisplayName)」邀请你加入「\(offer.bucket)」。这台 iPhone 将能读取历史记录并上传更改。\(change)")
+        }
+        .alert("云端授权未完成", isPresented: Binding(get: { store.storageAlert != nil },
+            set: { if !$0 { store.storageAlert = nil } })) {
+            Button("查看同步设置") { store.openSyncSettings() }
+            Button("关闭", role: .cancel) {}
+        } message: {
+            Text(store.storageAlert ?? "")
+        }
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
                 store.handleAppBecameActive()

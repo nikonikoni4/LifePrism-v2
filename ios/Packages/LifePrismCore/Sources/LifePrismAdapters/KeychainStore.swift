@@ -389,6 +389,9 @@ public final class KeychainS3KeyStore: S3KeyStorePort, @unchecked Sendable {
 /// Device-local only. No connection data is placed in SQLite or pairing payloads.
 public enum S3ConnectionKeychain {
     private static let service = "LifePrism.S3.Connection.v1"
+    public static func remove(account: String) throws {
+        try keychainDeleteData(service: service, account: account)
+    }
     public static func read(account: String) throws -> Data? {
         try keychainLoadData(service: service, account: account)
     }

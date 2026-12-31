@@ -924,11 +924,31 @@ public final class SqliteS3StateStore: @unchecked Sendable {
         checkpoint: RosterCheckpoint,
         rosterEtag: String?,
         restoreMode: Bool,
+        invitation: S3MobileJoin?,
         outboxStore: SyncPublishOutboxStore,
         adapters: [any SqliteSyncTableAdapterProtocol]
     ) throws -> S3SyncStateRecord {
         let now = nowStr()
         return try db.inTransaction {
+            if let invitation {
+                let previous = try requireStateInTx()
+                guard previous == invitation.previous, try db.currentSyncSeq() == invitation.sequence,
+                      previous.handoverFreezeState == .none, try countUnresolvedDeferredInTx() == 0,
+                      (try getRestoreState()?.phase ?? .idle) == .idle, invitation.expectedVault == vaultId,
+                      invitation.report.writable, !readOnlyRestoreOnly, localRole == .mobileClient
+                else { throw SyncCoreError.conflict(code: "S3_CHANGE_BUSY", detail: "Local changes pending") }
+                if let old = previous.vaultId {
+                    guard old != vaultId, try countActiveWalsInTx(vaultId: old) == 0,
+                          try countPendingOutboxInTx(destinationKey: "s3:" + old) == 0,
+                          try db.queryOne("SELECT 1 FROM s3_blob_tasks WHERE vault_id=? AND state NOT IN ('verified','installed','obsolete') LIMIT 1",
+                              params: [.text(old)], map: { _ in true }) == nil
+                    else { throw SyncCoreError.conflict(code: "S3_CHANGE_BUSY", detail: "Sync this phone first") }
+                }
+                try db.execute("DELETE FROM s3_sync_state WHERE id = 1")
+                let next = try configureBucket(invitation.config, localRole: .mobileClient)
+                _ = try recordCapabilityProbe(configRevision: next.configRevision,
+                    bucketFingerprint: computeBucketFingerprint(invitation.config), report: invitation.report)
+            }
             let st = try requireStateInTx()
             guard st.initState == .unconfigured, let fp = st.bucketFingerprint else {
                 throw SyncCoreError.conflict(code: "INVALID_INIT_STATE", detail: "Join requires UNCONFIGURED state")
@@ -2186,7 +2206,8 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
         readOnlyRestoreOnly: Bool,
         checkpoint: RosterCheckpoint,
         rosterEtag: String?,
-        restoreMode: Bool
+        restoreMode: Bool,
+        invitation: S3MobileJoin? = nil
     ) throws -> S3SyncStateRecord {
         try stateStore.completeJoinReadyAtomic(
             vaultId: vaultId,
@@ -2198,6 +2219,7 @@ public final class SqliteS3EngineBackend: S3EngineBackendPort, @unchecked Sendab
             checkpoint: checkpoint,
             rosterEtag: rosterEtag,
             restoreMode: restoreMode,
+            invitation: invitation,
             outboxStore: outboxStore,
             adapters: syncStore.orderedAdapters
         )

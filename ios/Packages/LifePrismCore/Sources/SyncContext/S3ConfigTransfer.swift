@@ -7,6 +7,7 @@ public struct S3ConfigOffer: Codable, Sendable, Equatable {
     public let endpoint, region, bucket, prefix: String
     public let credentials, decryption: Bool
     public let write: Bool
+    public var fullAccess: Bool { credentials && decryption && write }
 
     private enum CodingKeys: String, CodingKey {
         case grant_id, peer_id, host_id, mobile_id, vault_id, config_revision

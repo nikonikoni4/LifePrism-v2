@@ -61,7 +61,7 @@ public struct MobileS3Settings: Codable, Sendable {
 
 public struct MobileS3Status: Sendable {
     public let ready, automatic, paused, writable: Bool
-    public let hasAccessKeys, hasWriteGrant: Bool
+    public let hasAccessKeys, hasWriteGrant, canRetryGrant: Bool
     public let storageWarning: String?
     public let pending: Int
     public let pushed: Int64
@@ -87,8 +87,31 @@ public actor MobileObjectStorage {
     }
     private var invalid: SyncCoreError { .validation(code: "S3_NOT_READY", detail: "请检查对象存储配置") }
 
+    private var pendingAccount: String { account + ".pending-grant" }
+
+    private func pendingGrant() throws -> MobileS3Settings? {
+        guard let data = try S3ConnectionKeychain.read(account: pendingAccount) else { return nil }
+        return try JSONDecoder().decode(MobileS3Settings.self, from: data)
+    }
+
+    private func finishGrant(_ candidate: MobileS3Settings) throws {
+        var active = candidate
+        active.rdk = nil
+        active.deviceSeed = nil
+        try save(active)
+        try S3ConnectionKeychain.remove(account: pendingAccount)
+    }
+
     private func load() throws -> MobileS3Settings {
         if let saved { return saved }
+        // A crash after the SQLite commit but before keychain promotion is recoverable.
+        if let app = owner, let candidate = try pendingGrant(), let slot = candidate.slot,
+           let state = try app.s3StateStore.getState(), state.initState == .ready,
+           state.vaultId == candidate.vault, state.localSlotId == slot,
+           try computeBucketFingerprint(candidate.config()) == state.bucketFingerprint {
+            try finishGrant(candidate)
+            if let saved { return saved }
+        }
         guard let bytes = try S3ConnectionKeychain.read(account: account) else { return MobileS3Settings() }
         let settings = try JSONDecoder().decode(MobileS3Settings.self, from: bytes)
         saved = settings
@@ -110,6 +133,7 @@ public actor MobileObjectStorage {
     }
 
     public func setAutomatic(_ enabled: Bool) throws {
+        guard !running else { throw invalid }
         var settings = try load()
         settings.automatic = enabled
         try save(settings)
@@ -125,6 +149,7 @@ public actor MobileObjectStorage {
         defer { client.close() }
         _ = try app.buildObjectSyncEngine(store: client).configureBucket(cfg)
         try save(value)
+        try? S3ConnectionKeychain.remove(account: pendingAccount)
     }
 
     private func lan(_ app: AppContainer) throws -> (PairedHostCredential, HttpSyncClient) {
@@ -158,7 +183,11 @@ public actor MobileObjectStorage {
         }
         let state = try app.s3StateStore.getState()
         let cfg = try S3Config(endpoint: offer.endpoint, region: offer.region, bucket: offer.bucket, prefix: offer.prefix)
-        if let state, state.initState != .unconfigured {
+        if offer.fullAccess, let state, state.initState != .unconfigured {
+            guard state.initState == .ready, state.vaultId != offer.vault_id,
+                  state.handoverFreezeState == .none, try app.syncOutbox.listPending(destinationKey: "s3:" + (state.vaultId ?? "")).isEmpty
+            else { throw SyncCoreError.conflict(code: "S3_CHANGE_BUSY", detail: "Finish current sync first") }
+        } else if let state, state.initState != .unconfigured {
             guard !offer.decryption, state.vaultId == offer.vault_id,
                   try computeBucketFingerprint(cfg) == state.bucketFingerprint else { throw invalid }
         }
@@ -193,8 +222,64 @@ public actor MobileObjectStorage {
             value.adminPublic = delivery.admin_public_key
             value.deviceSeed = offer.write ? pair.seed32B : nil
         }
-        try save(value)
-        _ = try await client.s3Transfer(.confirm, fields: grant)
+        if offer.fullAccess {
+            // Preserve the old connection until all checks and the atomic join succeed.
+            try S3ConnectionKeychain.write(JSONEncoder().encode(value), account: pendingAccount)
+            _ = try? await client.s3Transfer(.confirm, fields: grant)
+            try await joinGrant(value, app: app)
+        } else {
+            try save(value)
+            _ = try await client.s3Transfer(.confirm, fields: grant)
+        }
+    }
+
+    public func retryGrant() async throws {
+        guard let app = owner, !running else { throw invalid }
+        running = true
+        defer { running = false }
+        guard let candidate = try pendingGrant() else {
+            if let state = try app.s3StateStore.getState(), state.initState == .ready,
+               (try app.s3StateStore.getRestoreState()?.phase ?? .idle) != .idle {
+                let client = try load().client(capabilities: Self.storedProbe(state))
+                defer { client.close() }
+                _ = try await app.buildObjectSyncEngine(store: client).restoreFromSnapshot()
+                return
+            }
+            throw invalid
+        }
+        try await joinGrant(candidate, app: app)
+    }
+
+    private func joinGrant(_ value: MobileS3Settings, app: AppContainer) async throws {
+        guard let slot = value.slot, let vault = value.vault, let seed = value.deviceSeed,
+              let rdk = value.rdk, let admin = value.adminPublic else { throw invalid }
+        let cfg = try value.config()
+        let client = try value.client()
+        defer { client.close() }
+        let report = await client.probeCapabilities()
+        guard report.writable, !report.readOnlyRestoreOnly else {
+            let code = report.failedChecks.first { $0.hasPrefix("S3_") } ?? "S3_PROBE_FAILED"
+            throw SyncCoreError.validation(code: code, detail: "Storage probe failed")
+        }
+        let engine = app.buildObjectSyncEngine(store: client)
+        let previous = try app.s3StateStore.getState() ?? engine.configureBucket(cfg)
+        let seq = try app.db.currentSyncSeq()
+        let receipt = seq == 0 ? nil : try app.safetyBackup.create()
+        if previous.vaultId != vault || previous.localSlotId != slot {
+            let destination = S3MobileJoin(config: cfg, report: report, expectedVault: vault,
+                previous: previous, sequence: seq)
+            _ = try await engine.joinExistingVault(localRole: .mobileClient, localSlotId: slot,
+                deviceSeed32B: seed, preUnwrappedRdk32B: rdk, expectedAdminPubkey32B: admin,
+                restoreMode: seq == 0, preMergeReceipt: receipt, invitation: destination)
+        }
+        saved = nil
+        try finishGrant(value)
+        if let old = previous.keyRef, previous.vaultId != vault { try? app.s3KeyStore.delete(keyRef: old) }
+        if (try app.s3StateStore.getRestoreState()?.phase ?? .idle) != .idle {
+            let reader = try value.client(capabilities: report)
+            defer { reader.close() }
+            _ = try await app.buildObjectSyncEngine(store: reader).restoreFromSnapshot()
+        }
     }
 
     static func storedProbe(_ state: S3SyncStateRecord?) throws -> S3CapabilityReport? {
@@ -233,6 +318,7 @@ public actor MobileObjectStorage {
             writable: state?.readOnlyRestoreOnly == false && state?.localSlotId != nil,
             hasAccessKeys: !settings.accessKey.isEmpty && !settings.secretKey.isEmpty,
             hasWriteGrant: settings.slot != nil && settings.rdk != nil && settings.deviceSeed != nil,
+            canRetryGrant: try pendingGrant() != nil,
             storageWarning: Self.warning(try? Self.storedProbe(state)),
             pending: pending.count, pushed: state?.localLastPushedSeq ?? 0,
             backup: state?.backupStatus.rawValue ?? "unconfigured",

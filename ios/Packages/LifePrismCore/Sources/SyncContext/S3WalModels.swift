@@ -1182,6 +1182,24 @@ public struct S3KeyMaterial: Sendable, Equatable, CustomStringConvertible {
     }
 }
 
+/// A verified paired invitation, installed in the same transaction as its device slot.
+public struct S3MobileJoin: Sendable {
+    public let config: S3Config
+    public let report: S3CapabilityReport
+    public let expectedVault: String
+    public let previous: S3SyncStateRecord
+    public let sequence: Int64
+
+    public init(config: S3Config, report: S3CapabilityReport, expectedVault: String,
+                previous: S3SyncStateRecord, sequence: Int64) {
+        self.config = config
+        self.report = report
+        self.expectedVault = expectedVault
+        self.previous = previous
+        self.sequence = sequence
+    }
+}
+
 public struct S3SyncStateRecord: Sendable, Equatable {
     public let configRevision: Int64
     public let bucketFingerprint: String?
@@ -1837,7 +1855,8 @@ public protocol S3EngineBackendPort: Sendable {
         readOnlyRestoreOnly: Bool,
         checkpoint: RosterCheckpoint,
         rosterEtag: String?,
-        restoreMode: Bool
+        restoreMode: Bool,
+        invitation: S3MobileJoin?
     ) throws -> S3SyncStateRecord
     func clearRestoringBootstrapState() throws
     func getBootstrapState() throws -> String?

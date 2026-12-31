@@ -503,11 +503,18 @@ public final class ObjectSyncEngine: @unchecked Sendable {
         expectedAdminPubkey32B: Data? = nil,
         readOnlyRestoreOnly: Bool = false,
         restoreMode: Bool = false,
-        preMergeReceipt: PreMergeSafetyBackupReceipt? = nil
+        preMergeReceipt: PreMergeSafetyBackupReceipt? = nil,
+        invitation: S3MobileJoin? = nil
     ) async throws -> S3SyncStateRecord {
         try await coordinator.withS3Lease(ownerId: "s3-join:\(backend.instanceId)") { _ in
             let st = try self.requireState()
-            guard st.initState == .unconfigured else {
+            if let invitation {
+                guard localRole == .mobileClient, localSlotId != nil, deviceSeed32B != nil,
+                      !readOnlyRestoreOnly, invitation.report.writable, !invitation.report.readOnlyRestoreOnly,
+                      invitation.previous == st, st.localRole == .mobileClient,
+                      st.initState == .unconfigured || (st.initState == .ready && st.vaultId != invitation.expectedVault)
+                else { throw SyncCoreError.conflict(code: "S3_CHANGE_BUSY", detail: "Binding changed") }
+            } else if st.initState != .unconfigured {
                 throw SyncCoreError.conflict(code: "INVALID_INIT_STATE", detail: "Local S3 state must be UNCONFIGURED before join")
             }
             let curSeq = try self.backend.currentSyncSeq()
@@ -614,7 +621,10 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 )
             }
 
-            let effectiveRo = readOnlyRestoreOnly || st.readOnlyRestoreOnly || localSlotId == nil
+            if let invitation, header.vaultId != invitation.expectedVault {
+                throw SyncCoreError.dataIntegrity(code: "VAULT_MISMATCH", detail: "Unexpected vault")
+            }
+            let effectiveRo = readOnlyRestoreOnly || (invitation == nil && st.readOnlyRestoreOnly) || localSlotId == nil
             var devPub: Data? = nil
             if let slotId = localSlotId {
                 guard let entry = headVerified.roster.deviceBySlot(slotId) else {
@@ -665,7 +675,7 @@ public final class ObjectSyncEngine: @unchecked Sendable {
                 readOnlyRestoreOnly: effectiveRo,
                 checkpoint: headVerified.checkpoint,
                 rosterEtag: rosterObj.etag,
-                restoreMode: restoreMode
+                restoreMode: restoreMode, invitation: invitation
             )
             if !effectiveRo {
                 try await self.coordinator.setS3Enabled(true)

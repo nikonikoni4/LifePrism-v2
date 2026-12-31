@@ -423,6 +423,44 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         XCTAssertEqual(try win.diary.getDiary(date: "2026-12-31")?.contentMd, "mobile change")
     }
 
+    func testInvitationSwitchValidatesBeforeReplacingBinding() async throws {
+        let (mobile, _) = try makeNode(prefix: "ios", role: .mobileClient, name: "Phone")
+        for index in 1...2 {
+            let store = InMemoryS3Store()
+            let (computer, _) = try makeNode(prefix: "win", role: .windowsPrimary, name: "Computer")
+            let cfg = try S3Config(endpoint: "https://s3.example.test", region: "us-east-1",
+                                   bucket: "lifeprism-test", prefix: "library-\(index)")
+            let primary = computer.buildObjectSyncEngine(store: store)
+            _ = try primary.configureBucket(cfg, localRole: .windowsPrimary)
+            _ = try await primary.probeAndRecordCapabilities(config: cfg)
+            _ = try await primary.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
+            let slot = "00000000000000000000000000000002"
+            let (seed, rdk, admin) = try await registerMobileSlotInRoster(
+                store: store, winContainer: computer, mobileContainer: mobile, mobileSlotId: slot)
+            let phone = mobile.buildObjectSyncEngine(store: store)
+            if index == 1 { _ = try phone.configureBucket(cfg) }
+            let previous = try XCTUnwrap(try mobile.s3StateStore.getState())
+            let vault = try XCTUnwrap(try computer.s3StateStore.getState()?.vaultId)
+            let seq = try mobile.db.currentSyncSeq()
+            let receipt = seq == 0 ? nil : try mobile.safetyBackup.create()
+            let invitation = S3MobileJoin(config: cfg, report: store.capabilityReport,
+                expectedVault: vault, previous: previous, sequence: seq)
+            do {
+                _ = try await phone.joinExistingVault(localRole: .mobileClient, localSlotId: slot,
+                    deviceSeed32B: Data(repeating: 1, count: 32), preUnwrappedRdk32B: rdk,
+                    expectedAdminPubkey32B: admin, preMergeReceipt: receipt, invitation: invitation)
+                XCTFail("Invalid proof must not replace the connection")
+            } catch {
+                XCTAssertEqual(try mobile.s3StateStore.getState(), previous)
+            }
+            let joined = try await phone.joinExistingVault(localRole: .mobileClient, localSlotId: slot,
+                deviceSeed32B: seed, preUnwrappedRdk32B: rdk, expectedAdminPubkey32B: admin,
+                preMergeReceipt: receipt, invitation: invitation)
+            XCTAssertEqual(joined.vaultId, vault)
+            XCTAssertFalse(joined.readOnlyRestoreOnly)
+        }
+    }
+
     func testBidirectionalSyncDualPartitionBlobsMobileTypeCreationAndCertifyBackup() async throws {
         let store = InMemoryS3Store()
         let (win, _) = try makeNode(prefix: "win", role: .windowsPrimary, name: "Workstation")

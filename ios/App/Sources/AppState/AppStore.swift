@@ -188,7 +188,66 @@ final class AppStore: ObservableObject {
     private var container: AppContainer?
     var objectStorage: MobileObjectStorage? { container?.objectStorage }
     @Published private(set) var storageReady = false
+    @Published var storageInvitation: S3ConfigOffer?
+    @Published var storageAlert: String?
+    @Published private(set) var receivingStorage = false
+    @Published private(set) var storageRevision = 0
+    private var invitationWatcher: Task<Void, Never>?
+    private var lastOfferedID: String?
     private var storageTask: Task<Void, Never>?
+
+    func presentInvitation(_ offer: S3ConfigOffer) {
+        guard offer.fullAccess, !receivingStorage, offer.peer_id == pairedCredential?.peerId else { return }
+        lastOfferedID = offer.grant_id
+        storageInvitation = offer
+    }
+
+    private func watchStorageInvitations(generation: Int) {
+        invitationWatcher = Task { @MainActor [weak self] in
+            var delay: UInt64 = 3
+            while !Task.isCancelled {
+                guard let self, self.isAppActive, self.credentialGeneration == generation,
+                      let service = self.objectStorage else { return }
+                if !self.receivingStorage && !self.isPairing && !self.isSyncing && self.storageAlert == nil {
+                    do {
+                        let offer = try await service.preview()
+                        guard !Task.isCancelled, self.isAppActive, self.credentialGeneration == generation,
+                              !self.receivingStorage else { return }
+                        if let offer, offer.fullAccess, offer.grant_id != self.lastOfferedID {
+                            self.presentInvitation(offer)
+                        } else if offer == nil {
+                            self.storageInvitation = nil
+                        }
+                        delay = 3
+                    } catch { delay = min(30, delay * 2) }
+                }
+                try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
+            }
+        }
+    }
+
+    func answerInvitation(_ offer: S3ConfigOffer, accept: Bool) {
+        guard !receivingStorage, let service = objectStorage else { return }
+        storageInvitation = nil
+        receivingStorage = true
+        if accept { showToast("正在检测连接并加入…", durationSeconds: 12) }
+        Task { @MainActor in
+            defer { receivingStorage = false }
+            do {
+                try await service.respond(offer, accept: accept)
+                if accept {
+                    showToast("已接入云端同步")
+                    await refreshNodeCounters()
+                    dataVersion &+= 1
+                }
+            } catch {
+                toastMessage = nil
+                storageAlert = storageFailureMessage(error)
+            }
+            await refreshStorageStatus()
+            storageRevision &+= 1
+        }
+    }
     private var backgroundID: UIBackgroundTaskIdentifier = .invalid
 
     func refreshStorageStatus() async {
@@ -452,6 +511,9 @@ final class AppStore: ObservableObject {
                 // Each launch has fresh storage. Never load pairing credentials or start LAN discovery.
                 let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
                 container = try AppContainer(paths: LifePrismDataPaths(rootURL: root, excludeFromBackup: false))
+                if let fixture = ProcessInfo.processInfo.environment["LP_TEST_STORAGE_OFFER"] {
+                    storageInvitation = try JSONDecoder().decode(S3ConfigOffer.self, from: Data(fixture.utf8))
+                }
                 return
             }
             #endif
@@ -840,6 +902,10 @@ final class AppStore: ObservableObject {
     }
 
     func stopSyncRequestWatcher() {
+        invitationWatcher?.cancel()
+        invitationWatcher = nil
+        if storageInvitation != nil { lastOfferedID = nil }
+        storageInvitation = nil
         syncRequestWatcherTask?.cancel()
         syncRequestWatcherTask = nil
         syncRequestWatcherClient?.cancelAndClose()
@@ -853,6 +919,7 @@ final class AppStore: ObservableObject {
             return
         }
         let gen = credentialGeneration
+        watchStorageInvitations(generation: gen)
         syncRequestWatcherTask = Task { @MainActor [weak self] in
             var backoffSeconds: Double = 2.0
             while !Task.isCancelled {
