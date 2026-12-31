@@ -65,20 +65,21 @@ export function HelpWelcome({ ready, eligible = true }: { ready: boolean; eligib
   return null;
 }
 
-export function useHasHelp(slot: HelpSlot) {
+// Hosts with an existing command, such as settings search, use the same availability rule as buttons.
+export function useOpenHelp(slot: HelpSlot) {
   const access = useContext(HelpContext);
-  return !!access && topicsAt(access.topics, slot).length > 0;
+  if (!access || !topicsAt(access.topics, slot).length) return;
+  return () => access.open(slot);
 }
 
 export function HelpButton({ slot, className }: { slot: HelpSlot; className?: string }) {
-  const access = useContext(HelpContext);
-  const available = useHasHelp(slot);
-  if (!access || !available) return null;
+  const open = useOpenHelp(slot);
+  if (!open) return null;
   const intro = slot === 'intro';
   const label = intro ? '功能介绍' : slot.startsWith('setting:') ? '配置说明' : '本页帮助';
   return (
     <button type="button" className={className ?? 'lp-help-question'} aria-label={label}
-      title={label} aria-haspopup="dialog" onClick={() => access.open(slot)}>
+      title={label} aria-haspopup="dialog" onClick={open}>
       {intro ? <><BookOpen aria-hidden /><span>{label}</span></> : <CircleHelp size={18} aria-hidden />}
     </button>
   );

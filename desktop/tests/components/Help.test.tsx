@@ -1,8 +1,14 @@
 import { StrictMode } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { createAppQueryClient } from '@renderer/app/queryClient';
+import { SettingsPage } from '@renderer/spaces/settings/SettingsPage';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { HelpButton, HelpProvider, HelpWelcome } from '@renderer/shared/help/Help';
 import { helpCatalog, type HelpTopic } from '@renderer/shared/help/catalog';
+
+vi.mock('@renderer/platform/settingsAdapter', () => ({ requestSettings: async () => ({}) }));
+vi.mock('@renderer/spaces/settings/Providers', () => ({ Providers: () => null }));
 
 const topics = helpCatalog(['one', 'two'].map((id, order) => JSON.stringify({
   id, title: id, category: '测试', order, text: '占位 ' + id,
@@ -66,6 +72,26 @@ it('respects reduced motion and falls back to an accessible description on decod
   fireEvent.error(screen.getByAltText('动画描述'));
   expect(screen.getByText('动画描述')).toBeVisible();
   expect(screen.getByText('占位 one')).toBeVisible();
+});
+
+it('opens replay on Enter from settings search without also activating the close button', () => {
+  render(
+    <QueryClientProvider client={createAppQueryClient()}>
+      <HelpProvider topics={topics}>
+        <SettingsPage params={{}} nav={{
+          visitId: 'test', canGoBack: false, backLabel: null,
+          pushTarget: vi.fn(), replaceTarget: vi.fn(), goBack: vi.fn(), selectSpace: vi.fn(),
+        }} />
+      </HelpProvider>
+    </QueryClientProvider>,
+  );
+  const search = screen.getByPlaceholderText('搜索设置');
+  fireEvent.change(search, { target: { value: '帮助' } });
+  fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(fireEvent.keyDown(search, { key: 'Enter' })).toBe(false);
+  expect(screen.getByRole('dialog', { name: '功能介绍' })).toBeVisible();
+  expect(localStorage.length).toBe(0);
 });
 
 it('switches freely, handles close, replays despite opt-out, and limits local slots to their own content', () => {

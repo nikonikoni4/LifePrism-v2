@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import type { PageComponentProps } from '@renderer/shared/navigation';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
-import { HelpButton, useHasHelp } from '@renderer/shared/help/Help';
+import { HelpButton, useOpenHelp } from '@renderer/shared/help/Help';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Providers } from './Providers';
 import { DeveloperCenter } from './DeveloperCenter';
@@ -145,7 +145,8 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
       </button>
     );
   };
-  const showIntro = useHasHelp('intro') && '功能介绍 帮助 导览 复看'.includes(search.trim());
+  const openIntro = useOpenHelp('intro');
+  const showIntro = !!openIntro && '功能介绍 帮助 导览 复看'.includes(search.trim());
   const ready = status.state === 'ready';
   return (
     <div className={'lp-settings ' + (compact ? 'compact' : '')}>
@@ -175,7 +176,13 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
             onChange={(e) => filter(e.target.value)}
             placeholder="搜索设置"
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && entries[0]) go(entries[0]);
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+              if (entries[0]) go(entries[0]);
+              else if (showIntro) {
+                // Enter would otherwise activate the dialog's newly focused close button.
+                e.preventDefault();
+                openIntro();
+              }
             }}
           />
           <kbd>Ctrl K</kbd>
