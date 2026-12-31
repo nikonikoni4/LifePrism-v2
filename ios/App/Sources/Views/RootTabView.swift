@@ -7,6 +7,8 @@ struct RootTabView: View {
     @ObservedObject var voice: VoiceOverlayController
     @Environment(\.scenePhase) private var scenePhase
     @State private var isKeyboardVisible = false
+    @State private var showingInvitation = false
+    @State private var showingStorageAlert = false
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -19,18 +21,27 @@ struct RootTabView: View {
             }
         }
         .preferredColorScheme(palette.colorScheme)
-        .alert("接入云端同步？", isPresented: Binding(get: { store.storageInvitation != nil },
-            set: { if !$0 { store.storageInvitation = nil } }), presenting: store.storageInvitation) { offer in
-            Button("接受并连接") { store.answerInvitation(offer, accept: true) }
-            Button("拒绝", role: .cancel) { store.answerInvitation(offer, accept: false) }
+        .onAppear {
+            showingInvitation = store.storageInvitation != nil
+            showingStorageAlert = store.storageAlert != nil
+        }
+        .onChange(of: store.storageInvitation) { showingInvitation = $0 != nil }
+        .onChange(of: store.storageAlert) { showingStorageAlert = $0 != nil }
+        .alert("接入云端同步？", isPresented: $showingInvitation, presenting: store.storageInvitation) { offer in
+            Button("接受并连接") { respond(to: offer, accept: true) }
+            Button("拒绝", role: .cancel) { respond(to: offer, accept: false) }
         } message: { offer in
             let change = store.storageReady ? "接入后将切换当前云端连接，保留本机记录。" : ""
             Text("已配对的「\(store.pairedHostDisplayName)」邀请你加入「\(offer.bucket)」。这台 iPhone 将能读取历史记录并上传更改。\(change)")
         }
-        .alert("云端授权未完成", isPresented: Binding(get: { store.storageAlert != nil },
-            set: { if !$0 { store.storageAlert = nil } })) {
-            Button("查看同步设置") { store.openSyncSettings() }
-            Button("关闭", role: .cancel) {}
+        .alert("云端授权未完成", isPresented: $showingStorageAlert) {
+            Button("查看同步设置") {
+                Task { @MainActor in
+                    store.storageAlert = nil
+                    store.openSyncSettings()
+                }
+            }
+            Button("关闭", role: .cancel) { Task { @MainActor in store.storageAlert = nil } }
         } message: {
             Text(store.storageAlert ?? "")
         }
@@ -52,6 +63,14 @@ struct RootTabView: View {
             if isKeyboardVisible {
                 isKeyboardVisible = false
             }
+        }
+    }
+
+    private func respond(to offer: S3ConfigOffer, accept: Bool) {
+        // Dismissal changes only local presentation state. Recheck the offer after the update.
+        Task { @MainActor in
+            guard store.storageInvitation == offer else { return }
+            store.answerInvitation(offer, accept: accept)
         }
     }
 
@@ -132,7 +151,7 @@ struct RootTabView: View {
         let isActive = store.selectedTab == tab
         return NavigationStack(path: path) {
             root()
-                .toolbar(.hidden, for: .navigationBar)
+                .toolbar(tab == .settings ? .visible : .hidden, for: .navigationBar)
                 .navigationDestination(for: AppDestination.self) { dest in
                     destinationView(for: dest)
                 }

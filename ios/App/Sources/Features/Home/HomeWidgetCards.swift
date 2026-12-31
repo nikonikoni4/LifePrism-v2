@@ -646,300 +646,94 @@ struct HomeCompactSummaryCard: View {
     }
 }
 
-// MARK: - 5. Sync & Connection Card (Same component for Sync + Test Connection)
+// MARK: - 5. Sync & Connection Card
 
 struct HomeSyncWidgetCard: View {
     @ObservedObject var store: AppStore
     let isWide: Bool
     let palette: LifePrismPalette
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var hasPairedHost: Bool {
-        store.pairedCredential != nil
-    }
-
-    private var statusDotColor: Color {
-        guard hasPairedHost else { return palette.mute }
-        if store.isSyncing || store.connectionState.isChecking { return palette.brand }
-        switch store.connectionState {
-        case .connected: return palette.success
-        case .unreachable, .credentialInvalid: return palette.danger
-        case .idle, .checking: return palette.mute
-        }
-    }
-
-    private var statusLabel: String {
-        guard hasPairedHost else { return "尚未配对" }
-        if store.isSyncing { return "正在同步…" }
-        switch store.connectionState {
-        case .checking: return "正在检测…"
-        case .connected: return "已连接"
-        case .unreachable: return "连接断开"
-        case .credentialInvalid: return "凭据已失效"
-        case .idle: return "等待检测"
-        }
-    }
-
-    private var statusTextColor: Color {
-        guard hasPairedHost else { return palette.ink }
-        if store.isSyncing || store.connectionState.isChecking { return palette.ink }
-        switch store.connectionState {
-        case .connected: return palette.success
-        case .unreachable, .credentialInvalid: return palette.danger
-        case .idle, .checking: return palette.ink
-        }
-    }
-
-    private var factText: String? {
-        guard hasPairedHost, !store.isSyncing, !store.connectionState.isChecking else { return nil }
-        if case .credentialInvalid = store.connectionState { return nil }
-        if case .connected = store.connectionState, let summary = store.lastSyncSummary {
-            return "拉取 \(summary.pulledRows) · 推送 \(summary.pushedRows)"
-        }
-        if let lastAt = store.lastSyncAt {
-            return "上次同步 \(Self.compactTime(lastAt))"
-        }
-        return nil
-    }
-
-    private var unreachableDetail: String? {
-        if case .unreachable(let detail, _) = store.connectionState {
-            return detail
-        }
-        return nil
-    }
-
-    private static func compactTime(_ date: Date) -> String {
-        if abs(Date().timeIntervalSince(date)) < 60 {
-            return "刚刚"
-        }
-        let cal = Calendar.current
-        let comps = cal.dateComponents([.month, .day, .hour, .minute], from: date)
-        if cal.isDateInToday(date) {
-            return String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0)
-        }
-        return String(format: "%d月%d日 %02d:%02d", comps.month ?? 1, comps.day ?? 1, comps.hour ?? 0, comps.minute ?? 0)
-    }
+    private var vertical: Bool { !isWide || typeSize.isAccessibilitySize }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                store.openSyncSettings()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundColor(palette.brand)
-                    Text("设备同步")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(palette.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    ZStack {
-                        Circle()
-                            .fill(palette.mute.opacity(0.09))
-                            .frame(width: 24, height: 24)
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundColor(palette.mute)
-                    }
+        let status = SyncPresentation(channel: store.activeSyncChannel, store: store)
+        let connected = status.phase != .disconnected
+        let title = connected ? status.channel.title + "同步" : "设备同步"
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            Button { store.openSyncSettings() } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: connected ? status.channel.symbol : "arrow.triangle.2.circlepath")
+                        .foregroundStyle(palette.brand)
+                    Text(title).foregroundStyle(palette.ink)
+                    Spacer(minLength: 1)
+                    Image(systemName: "arrow.up.right").font(.caption.weight(.medium))
+                        .frame(width: 24, height: 24)
+                        .background(palette.mute.opacity(0.09), in: Circle())
+                        .foregroundStyle(palette.mute)
                 }
-                .contentShape(Rectangle())
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("打开设备同步设置")
-
-            if store.storageReady {
-                Text("对象存储").foregroundStyle(palette.mute)
-                syncPrimaryAction
-            } else if !hasPairedHost {
-                statusRow
-                Text("配对电脑后即可同步")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(palette.mute)
-                    .lineLimit(2)
-                primaryButton(title: "扫码配对", busy: false, disabled: false) {
-                    store.openSyncSettings()
-                }
-            } else if store.connectionState.isCredentialInvalid {
-                statusRow
-                errorBox("请前往「配对与同步」重新扫码配对")
-                primaryButton(title: "前往处理", busy: false, disabled: false) {
-                    store.openSyncSettings()
-                }
+            .accessibilityLabel("打开设备与同步").accessibilityValue(title)
+            .accessibilityIdentifier("widget.open")
+            if vertical {
+                facts(status)
+                control(status).padding(.top, 4)
             } else {
-                statusRow
-
-                if !isWide, let fact = factText {
-                    Text(fact)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(palette.mute)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-
-                if isWide, let err = unreachableDetail {
-                    errorBox(err)
-                }
-
-                if isWide {
-                    HStack(spacing: 10) {
-                        syncPrimaryAction
-                            .frame(maxWidth: .infinity)
-                        syncSecondaryAction
-                            .frame(maxWidth: .infinity)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        facts(status).fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        control(status).fixedSize()
                     }
-                    .padding(.top, 2)
-                } else {
-                    VStack(spacing: 8) {
-                        syncPrimaryAction
-                        syncSecondaryAction
-                    }
-                    .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 12) { facts(status); control(status) }
                 }
             }
         }
-        .padding(.horizontal, 15)
-        .padding(.vertical, 14)
+        .padding(.horizontal, isWide ? 16 : 13).padding(.top, 5).padding(.bottom, 16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(
-                    LinearGradient(
-                        colors: [palette.card, palette.blueTint],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .stroke(palette.line.opacity(palette.phase.isDark ? 0.45 : 0.65), lineWidth: 0.7)
-                )
-                .shadow(color: palette.cardShadow, radius: 10, x: 0, y: 3)
-        )
+        .background(LinearGradient(colors: [palette.card, palette.brand.opacity(0.055)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
+        .background(palette.card, in: shape)
+        .overlay(shape.stroke(palette.brand.opacity(0.08), lineWidth: 0.75))
+        .shadow(color: palette.cardShadow, radius: 9, y: 3)
     }
 
-    private var statusRow: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 8, height: 8)
-                Text(statusLabel)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(statusTextColor)
-                    .lineLimit(1)
-            }
-            if isWide, let fact = factText {
-                Spacer(minLength: 6)
-                Text(fact)
-                    .font(.system(size: 12))
-                    .foregroundColor(palette.mute)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            } else {
-                Spacer(minLength: 0)
-            }
+    private func facts(_ status: SyncPresentation) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            SyncPhaseLabel(status: status, palette: palette, compact: !isWide)
+            SyncSuccessTime(status: status, palette: palette, compact: !isWide)
         }
     }
 
-    private var syncPrimaryAction: some View {
-        primaryButton(
-            title: store.isSyncing ? "同步中…" : "立即同步",
-            busy: store.isSyncing,
-            disabled: store.isSyncing || store.isTestingConnection
-        ) {
-            Task { await store.runSync() }
-        }
-    }
-
-    @ViewBuilder
-    private var syncSecondaryAction: some View {
-        if store.isSyncing {
-            Button(role: .destructive) {
-                store.cancelActiveSync()
-            } label: {
-                Text("取消同步")
-                    .font(.system(size: isWide ? 14 : 12.5, weight: .semibold))
-                    .foregroundColor(palette.danger)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: isWide ? 44 : 35)
-                    .background(
-                        RoundedRectangle(cornerRadius: isWide ? 12 : 11, style: .continuous)
-                            .fill(palette.danger.opacity(0.12))
-                    )
-            }
-            .buttonStyle(.plain)
-        } else {
-            let label = store.isTestingConnection
-                ? "检测中…"
-                : (store.connectionState.isUnreachable ? "重新连接" : "测试连接")
-            Button {
-                Task { await store.testHostConnection() }
-            } label: {
-                HStack(spacing: 6) {
-                    if store.isTestingConnection {
-                        ProgressView()
-                            .scaleEffect(0.8)
-                            .tint(palette.ink)
-                    }
-                    Text(label)
+    @ViewBuilder private func control(_ status: SyncPresentation) -> some View {
+        Group {
+            if status.action != .sync {
+                Button { store.openSyncSettings() } label: {
+                    label(status.phase == .disconnected ? "去设置" : "前往处理")
                 }
-                .font(.system(size: isWide ? 14 : 12.5, weight: .medium))
-                .foregroundColor(palette.ink)
-                .frame(maxWidth: .infinity)
-                .frame(height: isWide ? 44 : 35)
-                .background(
-                    RoundedRectangle(cornerRadius: isWide ? 12 : 11, style: .continuous)
-                        .fill(palette.soft)
-                )
+            } else if status.channel == .lan && store.isSyncingLAN {
+                Button { store.cancelActiveSync() } label: { label("取消同步") }
+            } else if status.phase != .working {
+                Button {
+                    Task { await store.runSync(status.channel) }
+                } label: { label(status.actionTitle) }
+                .disabled(store.syncBusy)
             }
-            .buttonStyle(.plain)
-            .disabled(store.isTestingConnection)
-            .opacity(store.isTestingConnection ? 0.65 : 1.0)
-        }
-    }
-
-    private func primaryButton(
-        title: String,
-        busy: Bool,
-        disabled: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if busy {
-                    ProgressView()
-                        .scaleEffect(0.8)
-                        .tint(palette.onBrand)
-                }
-                Text(title)
-            }
-            .font(.system(size: isWide ? 14 : 13, weight: .semibold))
-            .foregroundColor(palette.onBrand)
-            .frame(maxWidth: .infinity)
-            .frame(height: isWide ? 44 : 38)
-            .background(
-                RoundedRectangle(cornerRadius: isWide ? 12 : 11, style: .continuous)
-                    .fill(palette.brand)
-            )
         }
         .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.55 : 1.0)
+        .accessibilityIdentifier("widget.action")
     }
 
-    private func errorBox(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundColor(palette.danger)
-            .lineSpacing(2)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(palette.danger.opacity(0.1))
-            )
+    private func label(_ title: String) -> some View {
+        Text(title).font(.subheadline.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, isWide ? 17 : 10).padding(.vertical, 8)
+            .frame(maxWidth: vertical ? .infinity : nil, minHeight: 44)
+            .foregroundStyle(palette.brand)
+            .background(palette.brand.opacity(palette.phase.isDark ? 0.16 : 0.10), in: RoundedRectangle(cornerRadius: 13))
     }
 }

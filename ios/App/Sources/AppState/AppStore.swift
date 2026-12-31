@@ -148,7 +148,13 @@ final class AppStore: ObservableObject {
 
     // Core Node & Sync State
     @Published private(set) var startupError: String?
-    @Published private(set) var currentSyncSeq: Int64 = 0
+    @Published private(set) var currentSyncSeq: Int64 = 0 {
+        didSet {
+            if currentSyncSeq != oldValue, storageReady, !isSyncingCloud {
+                Task { await refreshStorageStatus() }
+            }
+        }
+    }
     @Published private(set) var dataVersion: Int = 0
     @Published private(set) var blobRefreshToken: Int = 0
     // Local edits carry a single committed row. Sync still invalidates complete snapshots.
@@ -158,8 +164,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var isSyncing: Bool = false
     @Published private(set) var isPairing: Bool = false
     @Published private(set) var connectionState: SyncConnectionState = .idle
-    @Published private(set) var lastSyncSummary: SyncSummary?
-    @Published private(set) var lastSyncAt: Date?
+    @Published private(set) var lanActivity = SyncActivity()
+    @Published private(set) var lanFailure: String?
+    @Published private var preferredSyncChannel: SyncChannel?
     @Published var lastErrorBanner: String?
     @Published private(set) var keychainWarning: String?
     @Published private(set) var keychainCorrupt: Bool = false
@@ -187,7 +194,24 @@ final class AppStore: ObservableObject {
     private let storageQueue = DispatchQueue(label: "com.lifeprism.app.storage", qos: .userInitiated)
     private var container: AppContainer?
     var objectStorage: MobileObjectStorage? { container?.objectStorage }
-    @Published private(set) var storageReady = false
+    @Published private(set) var storageStatus: MobileS3Status?
+    @Published private(set) var storageStatusUnavailable = false
+    @Published private(set) var isSyncingCloud = false
+    var storageReady: Bool { storageStatus?.ready == true }
+    var isSyncingLAN: Bool { activeSyncTask != nil }
+    var syncBusy: Bool { isSyncing || isSyncingCloud || isPairing || isTestingConnection || receivingStorage }
+    var activeSyncChannel: SyncChannel {
+        if pairedCredential == nil && (storageStatusUnavailable || storageStatus?.canRetryGrant == true) {
+            return .cloud
+        }
+        return SyncChannel.active(preferred: preferredSyncChannel, cloud: storageReady, lan: pairedCredential != nil)
+    }
+
+    func selectSyncChannel(_ channel: SyncChannel) {
+        guard channel == .cloud ? storageReady : pairedCredential != nil else { return }
+        preferredSyncChannel = channel
+    }
+
     @Published var storageInvitation: S3ConfigOffer?
     @Published var storageAlert: String?
     @Published private(set) var receivingStorage = false
@@ -236,6 +260,7 @@ final class AppStore: ObservableObject {
             do {
                 try await service.respond(offer, accept: accept)
                 if accept {
+                    preferredSyncChannel = .cloud
                     showToast("已接入云端同步")
                     await refreshNodeCounters()
                     dataVersion &+= 1
@@ -251,16 +276,36 @@ final class AppStore: ObservableObject {
     private var backgroundID: UIBackgroundTaskIdentifier = .invalid
 
     func refreshStorageStatus() async {
-        storageReady = (try? await objectStorage?.status().ready) ?? false
+        #if targetEnvironment(simulator)
+        if Self.isNavigationTest { return }
+        #endif
+        guard let service = objectStorage else { return }
+        do {
+            let next = try await service.status()
+            if storageStatus != next { storageStatus = next }
+            if storageStatusUnavailable { storageStatusUnavailable = false }
+        } catch {
+            // A temporary Keychain / SQLite failure does not mean the vault was disconnected.
+            storageStatusUnavailable = true
+        }
+    }
+
+    func pollStorage(active: Bool) async {
+        guard let service = objectStorage else { return }
+        let attempted = await service.poll(active: active) { [weak self] in self?.isSyncingCloud = true }
+        guard attempted else { return }
+        defer { isSyncingCloud = false }
+        await refreshStorageStatus()
+        await notifyLocalMutation(blobsChanged: true)
     }
 
     private func startStorageLoop() {
-        guard storageTask == nil, let service = objectStorage else { return }
+        guard storageTask == nil, objectStorage != nil else { return }
         storageTask = Task { [weak self] in
             await self?.refreshStorageStatus()
             var activation = true
             while !Task.isCancelled, self?.isAppActive == true {
-                await service.poll(active: activation)
+                await self?.pollStorage(active: activation)
                 activation = false
                 if self?.isAppActive == true { try? await Task.sleep(nanoseconds: 2_000_000_000) }
             }
@@ -422,11 +467,11 @@ final class AppStore: ObservableObject {
     }
 
     func openSyncSettings() {
-        if selectedTab != .settings {
-            selectedTab = .settings
-        }
-        if settingsPath.last != .settingsSync {
-            settingsPath.append(.settingsSync)
+        if selectedTab == .home {
+            if homePath.last != .settingsSync { push(.settingsSync, in: .home) }
+        } else {
+            if selectedTab != .settings { selectedTab = .settings }
+            if settingsPath.last != .settingsSync { settingsPath.append(.settingsSync) }
         }
     }
 
@@ -539,10 +584,12 @@ final class AppStore: ObservableObject {
                 if let cred = loaded {
                     if let boundClient = cred.clientInstanceId, !utf8Equal(boundClient, appContainer.instanceId) {
                         self.pairedCredential = cred
-                        self.keychainWarning = "检测到应用重装或本地库重建（本机 ID 已变为 \(appContainer.instanceId)），旧配对凭据对应 \(boundClient)。请解除本地配对并在 Windows 吊销旧设备后重新配对。"
+                        self.keychainWarning = "本机记录库已变更。请解除旧配对，在电脑上移除旧设备后重新配对。"
                         logs.append("WARNING: Keychain clientInstanceId (\(boundClient)) != local instanceId (\(appContainer.instanceId))")
                     } else {
                         self.pairedCredential = cred
+                        self.lanActivity = (try? appContainer.syncActivity.load(.lan(
+                            hostID: cred.hostInstanceId, peerID: cred.peerId))) ?? SyncActivity()
                         logs.append("Loaded paired host from Keychain: \(cred.hostInstanceId) @ \(cred.baseUrl)")
                     }
                 } else {
@@ -550,7 +597,7 @@ final class AppStore: ObservableObject {
                 }
             } catch {
                 self.keychainCorrupt = true
-                self.keychainWarning = "Keychain 凭据读取失败（离线功能仍可正常使用）：\(error.localizedDescription)。请前往「设置 → 配对与同步」清除损坏凭据并重新配对。"
+                self.keychainWarning = "无法读取配对信息。请在「设备与同步」中清除本地凭据并重新配对。"
                 logs.append("Keychain load error (degraded to offline mode): \(error.localizedDescription)")
             }
 
@@ -1122,6 +1169,8 @@ final class AppStore: ObservableObject {
             }
             guard self.credentialGeneration == gen else { return false }
             self.pairedCredential = cred
+            self.lanActivity = SyncActivity()
+            self.lanFailure = nil
             self.keychainCorrupt = false
             self.keychainWarning = nil
             self.connectionState = .connected(latencyMs: 1, checkedAt: Date(), resolvedUrl: normalizedURL)
@@ -1409,8 +1458,10 @@ final class AppStore: ObservableObject {
                 try c.credentialStore.delete()
             }
             self.pairedCredential = nil
-            self.lastSyncSummary = nil
-            self.lastSyncAt = nil
+            self.lanActivity = SyncActivity()
+            self.lanFailure = nil
+            if preferredSyncChannel == .lan { preferredSyncChannel = nil }
+            self.lastErrorBanner = nil
             self.connectionState = .idle
             self.keychainCorrupt = false
             self.keychainWarning = nil
@@ -1428,15 +1479,22 @@ final class AppStore: ObservableObject {
         case cancelled
     }
 
-    func runSync(overrideBaseURL: String? = nil) async {
-        if overrideBaseURL == nil, storageReady, let service = objectStorage {
-            guard !isSyncing else { return }
+    func runSync(_ channel: SyncChannel, overrideBaseURL: String? = nil) async {
+        guard !syncBusy else { return }
+        if channel == .cloud {
+            guard let state = storageStatus, state.ready, state.freeze == "none", state.restore == "idle",
+                  state.haltReason == nil,
+                  !storageStatusUnavailable, let service = objectStorage else { return }
             isSyncing = true
-            defer { isSyncing = false }
+            isSyncingCloud = true
+            defer { isSyncing = false; isSyncingCloud = false }
             do {
-                try await service.perform(.sync)
-                await refreshNodeCounters()
-            } catch { lastErrorBanner = "对象存储同步未完成，请检查连接与授权" }
+                try await service.perform(state.writable ? .sync : .pull)
+            } catch {
+                if !Task.isCancelled && !(error is CancellationError) { showToast(storageFailureMessage(error)) }
+            }
+            await refreshStorageStatus()
+            await notifyLocalMutation(blobsChanged: true)
             return
         }
         _ = await performSyncWithOutcome(overrideBaseURL: overrideBaseURL)
@@ -1461,15 +1519,16 @@ final class AppStore: ObservableObject {
         activeSilentProbeTask?.cancel()
         isSyncing = true
         lastErrorBanner = nil
+        lanFailure = nil
+        defer {
+            isSyncing = false
+            activeSyncClient = nil
+            activeSyncTask = nil
+        }
 
         let engine = appContainer.syncEngine
         let task = Task<SyncRunOutcome, Never> { @MainActor [weak self] in
             guard let self = self else { return .cancelled }
-            defer {
-                self.isSyncing = false
-                self.activeSyncClient = nil
-                self.activeSyncTask = nil
-            }
 
             do {
                 let probe = try await self.resolveReachableHost(
@@ -1496,7 +1555,6 @@ final class AppStore: ObservableObject {
                 case .failed(let error):
                     self.applyConnectionFailure(error, for: cred, invalidateBonjour: false)
                     let msg = classifySyncError(error).userMessage
-                    self.lastErrorBanner = msg
                     self.logs.append("Sync preflight FAILED: \(error.localizedDescription)")
                     return .failed(msg)
                 }
@@ -1526,19 +1584,18 @@ final class AppStore: ObservableObject {
 
                 await self.notifyLocalMutation(blobsChanged: true)
 
-                guard self.credentialGeneration == gen else {
+                guard !Task.isCancelled, self.credentialGeneration == gen else {
                     self.logs.append("Ignored post-sync credential write-back because pairing state changed")
                     return .cancelled
                 }
                 let finishedAt = Date()
-                self.lastSyncSummary = summary
-                self.lastSyncAt = finishedAt
                 self.connectionState = .connected(
                     latencyMs: preflightLatencyMs,
                     checkedAt: finishedAt,
                     resolvedUrl: targetURL
                 )
                 await self.persistVerifiedHostURLIfNeeded(targetURL, cred: cred, gen: gen)
+                guard !Task.isCancelled, self.credentialGeneration == gen else { return .cancelled }
 
                 self.logs.append(
                     "Sync COMPLETE: rounds=\(summary.rounds), pull_pages=\(summary.pullPages), push_pages=\(summary.pushPages), "
@@ -1562,14 +1619,29 @@ final class AppStore: ObservableObject {
                 let msg = classifySyncError(error).userMessage
                 if self.credentialGeneration == gen {
                     self.applyConnectionFailure(error, for: cred, invalidateBonjour: true)
-                    self.lastErrorBanner = msg
                 }
                 self.logs.append("Sync FAILED: \(error.localizedDescription)")
                 return .failed(msg)
             }
         }
         self.activeSyncTask = task
-        return await task.value
+        let outcome = await task.value
+        guard credentialGeneration == gen else { return outcome }
+        let result: SyncActivity.Outcome
+        switch outcome {
+        case .succeeded(let summary): result = .lan(summary)
+        case .failed(let message):
+            result = .failed
+            lanFailure = message
+        case .cancelled: result = .cancelled
+        }
+        let target = SyncActivityStore.Target.lan(hostID: cred.hostInstanceId, peerID: cred.peerId)
+        let finished = Date()
+        lanActivity.record(result, at: finished)
+        try? await runOnStorageVoid { node in
+            try node.syncActivity.record(result, for: target, at: finished)
+        }
+        return outcome
     }
 
     // MARK: - Device-local chat model settings

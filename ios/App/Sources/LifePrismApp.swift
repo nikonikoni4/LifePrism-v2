@@ -10,7 +10,7 @@ struct LifePrismApp: App {
             RootTabView(store: store, voice: voice)
         }
         .backgroundTask(.appRefresh("com.lifeprism.app.sync")) {
-            await store.objectStorage?.poll(active: true)
+            await store.pollStorage(active: true)
             await store.scheduleStorageRefresh()
         }
     }

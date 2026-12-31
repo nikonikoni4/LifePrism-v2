@@ -1,168 +1,116 @@
+import LifePrismBootstrap
 import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var store: AppStore
+    @AppStorage("lifeprism.dictation.send") private var sendOnRelease = false
 
     private var palette: LifePrismPalette { store.palette }
+    private var sync: SyncPresentation { SyncPresentation(channel: store.activeSyncChannel, store: store) }
+
+    private var syncValue: String {
+        if store.unresolvedConflictCount > 0 { return "\(store.unresolvedConflictCount) 条日记冲突" }
+        if store.keychainWarning != nil { return "配对异常" }
+        if store.storageStatusUnavailable { return "无法读取云端连接" }
+        if store.storageStatus?.canRetryGrant == true { return "云端连接未完成" }
+        let status = sync
+        if status.phase == .disconnected { return "未连接" }
+        if status.phase.needsHelp || status.phase == .working || status.phase == .retiring { return status.phase.title }
+        return status.channel.title + " · " + status.phase.title
+    }
+
+    private var hasProblem: Bool {
+        store.unresolvedConflictCount > 0 || store.keychainWarning != nil || store.storageStatusUnavailable
+            || store.storageStatus?.canRetryGrant == true || sync.phase.needsHelp
+    }
 
     var body: some View {
-        ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
-                Text("设置")
-                    .font(.system(size: 29, weight: .bold))
-                    .foregroundColor(palette.ink)
-                    .padding(.top, 12)
-                    .padding(.horizontal, 4)
+        List {
+            Section {
+                row("设备与同步", "arrow.triangle.2.circlepath", "#366697", .settingsSync,
+                    value: syncValue, alert: hasProblem)
+                    .accessibilityIdentifier("settings.sync")
+                row("存储与媒体", "internaldrive.fill", "#4a8984", .settingsStorage)
+            } header: { heading("设备与数据") }
+            .listRowBackground(palette.card)
 
-                if let warning = store.keychainWarning {
-                    Button {
-                        store.push(.settingsSync, in: .settings)
-                    } label: {
-                        HStack(alignment: .top, spacing: 10) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(palette.warning)
-                            Text(warning)
-                                .font(.caption)
-                                .foregroundColor(palette.ink)
-                                .multilineTextAlignment(.leading)
-                        }
-                        .padding(13)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(palette.card)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .stroke(palette.warning.opacity(0.45), lineWidth: 1)
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
+            Section {
+                row("个性化", "paintbrush.fill", "#b87042", .settingsAppearance,
+                    value: store.themePreference == .auto ? "跟随时间" : store.themePreference.label)
+                row("聊天模型", "sparkles", "#7866a8", .settingsLlm)
+                row("语音转文字", "waveform", "#4a82ab", .settingsVoice,
+                    value: sendOnRelease ? "直接发送" : "先编辑")
+            } header: { heading("使用偏好") }
+            .listRowBackground(palette.card)
 
-                sectionGroup("系统与同步") {
-                    settingsRow(
-                        icon: "arrow.triangle.2.circlepath",
-                        title: "配对与同步",
-                        subtitle: store.pairedCredential.map { _ in "已配对 Windows 电脑" } ?? "尚未配对 Windows 电脑",
-                        destination: .settingsSync
-                    )
-                    Divider().padding(.leading, 56)
-                    settingsRow(
-                        icon: "internaldrive",
-                        title: "存储与媒体",
-                        subtitle: "本地 SQLite 与媒体缓存（已排除 iCloud 备份）",
-                        destination: .settingsStorage
-                    )
-                    Divider().padding(.leading, 56)
-                    settingsRow(
-                        icon: "paintbrush",
-                        title: "个性化",
-                        subtitle: "当前时段氛围：\(store.themePreference.label)",
-                        destination: .settingsAppearance
-                    )
-                }
-
-                sectionGroup("AI 服务") {
-                    settingsRow(
-                        icon: "sparkles",
-                        title: "聊天模型",
-                        subtitle: "BYOK 直连配置 · 密钥仅存本机 Keychain",
-                        destination: .settingsLlm
-                    )
-                    Divider().padding(.leading, 56)
-                    settingsRow(
-                        icon: "mic",
-                        title: "语音转文字",
-                        subtitle: "Apple Speech · 本机识别与松手设置",
-                        destination: .settingsVoice
-                    )
-                }
-
-                sectionGroup("节点与诊断") {
-                    settingsRow(
-                        icon: "terminal",
-                        title: "服务与诊断日志",
-                        subtitle: "sync_seq=\(store.currentSyncSeq) · \(store.registeredSyncTableCount) 张同步表",
-                        destination: .settingsDiagnostics
-                    )
-                }
-
-                HStack {
-                    Circle()
-                        .fill(palette.success)
-                        .frame(width: 7, height: 7)
-                    Text("数据保存在此设备")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                    Spacer()
-                    Text("iOS")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                }
-                .padding(.horizontal, 6)
-                .padding(.top, 4)
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 28)
+            Section {
+                row("诊断日志", "waveform.path.ecg", "#647585", .settingsDiagnostics)
+            }.listRowBackground(palette.card)
         }
-        .background(palette.base.ignoresSafeArea())
+        .settingsPage(palette)
+        .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.large)
     }
 
-    private func sectionGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(palette.mute)
-                .padding(.horizontal, 4)
-
-            VStack(spacing: 0) {
-                content()
-            }
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(palette.card)
-                    .shadow(color: palette.cardShadow, radius: 8, x: 0, y: 2)
-            )
-        }
+    private func heading(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.medium)).foregroundStyle(palette.mute)
     }
 
-    private func settingsRow(
-        icon: String,
-        title: String,
-        subtitle: String,
-        destination: AppDestination
-    ) -> some View {
-        Button {
-            store.push(destination, in: .settings)
-        } label: {
+    private func row(_ title: String, _ symbol: String, _ color: String, _ page: AppDestination,
+                     value: String? = nil, alert: Bool = false) -> some View {
+        NavigationLink(value: page) {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(palette.soft)
-                        .frame(width: 34, height: 34)
-                    Image(systemName: icon)
-                        .font(.system(size: 15.5, weight: .medium))
-                        .foregroundColor(palette.brand)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 15.5, weight: .medium))
-                        .foregroundColor(palette.ink)
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundColor(palette.mute)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 6)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(palette.mute.opacity(0.65))
+                Image(systemName: symbol).font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(.white).frame(width: 30, height: 30)
+                    .background(Color(lpHex: color).gradient, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityHidden(true)
+                if let value {
+                    SettingsValue(title: title, value: value, color: alert ? palette.danger : palette.mute,
+                                  valueFont: .subheadline)
+                } else { Text(title) }
+            }.frame(minHeight: 38)
+        }.settingsInsets()
+    }
+}
+
+struct SettingsValue: View {
+    let title: String
+    let value: String
+    let color: Color
+    var valueFont: Font = .body
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text(title).fixedSize()
+                Spacer(minLength: 0)
+                Text(value).font(valueFont).foregroundStyle(color).fixedSize()
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-            .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                Text(value).font(.subheadline).foregroundStyle(color).fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity, alignment: .leading)
         }
-        .buttonStyle(.plain)
+    }
+}
+
+extension View {
+    func settingsInsets() -> some View {
+        listRowInsets(EdgeInsets(top: 9, leading: 17, bottom: 9, trailing: 17))
+    }
+
+    @ViewBuilder func settingsPage(_ palette: LifePrismPalette, compactTop: Bool = false) -> some View {
+        let page = self.listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(palette.base.ignoresSafeArea())
+            .foregroundStyle(palette.ink)
+            .tint(palette.brand)
+        if #available(iOS 17, *) {
+            if compactTop {
+                page.listSectionSpacing(14).contentMargins(.top, 15, for: .scrollContent)
+            } else {
+                page.listSectionSpacing(14)
+            }
+        } else { page }
     }
 }
