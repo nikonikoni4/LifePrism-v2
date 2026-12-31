@@ -501,6 +501,7 @@
   min-height: 24px;
 }
 .cr-table {
+  container-type: inline-size;
   max-height: calc(100vh - 235px);
 }
 .cr-table thead {
@@ -612,6 +613,10 @@
   overflow: auto;
   padding: 0;
 }
+.cr-imported {
+  color: #4b635e;
+  font-weight: 500;
+}
 .cr-table table {
   width: 100%;
   font-size: 14px;
@@ -630,6 +635,40 @@
   font-weight: 500;
   color: var(--muted);
   background: #efefea;
+}
+@container (max-width: 680px) {
+  .cr-table-summary {
+    table-layout: fixed;
+  }
+  .cr-table-summary th:first-child {
+    width: 107px;
+  }
+  .cr-table-summary th:nth-child(2) {
+    width: 26%;
+  }
+  .cr-table-summary th:nth-child(3) {
+    width: 20%;
+  }
+  .cr-table .cr-table-summary :is(td, th) {
+    padding: 12px 9px;
+    white-space: normal;
+    line-height: 1.5;
+  }
+  .cr-table-summary .cr-badge {
+    flex-wrap: wrap;
+    gap: 2px 5px;
+  }
+  .cr-table-summary .cr-badge span {
+    flex: 1;
+  }
+  .cr-table-summary .cr-badge small {
+    flex-basis: 100%;
+    color: #53655d;
+  }
+  .cr-table-summary button {
+    text-align: left;
+    font-variant-numeric: tabular-nums;
+  }
 }
 .cr-table tbody tr {
   cursor: pointer;

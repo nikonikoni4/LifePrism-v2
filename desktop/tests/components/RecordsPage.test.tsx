@@ -236,4 +236,6 @@ it('keeps imported records visible and counts matching rows in each scope', asyn
   expect(screen.queryByRole('button', { name: '新建记录' })).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: '表格' }));
   expect(screen.getByText('晚间散步')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /打开步数记录/ }));
+  expect(await screen.findByRole('dialog')).toHaveTextContent('晚间散步');
 });

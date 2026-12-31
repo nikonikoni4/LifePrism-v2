@@ -523,6 +523,7 @@ export function EntryEditor({
       overlay={<MediaDropOverlay visible={intake.isDraggingFiles} variant="records" />}
       close={() => void cancel()}
     >
+      {type.source_kind === 'external' && <p className="cr-imported">外部导入 · 只读</p>}
       <div className="cr-row">
         <label>
           记录类型

@@ -273,7 +273,11 @@ describe('Computer activity', () => {
       return { items: rows, total: rows.length };
     });
     show();
+    const block = await screen.findByRole('button', { name: /11:00.*12:00.*工作.*40分钟/ });
+    expect(block.tagName).toBe('BUTTON');
+    expect(block).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(await screen.findByText('40分钟'));
+    expect(block).toHaveAttribute('aria-pressed', 'true');
     expect(screen.queryByText('删除活动')).toBeNull();
     fireEvent.click(screen.getByText('缩略图'));
     fireEvent.click(screen.getByRole('button', { name: 'Code Test 11:00:00' }));
@@ -324,7 +328,10 @@ describe('Computer activity', () => {
     show();
     fireEvent.click(screen.getByTitle('数据审核'));
     await waitFor(() => expect(requestActivity).toHaveBeenCalled());
-    fireEvent.click(await screen.findByTitle('修改并选择是否更新映射'));
+    const change = await screen.findByTitle('修改并选择是否更新映射');
+    expect(screen.getByRole('combobox', { name: 'Code Test 的主分类' })).toBeEnabled();
+    expect(screen.getByRole('combobox', { name: 'Code Test 的子分类' })).toBeEnabled();
+    fireEvent.click(change);
     fireEvent.change(screen.getByLabelText('主分类'), { target: { value: 'study' } });
     fireEvent.click(screen.getByLabelText('同步同类历史活动分类'));
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));

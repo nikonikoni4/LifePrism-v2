@@ -142,7 +142,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
               style={{
                 top: `${top}px`,
                 height: `${height}px`,
-                backgroundColor: hexToRgba(baseColor, 0.5),
+                backgroundColor: hexToRgba(baseColor, swatch.id === 'custom' ? 0.34 : 0.5),
                 borderLeft: `3px solid ${baseColor}`,
               }}
               onClick={() => onEditBlock(block)}
@@ -197,7 +197,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
                   className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: dotColor }}
                 />
-                <span className="text-[10px] font-medium text-gray-700 break-all text-center leading-[1.15] line-clamp-3 overflow-hidden">
+                <span className="text-xs font-medium text-slate-900 break-all text-center leading-tight line-clamp-3 overflow-hidden">
                   {block.content}
                 </span>
               </button>

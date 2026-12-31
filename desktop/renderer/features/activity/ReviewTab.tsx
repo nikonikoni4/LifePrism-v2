@@ -457,9 +457,11 @@ export function ReviewTab({
         (!filteredRecords.length ? (
           <div role="status" className="flex-1 grid place-content-center justify-items-center gap-3 p-6 text-slate-500">
             {mappings ? <Search size={24} /> : <Filter size={24} />}
-            <p>{mappings && !searchTerm && appTypeFilter === 'all'
-              ? '还没有分类映射'
-              : mappings ? '没有找到匹配的记录' : '没有符合筛选条件的记录。'}</p>
+            <p>{mappings
+                ? searchTerm || appTypeFilter !== 'all' ? '没有匹配的分类映射' : '还没有分类映射'
+                : searchTerm || categoryFilter || showUncategorized || focus
+                  ? '没有符合筛选条件的记录'
+                  : '这段时间暂无电脑活动'}</p>
             {(searchTerm || categoryFilter || showUncategorized || appTypeFilter !== 'all') && (
               <button type="button" className="rounded-lg px-3 py-2 text-sm text-blue-700 hover:bg-blue-50"
                 onClick={() => {
@@ -595,7 +597,8 @@ export function ReviewTab({
                           <Edit3 size={16} />
                         </button>
                         <button
-                          aria-label={`删除 ${record.app} 的${mappings ? '映射' : '记录'}`} onClick={() => handleDelete(record.id)}
+                          aria-label={`删除 ${record.app} ${record.title || ''} 的${mappings ? '映射' : '记录'}`}
+                        onClick={() => handleDelete(record.id)}
                           className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                         >
                           <Trash2 size={16} />
@@ -609,7 +612,7 @@ export function ReviewTab({
           </div>
         ) : (
           <div className="flex-1 overflow-auto lp-scrollbar-x">
-            <table className="w-full text-left border-collapse @max-[920px]:[&_td]:px-2 @max-[920px]:[&_th]:px-2">
+            <table className="activity-review-table w-full text-left border-collapse @max-[920px]:[&_td]:px-2 @max-[920px]:[&_th]:px-2">
               <thead className="bg-gray-50 sticky top-0 z-10 whitespace-nowrap">
                 <tr>
                   <th className="py-4 px-4 w-14 border-b border-gray-100">
@@ -670,10 +673,7 @@ export function ReviewTab({
                           {record.app.charAt(0).toUpperCase()}
                         </div>
                         <div>
-                          <div className="text-sm font-bold text-slate-900">{record.app}</div>
-                          <div className="text-xs text-slate-400 mt-0.5 font-medium">
-                            {formatDuration(record.duration)}
-                          </div>
+                          <div className="text-sm font-bold text-slate-900 break-all">{record.app}</div>
                         </div>
                       </div>
                     </td>
@@ -707,6 +707,7 @@ export function ReviewTab({
                       <div className="relative">
                         <select
                           className="appearance-none w-full min-w-[92px] pl-3 pr-8 py-1.5 bg-white border border-gray-200 rounded-lg text-sm font-semibold text-slate-700 focus:outline-none focus:border-blue-400 cursor-pointer hover:bg-gray-50"
+                          aria-label={`${record.app} ${record.title || ''} 的主分类`}
                           value={record.category_id || ''}
                           onChange={(e) => update(record.id, e.target.value)}
                         >
@@ -729,6 +730,7 @@ export function ReviewTab({
                       <div className="relative">
                         <select
                           className="appearance-none w-full min-w-[72px] px-3 py-1.5 bg-gray-50 border border-transparent hover:border-gray-200 rounded-lg text-sm text-slate-600 focus:outline-none focus:bg-white focus:border-blue-400 cursor-pointer"
+                          aria-label={`${record.app} ${record.title || ''} 的子分类`}
                           value={record.subcategory_id || ''}
                           onChange={(e) => update(record.id, record.category_id || '', e.target.value)}
                           disabled={!record.category_id}
@@ -747,13 +749,15 @@ export function ReviewTab({
                     <td className="py-4 px-4 text-right whitespace-nowrap">
                       <button
                         title="修改并选择是否更新映射"
+                        aria-label={`修改 ${record.app} ${record.title || ''} 的分类和映射`}
                         className="p-2 text-slate-400 hover:text-blue-500"
                         onClick={() => open(false, [record.id])}
                       >
                         <Edit3 size={16} />
                       </button>
                       <button
-                        aria-label={`删除 ${record.app} 的${mappings ? '映射' : '记录'}`} onClick={() => handleDelete(record.id)}
+                        aria-label={`删除 ${record.app} ${record.title || ''} 的${mappings ? '映射' : '记录'}`}
+                        onClick={() => handleDelete(record.id)}
                         className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                       >
                         <Trash2 size={16} />

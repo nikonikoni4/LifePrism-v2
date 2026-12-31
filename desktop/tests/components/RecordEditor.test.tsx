@@ -154,6 +154,30 @@ describe('自定义记录长文本', () => {
       }),
     );
   });
+  it('导入记录在详情中标注来源，不能编辑或删除', () => {
+    const { close, change } = setup({
+      type: { ...type, source_kind: 'external' },
+      media: [],
+      entry: {
+        id: 'imported',
+        content_md: '晚间阅读',
+        occurred_at: '2026-12-16T08:00:00.000000Z',
+        fields: { pages: 7 },
+        type_id: type.id,
+        sync_seq: 2,
+        value_snapshot: '',
+        source_kind: 'external',
+      },
+    });
+    const dialog = screen.getByRole('dialog', { name: '记录详情' });
+    expect(within(dialog).getByText('外部导入 · 只读')).toBeVisible();
+    expect(within(dialog).queryByRole('button', { name: '编辑记录' })).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: '删除记录' })).toBeNull();
+    click('返回');
+    expect(close).toHaveBeenCalledOnce();
+    expect(change).not.toHaveBeenCalled();
+  });
+
   it('详情和停用字段只能展开阅读，不能修改', () => {
     const archived = { ...type, fields: type.fields.map((f) => ({ ...f, active: false })) };
     setup({

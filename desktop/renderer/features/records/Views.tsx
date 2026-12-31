@@ -240,7 +240,7 @@ export function RecordsTable({ items, open, selected }: ViewProps & { selected?:
   );
   return (
     <div className="cr-table lp-scrollbar-x">
-      <table>
+      <table className={fields ? undefined : 'cr-table-summary'}>
         <thead>
           <tr>
             <th>发生时间</th>
@@ -263,7 +263,12 @@ export function RecordsTable({ items, open, selected }: ViewProps & { selected?:
             return (
               <tr key={entry.id} onClick={() => open(item)}>
                 <td>
-                  <button>{localTime(new Date(entry.occurred_at)).replace('T', ' ')}</button>
+                  <button
+                    type="button"
+                    aria-label={`打开${type.name}记录，${localTime(new Date(entry.occurred_at)).replace('T', ' ')}`}
+                  >
+                    {localTime(new Date(entry.occurred_at)).replace('T', ' ')}
+                  </button>
                 </td>
                 <td>
                   <Badge type={type} />

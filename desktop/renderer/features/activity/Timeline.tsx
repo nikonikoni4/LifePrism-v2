@@ -733,11 +733,12 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 {/* === 条件渲染：缩略图 OR 事件详情 === */}
                 {thumbnailConfig.enabled ? (
                   /* 缩略图视图 */
-                  <div className="absolute left-36 right-0 top-0 bottom-0 z-[1]">
+                  <div className="absolute left-36 right-0 top-0 bottom-0 z-[1]" role="group" aria-label="活动时段" aria-description="使用上下方向键切换时段">
                     {thumbnailData.map((block) => (
                       <ThumbnailBlock
                         key={block.start_hour}
                         blockData={block}
+                        interval={`${formatTime(block.start_hour)} 至 ${formatTime(block.end_hour)}`}
                         height={HOUR_HEIGHT * thumbnailConfig.hourGranularity}
                         maxCategories={thumbnailConfig.maxCategories}
                         isSelected={selectedTimeRange?.startHour === block.start_hour}

@@ -44,3 +44,73 @@
     transform: translateY(0);
   }
 }
+
+/* Extremely short or narrow segments still expose full details on hover and in the button name. */
+.activity-space .activity-segment {
+  container: segment / size;
+  color: #132238;
+}
+.activity-space .activity-segment-label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  padding: 0 3px;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.activity-space .activity-segment-label > * {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.activity-space .activity-segment-label > strong {
+  font-size: 13px;
+}
+@container segment (width < 42px) or (height < 18px) {
+  .activity-space .activity-segment-label { display: none; }
+}
+@container segment (width < 69px) or (height < 36px) {
+  .activity-space .activity-segment-label > span { display: none; }
+}
+@container segment (height < 54px) {
+  .activity-space .activity-segment-label > span:last-child { display: none; }
+}
+
+/* Keep both classification controls and the row actions within reach in a narrow window. */
+@container (max-width: 760px) {
+  .activity-review-table,
+  .activity-review-table thead,
+  .activity-review-table tbody {
+    display: block;
+  }
+  .activity-review-table tr {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) minmax(0, 1.15fr) minmax(85px, .7fr) minmax(102px, 1fr);
+    align-items: center;
+    padding: 6px 8px;
+    border-bottom: 1px solid #e5e7eb;
+  }
+  .activity-review-table tr > :is(th, td) {
+    width: auto;
+    min-width: 0;
+    padding-block: 7px;
+    border-bottom: 0;
+  }
+  .activity-review-table thead th:nth-child(n+6) {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+  }
+  .activity-review-table td:nth-child(3) > div {
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .activity-review-table td:nth-child(6) { grid-column: 2; }
+  .activity-review-table td:last-child { grid-column: 4 / -1; }
+  .activity-review-table td select { min-width: 0; }
+}
