@@ -1,0 +1,15 @@
+{
+  "id": "preview.1",
+  "order": 10,
+  "title": "图文预览",
+  "category": "开发示例",
+  "slots": [
+    "intro",
+    "page:report.view"
+  ],
+  "text": "这里预留一段简短介绍。图片和文案均为测试占位。",
+  "media": {
+    "file": "placeholder.png",
+    "alt": "开发占位图形"
+  }
+}

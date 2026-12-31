@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { PageComponentProps } from '@renderer/shared/navigation';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
+import { HelpButton, useHasHelp } from '@renderer/shared/help/Help';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Providers } from './Providers';
 import { DeveloperCenter } from './DeveloperCenter';
@@ -144,6 +145,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
       </button>
     );
   };
+  const showIntro = useHasHelp('intro') && '功能介绍 帮助 导览 复看'.includes(search.trim());
   const ready = status.state === 'ready';
   return (
     <div className={'lp-settings ' + (compact ? 'compact' : '')}>
@@ -198,9 +200,10 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
               </div>
             ) : null;
           })}
-          {!entries.length && <div className="group">没有匹配的设置</div>}
+          {!entries.length && !showIntro && <div className="group">没有匹配的设置</div>}
         </nav>
         <div className="asideFoot">
+          {showIntro && <HelpButton slot="intro" className="nav" />}
           {entries.includes('developer') && item('developer')}
           {entries.includes('status') && item('status')}
           <div className="service">

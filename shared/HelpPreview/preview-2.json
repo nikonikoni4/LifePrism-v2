@@ -1,0 +1,11 @@
+{
+  "id": "preview.2",
+  "order": 20,
+  "title": "纯文字预览",
+  "category": "开发示例",
+  "slots": [
+    "intro",
+    "page:report.view"
+  ],
+  "text": "没有媒体时，卡片只显示标题与说明。此处为测试占位。"
+}

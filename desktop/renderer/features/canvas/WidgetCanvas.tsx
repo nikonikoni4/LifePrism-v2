@@ -23,6 +23,7 @@ import {
   type CardContent,
 } from '@renderer/shared/widgets';
 import type { PageNavContext } from '@renderer/shared/navigation';
+import { HelpButton } from '@renderer/shared/help/Help';
 import { homeAdapter } from '@renderer/platform/homeAdapter';
 import { registerQuitFlushHandler } from '@renderer/platform/quitFlushRegistry';
 import { Loading } from '@renderer/shared/ui/Summary';
@@ -203,6 +204,7 @@ export function WidgetCanvas({
       <header className="lp-hero">
         {header(!!draft)}
         <div className="lp-actions">
+          {!draft && <HelpButton slot={view === 'home' ? 'page:home.canvas' : 'page:report.view'} />}
           {draft ? (
             <>
               <button className="lp-pill" aria-expanded={library} onClick={() => setLibrary(!library)}>

@@ -3,7 +3,7 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'electron-vite';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   main: {
     build: {
       rollupOptions: {
@@ -39,6 +39,7 @@ export default defineConfig({
       alias: {
         '@bridge': resolve(__dirname, 'bridge'),
         '@renderer': resolve(__dirname, 'renderer'),
+        '@help-content': resolve(__dirname, '..', 'shared', mode === 'help-preview' ? 'HelpPreview' : 'HelpContent'),
       },
     },
     build: {
@@ -49,4 +50,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

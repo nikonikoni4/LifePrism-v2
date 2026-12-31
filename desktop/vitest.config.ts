@@ -8,6 +8,7 @@ export default defineConfig({
     alias: {
       '@bridge': resolve(__dirname, 'bridge'),
       '@renderer': resolve(__dirname, 'renderer'),
+      '@help-content': resolve(__dirname, '..', 'shared', 'HelpContent'),
     },
   },
   test: {

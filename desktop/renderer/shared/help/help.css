@@ -1,0 +1,101 @@
+.lp-help-question {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 50%;
+  color: var(--lp-accent);
+  background: var(--lp-surface);
+  cursor: pointer;
+}
+.lp-help-question:hover { background: var(--lp-surface-muted); }
+.lp-help {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(912px, 94vw);
+  max-height: 92vh;
+  padding: 0;
+  border: 1px solid var(--lp-border);
+  border-radius: 22px;
+  background: var(--lp-surface);
+  color: var(--lp-fg);
+  box-shadow: 0 24px 88px #0f25363d;
+  overflow: hidden;
+}
+.lp-help[open] { display: flex; flex-direction: column; }
+.lp-help::backdrop { background: #12293c61; backdrop-filter: blur(5px); }
+.lp-help header, .lp-help footer, .lp-help h2, .lp-help label, .lp-help-step, .lp-help button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.lp-help header, .lp-help footer { flex: none; padding: 15px 24px; }
+.lp-help header { justify-content: space-between; border-bottom: 1px solid var(--lp-border); }
+.lp-help h2 { font-size: 18px; font-weight: 650; }
+.lp-help h2 svg, .lp-help-copy > span { color: var(--lp-accent); }
+.lp-help button {
+  min-height: 36px;
+  min-width: 36px;
+  justify-content: center;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.lp-help button:disabled { cursor: default; opacity: .35; }
+.lp-help button:hover:enabled { background: var(--lp-surface-muted); }
+.lp-help button:focus-visible, .lp-help input:focus-visible { outline: 2px solid var(--lp-accent); outline-offset: 2px; }
+.lp-help-layout { display: flex; min-height: 0; }
+.lp-help nav {
+  width: 25%;
+  flex: none;
+  padding: 22px 14px;
+  background: #f6f8fa;
+  border-right: 1px solid var(--lp-border);
+  overflow: auto;
+}
+.lp-help nav button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 14px;
+  padding: 14px;
+  margin-bottom: 5px;
+  overflow-wrap: anywhere;
+  gap: 13px;
+  line-height: 1.55;
+}
+.lp-help nav button span { font-size: 12px; color: var(--lp-fg-muted); font-variant-numeric: tabular-nums; }
+.lp-help nav button[aria-current], .lp-help nav button[aria-current]:hover {
+  color: #1e4d87;
+  background: #e1ecfa;
+  font-weight: 650;
+}
+.lp-help article {
+  flex: 1;
+  min-width: 0;
+  height: min(490px, 62vh);
+  overflow: auto;
+  padding: 26px 30px;
+}
+.lp-help-media { height: min(320px, 36vh); display: grid; place-items: center; overflow: hidden; border-radius: 15px; background: var(--lp-surface-muted); }
+.lp-help-media > * { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
+.lp-help-copy { overflow-wrap: anywhere; margin: 20px 0 0; }
+.lp-help-copy:only-child { margin: 0; padding: 10% 6%; }
+.lp-help-copy > span { font-size: 13px; font-weight: 600; }
+.lp-help h3 { font-size: 26px; line-height: 1.4; font-weight: 650; margin: 5px 0 9px; }
+.lp-help p { font-size: 15px; line-height: 1.8; white-space: pre-line; color: var(--lp-fg-muted); }
+.lp-help footer { gap: 18px; min-height: 70px; justify-content: flex-end; border-top: 1px solid var(--lp-border); color: var(--lp-fg-muted); font-size: 14px; }
+.lp-help label { margin-right: auto; cursor: pointer; }
+.lp-help input { accent-color: var(--lp-accent); width: 16px; height: 16px; }
+.lp-help-step { font-variant-numeric: tabular-nums; }
+.lp-help .lp-help-done { padding: 0 24px; background: var(--lp-accent); color: white; font-weight: 600; }
+.lp-help .lp-help-done:hover:enabled { background: #174383; }
+.lp-help .lp-help-play { background: var(--lp-surface-muted); padding: 12px 20px; }
+@media (max-width: 720px) {
+  .lp-help-layout { flex-direction: column; }
+  .lp-help nav { display: flex; width: 100%; padding: 8px; flex-wrap: wrap; max-height: 17vh; }
+  .lp-help nav button { width: auto; padding: 8px; }
+  .lp-help footer { flex-wrap: wrap; gap: 6px; padding: 10px; }
+  .lp-help article { padding: 16px; }
+}

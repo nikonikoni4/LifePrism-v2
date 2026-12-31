@@ -9,6 +9,7 @@ import {
 import { windowAdapter } from '@renderer/platform/windowAdapter';
 import { WidgetRegistry } from '@renderer/shared/widgets';
 import type { PageNavContext } from '@renderer/shared/navigation';
+import { HelpWelcome } from '@renderer/shared/help/Help';
 import { ErrorBoundary } from '@renderer/shared/ui/ErrorBoundary';
 import { appCatalog } from './catalog';
 import { ChatFrame } from './ChatFrame';
@@ -152,6 +153,7 @@ export const AppShell: React.FC = () => {
         return allowed;
       }}
     >
+      <HelpWelcome ready={status.state === 'ready' && activeVisit.target.targetId === 'home.canvas'} />
       {/* Non-blocking local backend status banner when starting / degraded */}
       {status.state !== 'ready' && (
         <div

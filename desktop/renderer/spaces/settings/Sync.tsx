@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { Results } from '@bridge/settings';
+import { HelpButton } from '@renderer/shared/help/Help';
 import { requestSettings } from '@renderer/platform/settingsAdapter';
 import { Panel, Row, Switch, Load, Modal, message } from './parts';
 import type { ShellProps } from './System';
@@ -148,6 +149,7 @@ export function Sync({ shell, update, busy }: ShellProps) {
           <p>用 iPhone 扫描二维码即可完成局域网配对与加密同步。</p>
         </div>
         <div className="flex">
+          <HelpButton slot="setting:sync" />
           {notice?.action ? (
             <button disabled={loading || busy} onClick={() => void handleCancelSync()}>
               <XCircle />

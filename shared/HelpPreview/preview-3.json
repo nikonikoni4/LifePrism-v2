@@ -1,0 +1,11 @@
+{
+  "id": "preview.3",
+  "order": 30,
+  "title": "配置说明预览",
+  "category": "开发示例",
+  "slots": [
+    "intro",
+    "setting:sync"
+  ],
+  "text": "这里预留配置项的简短说明。此处为测试占位。"
+}
