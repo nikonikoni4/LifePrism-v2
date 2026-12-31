@@ -298,6 +298,11 @@ class S3Service:
             if receipt.backup_dir_rel_path != b.backup_id:
                 raise ValidationError("Invalid receipt")
             a.safety_backup.restore(receipt, root / ("restored-" + b.backup_id))
+        elif action == "sync":
+            # Manual attempts may bypass backoff, but only success clears it.
+            with self.engine() as engine:
+                report = engine.sync_once()
+                a.auto_sync.succeeded(pushed=report.publish is not None)
         else:
             a.auto_sync.reset()
             password = b.passphrase.get_secret_value() or None
@@ -325,8 +330,6 @@ class S3Service:
                         read_only_restore_only=True,
                         pre_merge_receipt=None if empty else self.backup(),
                     )
-                elif action == "sync":
-                    engine.sync_once()
                 elif action == "backup-verify":
                     engine.verify_backup_completeness()
                 elif action == "snapshot":

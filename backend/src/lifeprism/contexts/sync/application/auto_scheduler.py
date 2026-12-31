@@ -50,9 +50,13 @@ class AutoSyncScheduler:
         except Exception as exc:
             self.failed(exc)
             return
+        self.succeeded(pushed=push)
+
+    def succeeded(self, *, pushed: bool) -> None:
+        """Start fresh timing windows after either an automatic or a manual cycle."""
         self.reset()
-        self.pull_at = now + 600
-        if push:
+        self.pull_at = self.clock() + 600
+        if pushed:
             self.first = self.activity_at = None
 
     def failed(self, exc: Exception) -> None:
