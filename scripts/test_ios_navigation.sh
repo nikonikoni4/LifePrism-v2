@@ -16,7 +16,15 @@ xcrun simctl boot "$device"
 mkdir -p build
 result="build/Navigation.xcresult"
 if [[ -e "$result" ]]; then result="build/Navigation-$$.xcresult"; fi
-xcodebuild test -project LifePrism.xcodeproj -scheme NavigationTests \
+selection=()
+if [[ "${STORAGE_PREVIEW:-0}" == "1" ]]; then
+    selection=(-only-testing:LifePrismUITests/StorageInvitationTests)
+    xcrun simctl bootstatus "$device" -b
+    xcrun simctl io "$device" recordVideo build/Invitation.mov &
+    recorder=$!
+    trap 'kill -INT "$recorder" 2>/dev/null || true; wait "$recorder" || true; xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device"' EXIT
+fi
+xcodebuild test "${selection[@]}" -project LifePrism.xcodeproj -scheme NavigationTests \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
     -derivedDataPath build/NavigationDerivedData -resultBundlePath "$result"
 xcrun xcresulttool get test-results summary --path "$result" | python3 -c '

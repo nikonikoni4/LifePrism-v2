@@ -40,6 +40,19 @@ jobs:
           xcodegen generate
       - name: Run navigation tests on a fresh simulator
         run: bash scripts/test_ios_navigation.sh
+        env:
+          STORAGE_PREVIEW: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/s3-object-storage-sync' && '1' || '0' }}
+      - name: Export invitation preview
+        if: always() && github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/s3-object-storage-sync'
+        run: xcrun xcresulttool export attachments --path ios/build/Navigation.xcresult --output-path ios/build/Invitation
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch' && github.ref_name == 'feat/s3-object-storage-sync'
+        with:
+          name: StorageInvitation
+          path: |
+            ios/build/Invitation/
+            ios/build/Invitation.mov
+          retention-days: 7
       - name: Keep test diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
