@@ -334,7 +334,7 @@ final class S3SigV4AndClientTests: XCTestCase {
 
 #if canImport(Darwin)
 /// Minimal multi-threaded loopback HTTP/1.1 FakeS3 server for deterministic Swift client tests.
-private final class LoopbackFakeS3Server: @unchecked Sendable {
+final class LoopbackFakeS3Server: @unchecked Sendable {
     let bucket: String
     private let listenFd: Int32
     let port: UInt16
@@ -352,6 +352,11 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
     var completeMp200XmlError = false
     var rangeReturnFull200 = false
     var omitGetLength = false
+    private var rejectedOffset: Int?
+    var deniedRangeStart: Int? {
+        get { lock.withLock { rejectedOffset } }
+        set { lock.withLock { rejectedOffset = newValue } }
+    }
     var stallPagination = false
     var redirectKeys: Set<String> = []
     var xxeKeys: Set<String> = []
@@ -621,6 +626,9 @@ private final class LoopbackFakeS3Server: @unchecked Sendable {
                 if rangeReturnFull200 { return (200, ["ETag": etag], data) }
                 let spec = rng.replacingOccurrences(of: "bytes=", with: "").split(separator: "-")
                 let s = Int(spec[0])!, e = Int(spec[1])!
+                if deniedRangeStart == s {
+                    return (403, ["Content-Type": "application/xml"], xmlError("AccessDenied"))
+                }
                 let slice = data.subdata(in: s..<(e + 1))
                 return (206, ["ETag": etag, "Content-Range": "bytes \(s)-\(e)/\(data.count)"], slice)
             }

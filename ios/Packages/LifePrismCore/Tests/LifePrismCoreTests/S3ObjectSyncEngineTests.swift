@@ -279,7 +279,7 @@ final class S3ObjectSyncEngineTests: XCTestCase {
     }
 
     func registerMobileSlotInRoster(
-        store: InMemoryS3Store,
+        store: any AppendOnlyObjectStorePort,
         winContainer: AppContainer,
         mobileContainer: AppContainer,
         mobileSlotId: String
@@ -288,7 +288,9 @@ final class S3ObjectSyncEngineTests: XCTestCase {
         let vaultId = try XCTUnwrap(winState.vaultId)
         let winKeys = try XCTUnwrap(try winContainer.s3KeyStore.load(keyRef: try XCTUnwrap(winState.keyRef)))
         let crypto = winContainer.s3Crypto
-        let bytes = try XCTUnwrap(store.rawGet(relKey: "vault.json")?.body)
+        let header = try await store.getObject(relKey: "vault.json", ifNoneMatch: nil, ifMatch: nil,
+                                               byteRange: nil, maxBytes: S3WalConstants.controlMaxGetBytes)
+        let bytes = try XCTUnwrap(header?.body)
         var unlocked = try crypto.unwrapVaultKeys(header: VaultHeader.fromBytes(bytes), rk16B: Data(repeating: 7, count: 16), passphrase: nil)
         defer { unlocked.wipeAdminSeed() }
         let (mobSeed, mobPub) = try crypto.generateEd25519Keypair()
@@ -330,7 +332,8 @@ final class S3ObjectSyncEngineTests: XCTestCase {
             activePrimarySlotId: prevRoster.activePrimarySlotId,
             devices: prevRoster.devices + [mobEntry]
         )
-        let curHeadEtag = try XCTUnwrap(store.rawGet(relKey: S3CryptoConstants.deviceRosterRelKey)?.etag)
+        let rosterHead = try await store.headObject(relKey: S3CryptoConstants.deviceRosterRelKey)
+        let curHeadEtag = try XCTUnwrap(rosterHead?.etag)
         _ = try await S3TrustVerifier.publishRosterUpdateSafely(
             store: store,
             currentVerified: prevVerified,
@@ -460,6 +463,56 @@ final class S3ObjectSyncEngineTests: XCTestCase {
             XCTAssertFalse(joined.readOnlyRestoreOnly)
         }
     }
+
+    #if canImport(Darwin)
+    func testBoundPhoneResumesEncryptedAttachmentThroughHTTP() async throws {
+        let server = try LoopbackFakeS3Server(bucket: "lifeprism-test")
+        defer { server.stop() }
+        let cfg = try S3Config(endpoint: server.endpoint, region: "us-east-1", bucket: server.bucket,
+                               prefix: "vault", allowInsecureLoopbackHTTP: true)
+        let creds = try S3Credentials(accessKeyId: "AK1", secretAccessKey: "SK1")
+        let store = try S3Client(config: cfg, credentials: creds)
+        defer { store.close() }
+        let (win, _) = try makeNode(prefix: "win", role: .windowsPrimary, name: "Desktop")
+        let (mob, _) = try makeNode(prefix: "ios", role: .mobileClient, name: "Phone")
+        let primary = win.buildObjectSyncEngine(store: store)
+        _ = try primary.configureBucket(cfg, localRole: .windowsPrimary)
+        _ = try await primary.probeAndRecordCapabilities(config: cfg)
+        _ = try await primary.initVault(rk16B: Data(repeating: 7, count: 16), mKib: 16384, t: 1, p: 1)
+        let slot = "00000000000000000000000000000002"
+        let grant = try await registerMobileSlotInRoster(store: store, winContainer: win,
+                                                         mobileContainer: mob, mobileSlotId: slot)
+        let phone = mob.buildObjectSyncEngine(store: store)
+        _ = try phone.configureBucket(cfg, localRole: .mobileClient)
+        _ = try await phone.probeAndRecordCapabilities(config: cfg)
+        let bound = try await phone.joinExistingVault(localRole: .mobileClient, localSlotId: slot,
+            deviceSeed32B: grant.mobileSeed, preUnwrappedRdk32B: grant.rdk, expectedAdminPubkey32B: grant.adminPub)
+
+        let date = "2026-12-30"
+        _ = try win.diary.saveDiary(date: date, contentMd: "HTTP media", expected: .absent(instanceId: win.instanceId))
+        let step = Int(S3WalConstants.downloadRangeStepBytes)
+        let attachment = try win.media.attachBytes(ownerType: "diary", ownerId: date,
+            data: Data(repeating: 0x42, count: step), mediaKind: .image, ext: "jpg", mimeType: "image/jpeg")
+        _ = try await primary.publishLocalChanges()
+
+        // Refuse only the 64-byte tail. Metadata and the first range must survive.
+        server.deniedRangeStart = step
+        do {
+            _ = try await phone.syncOnce()
+            XCTFail("Expected a rejected final range")
+        } catch let error as SyncCoreError { XCTAssertEqual(error.code, "S3_ACCESS_DENIED") }
+        XCTAssertEqual(try mob.s3StateStore.getState()?.vaultId, bound.vaultId)
+        XCTAssertEqual(try mob.diary.getDiary(date: date)?.contentMd, "HTTP media")
+        XCTAssertFalse(try mob.mediaBlobs.hasVerified(attachment.sha256, expectedSize: attachment.sizeBytes))
+
+        // Replaying the first range is forbidden so a full restart cannot pass.
+        server.deniedRangeStart = 0
+        let resumed = try await phone.syncOnce()
+        XCTAssertEqual(resumed.pull.blobsInstalled, 1)
+        XCTAssertTrue(try mob.mediaBlobs.hasVerified(attachment.sha256, expectedSize: attachment.sizeBytes))
+        XCTAssertEqual(try mob.s3StateStore.getState()?.localSlotId, slot)
+    }
+    #endif
 
     func testBidirectionalSyncDualPartitionBlobsMobileTypeCreationAndCertifyBackup() async throws {
         let store = InMemoryS3Store()

@@ -222,6 +222,7 @@ private final class S3TlsSessionDelegate: NSObject, URLSessionDataDelegate, URLS
     private let nowProvider: @Sendable () -> Date
 
     private final class TaskEntry {
+        let isHead: Bool
         let isControlRequest: Bool
         let expectedRangeStatus206: Bool
         let maxStreamBytes: Int64?
@@ -233,12 +234,26 @@ private final class S3TlsSessionDelegate: NSObject, URLSessionDataDelegate, URLS
         var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
         var cancelledByCaller = false
 
+        // A short final range may be only a few bytes. An XML error describes
+        // the request, so it uses the control limit and never enters the blob sink.
+        var usesControlBody: Bool {
+            isControlRequest || (response?.statusCode ?? 200) >= 300
+        }
+
+        func sizeError(for byteCount: Int64) -> SyncCoreError? {
+            let limit = usesControlBody ? Int64(S3CryptoConstants.maxControlBodyBytes) : maxStreamBytes
+            guard let limit, byteCount > limit else { return nil }
+            return .dataIntegrity(code: "S3_RESPONSE_TOO_LARGE", detail: "S3 response body exceeds \(limit) bytes")
+        }
+
         init(
+            isHead: Bool,
             isControlRequest: Bool,
             expectedRangeStatus206: Bool,
             maxStreamBytes: Int64?,
             streamSink: BinaryWriterPort?
         ) {
+            self.isHead = isHead
             self.isControlRequest = isControlRequest
             self.expectedRangeStatus206 = expectedRangeStatus206
             self.maxStreamBytes = maxStreamBytes
@@ -298,6 +313,7 @@ private final class S3TlsSessionDelegate: NSObject, URLSessionDataDelegate, URLS
     ) async throws -> (Data, HTTPURLResponse) {
         let task = session.dataTask(with: request)
         let entry = TaskEntry(
+            isHead: request.httpMethod == "HEAD",
             isControlRequest: isControlRequest,
             expectedRangeStatus206: expectedRangeStatus206,
             maxStreamBytes: maxStreamBytes,
@@ -330,12 +346,16 @@ private final class S3TlsSessionDelegate: NSObject, URLSessionDataDelegate, URLS
             return
         }
         lock.lock()
-        let entry = entries[dataTask.taskIdentifier]
-        entry?.response = http
+        guard let entry = entries[dataTask.taskIdentifier] else {
+            lock.unlock()
+            completionHandler(.cancel)
+            return
+        }
+        entry.response = http
         // Reject full-object HTTP 200 on Range GET immediately before buffering body bytes!
         // Non-200 error codes (412, 404, 409, 304, 5xx) pass through to classifyError untouched.
-        if entry?.expectedRangeStatus206 == true && http.statusCode == 200 {
-            entry?.overflowError = SyncCoreError.network(
+        if entry.expectedRangeStatus206 && http.statusCode == 200 {
+            entry.overflowError = SyncCoreError.network(
                 statusCode: 200,
                 code: "S3_RANGE_UNSUPPORTED",
                 detail: "Range GET expected 206, got 200; stream cancelled before buffering"
@@ -344,22 +364,11 @@ private final class S3TlsSessionDelegate: NSObject, URLSessionDataDelegate, URLS
             completionHandler(.cancel)
             return
         }
-        let enforceControlCap = (entry?.isControlRequest ?? true) || http.statusCode >= 300
-        let expectedLen = response.expectedContentLength
-        if enforceControlCap && expectedLen > Int64(S3CryptoConstants.maxControlBodyBytes) {
-            entry?.overflowError = SyncCoreError.dataIntegrity(
-                code: "S3_RESPONSE_TOO_LARGE",
-                detail: "S3 control/error response declared length \(expectedLen) exceeds 4 MiB"
-            )
-            lock.unlock()
-            completionHandler(.cancel)
-            return
-        }
-        if let maxB = entry?.maxStreamBytes, expectedLen > maxB {
-            entry?.overflowError = SyncCoreError.dataIntegrity(
-                code: "S3_RESPONSE_TOO_LARGE",
-                detail: "S3 streamed body declared length exceeds maxBytes \(maxB)"
-            )
+        // On HEAD and 304, Content-Length describes the selected representation
+        // (RFC 9110 §8.6). Only a GET with a body transfers those bytes.
+        if !entry.isHead, http.statusCode != 304,
+           let error = entry.sizeError(for: response.expectedContentLength) {
+            entry.overflowError = error
             lock.unlock()
             completionHandler(.cancel)
             return
@@ -374,28 +383,14 @@ private final class S3TlsSessionDelegate: NSObject, URLSessionDataDelegate, URLS
             lock.unlock()
             return
         }
-        let status = entry.response?.statusCode ?? 200
-        let enforceControlCap = entry.isControlRequest || status >= 300
         entry.totalBytes += Int64(data.count)
-        if enforceControlCap && entry.totalBytes > Int64(S3CryptoConstants.maxControlBodyBytes) {
-            entry.overflowError = SyncCoreError.dataIntegrity(
-                code: "S3_RESPONSE_TOO_LARGE",
-                detail: "S3 control/error body exceeded 4 MiB during stream read"
-            )
+        if let error = entry.sizeError(for: entry.totalBytes) {
+            entry.overflowError = error
             lock.unlock()
             dataTask.cancel()
             return
         }
-        if let maxB = entry.maxStreamBytes, entry.totalBytes > maxB {
-            entry.overflowError = SyncCoreError.dataIntegrity(
-                code: "S3_RESPONSE_TOO_LARGE",
-                detail: "S3 streamed body exceeded maxBytes \(maxB)"
-            )
-            lock.unlock()
-            dataTask.cancel()
-            return
-        }
-        if !enforceControlCap, let sink = entry.streamSink {
+        if !entry.usesControlBody, let sink = entry.streamSink {
             lock.unlock()
             do {
                 try sink.write(data)
