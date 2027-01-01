@@ -33,6 +33,7 @@ struct TimeBlockEditorSheet: View {
 
     @ObservedObject var store: AppStore
     let mode: TimeBlockEditorMode
+    private let showsDates: Bool
     let onSaved: (String) -> Void
     let onDismiss: () -> Void
 
@@ -49,15 +50,30 @@ struct TimeBlockEditorSheet: View {
     @State private var confirmClose = false
     @State private var initial: Draft?
 
-    private struct Draft: Equatable {
-        let content: String
-        let start: Int
-        let end: Int
-        let color: String
+    private struct Endpoint: Equatable {
+        let day: String
+        let seconds: Int
+
+        func timestamp(initial: Endpoint?, original: String?) -> String? {
+            // A time picker cannot round-trip fractional seconds or a repeated local hour.
+            if self == initial, let original { return original }
+            return daySecondsToUtcIso(dateString: day, secondsOfDay: seconds)
+        }
     }
 
+    private struct Draft: Equatable {
+        let content: String
+        let start: Endpoint
+        let end: Endpoint
+        let color: String
+    }
     private var draft: Draft {
-        Draft(content: content, start: startTotalSeconds, end: endTotalSeconds, color: selectedColorHex)
+        Draft(
+            content: content,
+            start: Endpoint(day: DateFormatters.localDateString(from: startDate), seconds: startTotalSeconds),
+            end: Endpoint(day: DateFormatters.localDateString(from: endDate), seconds: endTotalSeconds),
+            color: selectedColorHex
+        )
     }
     private var hasChanges: Bool { initial.map { $0 != draft } ?? false }
     @State private var isSubmitting = false
@@ -89,6 +105,7 @@ struct TimeBlockEditorSheet: View {
 
         switch mode {
         case .create(let day, let sMin, let eMin, let eSec):
+            showsDates = false
             let clampedStart = max(0, min(1439, sMin))
             let clampedEnd = max(0, min(1440, eMin))
             let isMidnight = clampedEnd >= 1440
@@ -101,51 +118,21 @@ struct TimeBlockEditorSheet: View {
             _selectedColorHex = State(initialValue: TimeBlockSwatch.palette[0].fillHex)
 
         case .edit(let day, let block):
-            let bounds = try? localDayUtcBounds(dateString: day)
-            let dayStartUs = bounds.flatMap { try? parseUtcMicros($0.startUtc) }
-            let dayEndUs = bounds.flatMap { try? parseUtcMicros($0.endUtc) }
-            let sUs = try? parseUtcMicros(block.startedAt)
-            let eUs = try? parseUtcMicros(block.endedAt)
-
-            let startClipped = (sUs != nil && dayStartUs != nil && sUs! <= dayStartUs!)
-            let startMinutes: Int = {
-                if startClipped { return 0 }
-                if let d = DateFormatters.utcMicrosToLocalDate(block.startedAt) {
-                    return TimeFormatting.minutesOfDay(from: d)
-                }
-                return 9 * 60
-            }()
-            let startSec: Int = {
-                if startClipped { return 0 }
-                if let d = DateFormatters.utcMicrosToLocalDate(block.startedAt) {
-                    return TimeFormatting.secondsComponent(from: d)
-                }
-                return 0
-            }()
-            let isEnd24: Bool = {
-                if let e = eUs, let de = dayEndUs, e >= de { return true }
-                return false
-            }()
-            let endMinutes: Int = {
-                if isEnd24 { return 1439 }
-                if let d = DateFormatters.utcMicrosToLocalDate(block.endedAt) {
-                    return TimeFormatting.minutesOfDay(from: d)
-                }
-                return 10 * 60
-            }()
-            let endSec: Int = {
-                if isEnd24 { return 0 }
-                if let d = DateFormatters.utcMicrosToLocalDate(block.endedAt) {
-                    return TimeFormatting.secondsComponent(from: d)
-                }
-                return 0
-            }()
-
+            // The card is clipped to one day. The editor works on the whole saved interval.
+            let start = DateFormatters.utcMicrosToLocalDate(block.startedAt)
+                ?? TimeFormatting.localDateForDayMinutes(dateString: day, minutes: 9 * 60)
+            let end = DateFormatters.utcMicrosToLocalDate(block.endedAt)
+                ?? TimeFormatting.localDateForDayMinutes(dateString: day, minutes: 10 * 60)
+            let startDay = DateFormatters.localDateString(from: start)
+            let endOfDay = try? localDayUtcBounds(dateString: startDay).endUtc
+            let isEnd24 = block.endedAt == endOfDay
+            showsDates = !isEnd24 && startDay != DateFormatters.localDateString(from: end)
             _content = State(initialValue: block.content)
-            _startDate = State(initialValue: TimeFormatting.localDateForDayMinutes(dateString: day, minutes: startMinutes))
-            _endDate = State(initialValue: TimeFormatting.localDateForDayMinutes(dateString: day, minutes: endMinutes))
-            _startSecond = State(initialValue: startSec)
-            _endSecond = State(initialValue: endSec)
+            _startDate = State(initialValue: start)
+            _endDate = State(initialValue: isEnd24
+                ? TimeFormatting.localDateForDayMinutes(dateString: startDay, minutes: 1439) : end)
+            _startSecond = State(initialValue: TimeFormatting.secondsComponent(from: start))
+            _endSecond = State(initialValue: isEnd24 ? 0 : TimeFormatting.secondsComponent(from: end))
             _endIsMidnight24 = State(initialValue: isEnd24)
             _selectedColorHex = State(initialValue: block.color.lowercased())
         }
@@ -167,16 +154,14 @@ struct TimeBlockEditorSheet: View {
         endIsMidnight24 ? 86_400 : (endMinutes * 60 + endSecond)
     }
 
-    private var isTimeRangeValid: Bool {
-        endTotalSeconds > startTotalSeconds
-    }
-
-    private var durationLabel: String {
-        let diff = endTotalSeconds - startTotalSeconds
-        if diff > 0 {
-            return TimeFormatting.durationChinese(Double(diff))
-        }
-        return "时间无效"
+    private var timeRange: (start: String, end: String, duration: Double)? {
+        let current = draft
+        guard let start = current.start.timestamp(initial: initial?.start, original: editingBlock?.startedAt),
+              let end = current.end.timestamp(initial: initial?.end, original: editingBlock?.endedAt),
+              let startUs = try? parseUtcMicros(start),
+              let endUs = try? parseUtcMicros(end), endUs > startUs
+        else { return nil }
+        return (start, end, Double(endUs - startUs) / 1_000_000)
     }
 
     private var selectedSwatch: TimeBlockSwatch {
@@ -335,20 +320,20 @@ struct TimeBlockEditorSheet: View {
     private var timeSection: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("时间（\(mode.dateString)）")
+                Text(showsDates ? "时间" : "时间（\(mode.dateString)）")
                     .font(.system(size: 13.5, weight: .semibold))
                     .foregroundColor(palette.ink)
                 Spacer()
-                Text(durationLabel)
+                Text(timeRange.map { TimeFormatting.durationChinese($0.duration) } ?? "结束时间应晚于开始")
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundColor(isTimeRangeValid ? palette.brand : palette.danger)
+                    .foregroundColor(timeRange != nil ? palette.brand : palette.danger)
                     .monospacedDigit()
             }
 
             // Unified single-surface time range bar
             HStack(spacing: 0) {
                 timeSlotButton(
-                    caption: "开始",
+                    caption: showsDates ? "开始 · \(draft.start.day)" : "开始",
                     clockText: TimeFormatting.clockHHMM(minutes: Double(startMinutes)),
                     isActive: activeTimeField == .start
                 ) {
@@ -364,7 +349,7 @@ struct TimeBlockEditorSheet: View {
                     .padding(.horizontal, 6)
 
                 timeSlotButton(
-                    caption: "结束",
+                    caption: showsDates ? "结束 · \(draft.end.day)" : "结束",
                     clockText: TimeFormatting.clockHHMM(minutes: Double(endMinutes)),
                     isActive: activeTimeField == .end
                 ) {
@@ -407,8 +392,11 @@ struct TimeBlockEditorSheet: View {
                                         Capsule(style: .continuous)
                                             .fill(endIsMidnight24 ? palette.brand : palette.soft)
                                     )
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(endIsMidnight24 ? .isSelected : [])
                         }
                         Button {
                             withAnimation(.easeInOut(duration: 0.18)) {
@@ -419,12 +407,24 @@ struct TimeBlockEditorSheet: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundColor(palette.brand)
                                 .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 12)
                     .padding(.top, 10)
+
+                    if showsDates {
+                        DatePicker(
+                            field == .start ? "开始日期" : "结束日期",
+                            selection: field == .start ? $startDate : $endDate,
+                            displayedComponents: .date
+                        )
+                        .datePickerStyle(.compact)
+                        .environment(\.locale, Locale(identifier: "zh_CN"))
+                        .padding(.horizontal, 12)
+                    }
 
                     if field == .start {
                         DatePicker(
@@ -512,21 +512,22 @@ struct TimeBlockEditorSheet: View {
     private func quickDurationButton(title: String, minutes: Int) -> some View {
         Button {
             isContentFocused = false
-            let nextEnd = min(1440, startMinutes + minutes)
+            let startDay = draft.start.day
+            let nextEnd = startMinutes + minutes
+            let intoNextDay = showsDates && nextEnd > 1440
+            let day = intoNextDay ? DateFormatters.shiftDateString(startDay, byDays: 1) : startDay
             endSecond = 0
-            if nextEnd >= 1440 {
-                endIsMidnight24 = true
-            } else {
-                endIsMidnight24 = false
-                endDate = TimeFormatting.localDateForDayMinutes(dateString: mode.dateString, minutes: nextEnd)
-            }
+            endIsMidnight24 = !intoNextDay && nextEnd >= 1440
+            endDate = TimeFormatting.localDateForDayMinutes(
+                dateString: day, minutes: intoNextDay ? nextEnd - 1440 : min(1439, nextEnd)
+            )
             errorMessage = nil
         } label: {
             Text(title)
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundColor(palette.ink)
                 .frame(maxWidth: .infinity)
-                .frame(height: 32)
+                .frame(minHeight: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(palette.card)
@@ -553,7 +554,7 @@ struct TimeBlockEditorSheet: View {
                     .foregroundColor(palette.mute)
             }
 
-            LazyVGrid(columns: swatchColumns, spacing: 9) {
+            LazyVGrid(columns: swatchColumns, spacing: 2) {
                 ForEach(TimeBlockSwatch.palette) { swatch in
                     let isSelected = swatch.fillHex == selectedColorHex.lowercased()
                     Button {
@@ -570,16 +571,20 @@ struct TimeBlockEditorSheet: View {
                                         lineWidth: isSelected ? 2.2 : 0.8
                                     )
                             )
-                            .overlay(
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 12.5, weight: .bold))
-                                    .foregroundColor(Color(lpHex: swatch.inkHex))
-                                    .opacity(isSelected ? 1 : 0)
-                            )
+                            .overlay {
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 12.5, weight: .bold))
+                                        .foregroundColor(Color(lpHex: swatch.inkHex))
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("颜色 \(swatch.name)")
-                    .accessibilityAddTraits(selectedColorHex == swatch.fillHex ? .isSelected : [])
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
         }
@@ -593,19 +598,12 @@ struct TimeBlockEditorSheet: View {
             errorMessage = "请填写时段记录内容"
             return
         }
-        let sSec = startTotalSeconds
-        let eSec = endTotalSeconds
-        guard eSec > sSec else {
+        guard let range = timeRange else {
             errorMessage = "结束时间必须晚于开始时间"
             return
         }
-        guard let startIso = daySecondsToUtcIso(dateString: mode.dateString, secondsOfDay: sSec),
-              let endIso = daySecondsToUtcIso(dateString: mode.dateString, secondsOfDay: eSec)
-        else {
-            errorMessage = "无法解析时间范围"
-            return
-        }
-
+        let startIso = range.start
+        let endIso = range.end
         let colorHex = selectedColorHex.lowercased()
         isSubmitting = true
         defer { isSubmitting = false }

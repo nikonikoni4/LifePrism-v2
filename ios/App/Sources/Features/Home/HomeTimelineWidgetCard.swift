@@ -279,7 +279,7 @@ struct HomeTimelineWidgetCard: View {
                         .fill(TimeCategoryLookup.thumbGlassGradient(softHex: cat.softColor, isDark: isDark))
                         .overlay(
                             LinearGradient(
-                                colors: [Color.white.opacity(isDark ? 0.12 : 0.28), .clear],
+                                colors: [Color.white.opacity(isDark ? 0.045 : 0.28), .clear],
                                 startPoint: .top,
                                 endPoint: .center
                             )
@@ -293,8 +293,7 @@ struct HomeTimelineWidgetCard: View {
                     if showName {
                         Text(cat.name)
                             .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(.white)
-                            .shadow(color: Color.black.opacity(0.22), radius: 1, x: 0, y: 1)
+                            .foregroundColor(TimeCategoryLookup.thumbText(isDark: isDark))
                             .lineLimit(1)
                             .padding(.horizontal, 3)
                     }

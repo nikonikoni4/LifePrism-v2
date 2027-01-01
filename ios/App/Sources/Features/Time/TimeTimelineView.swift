@@ -15,11 +15,10 @@ struct TimeTimelineView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedDate: String
-    @State private var blocks: [TimeBlock] = []
     @State private var positionedBlocks: [PositionedTimeBlock] = []
     @State private var dayEvents: [DayActivityEvent] = []
     @State private var categoryLookup = TimeCategoryLookup(categories: [])
-    @State private var isLoading = false
+    @State private var loadedDate: String?
     @State private var loadError: String?
 
     // View options
@@ -47,10 +46,8 @@ struct TimeTimelineView: View {
     private var palette: LifePrismPalette { store.palette }
     private var isDark: Bool { palette.phase.isDark }
     private var today: String { todayLocalDateString() }
-    private var hasPcData: Bool { !dayEvents.isEmpty }
+    private var hasPcData: Bool { loadedDate == selectedDate && !dayEvents.isEmpty }
     private var showPc: Bool { hasPcData && showPcLayer }
-
-    private static let floatingHeaderHeight: CGFloat = 96
 
     init(store: AppStore, initialDate: String?) {
         self.store = store
@@ -62,14 +59,24 @@ struct TimeTimelineView: View {
         ZStack(alignment: .top) {
             TimeAmbientCanvasBackground(isDark: isDark)
 
-            if let err = loadError {
-                errorStateView(err)
-                    .padding(.top, Self.floatingHeaderHeight + 24)
-            } else {
-                timelineScrollCanvas
+            VStack(spacing: 0) {
+                floatingGlassHeader
+                if let err = loadError {
+                    errorStateView(err).padding(.top, 24)
+                } else if loadedDate != selectedDate {
+                    ProgressView("加载时间线…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    if !hasPcData && positionedBlocks.isEmpty {
+                        Label("轻点空白处添加记录，或长按拖选时段", systemImage: "hand.tap")
+                            .font(.footnote)
+                            .foregroundColor(palette.text)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                    }
+                    timelineScrollCanvas
+                }
             }
-
-            floatingGlassHeader
         }
         .customBackNavigation()
         .task(id: "\(selectedDate)-\(store.dataVersion)") {
@@ -81,7 +88,7 @@ struct TimeTimelineView: View {
                 selectedDate: $selectedDate,
                 onDismiss: { showingDatePicker = false }
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.height(472), .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showingViewOptions) {
@@ -97,7 +104,7 @@ struct TimeTimelineView: View {
                 hourHeight: $hourHeight,
                 onDismiss: { showingViewOptions = false }
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.height(optionsHeight), .large])
             .presentationDragIndicator(.visible)
         }
         .sheet(item: $editorMode) { mode in
@@ -117,7 +124,7 @@ struct TimeTimelineView: View {
             TimeThumbnailSlotSheet(
                 slot: slot,
                 events: dayEvents,
-                lookup: categoryLookup,
+                level: categoryLevel,
                 palette: palette,
                 onSelectEvent: { ev in
                     activeSlotSheet = nil
@@ -163,7 +170,8 @@ struct TimeTimelineView: View {
                                 .font(.system(size: 15, weight: .medium))
                         }
                         .foregroundColor(palette.brand)
-                        .frame(minWidth: 44, minHeight: 40, alignment: .leading)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -176,10 +184,12 @@ struct TimeTimelineView: View {
                             Image(systemName: "slider.horizontal.3")
                                 .font(.system(size: 17, weight: .medium))
                                 .foregroundColor(palette.brand)
-                                .frame(width: 38, height: 38)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("视图设置")
+                        .accessibilityValue(viewOptionsSummary)
 
                         Button {
                             openDefaultCreate()
@@ -193,6 +203,8 @@ struct TimeTimelineView: View {
                                         .fill(palette.brand)
                                         .shadow(color: palette.brand.opacity(0.28), radius: 6, x: 0, y: 2)
                                 )
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("新建时段记录")
@@ -202,143 +214,48 @@ struct TimeTimelineView: View {
             .frame(height: 44)
             .padding(.horizontal, 10)
 
-            // Row 2: Single-Row Compact Date Stepper & Mode Controls
             HStack(spacing: 6) {
-                // Date stepper pill
-                HStack(spacing: 0) {
-                    Button {
-                        selectedDate = DateFormatters.shiftDateString(selectedDate, byDays: -1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(palette.mute)
-                            .frame(width: 28, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("前一天")
-
-                    Button {
-                        showingDatePicker = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "calendar")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundColor(palette.brand)
-                            Text(TimeFormatting.shortMonthDay(selectedDate))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundColor(palette.ink)
-                                .lineLimit(1)
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("选择日期，当前 \(selectedDate)")
-
-                    Button {
-                        let next = DateFormatters.shiftDateString(selectedDate, byDays: 1)
-                        if next <= today { selectedDate = next }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(selectedDate >= today ? palette.mute.opacity(0.32) : palette.mute)
-                            .frame(width: 28, height: 30)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(selectedDate >= today)
-                    .accessibilityLabel("后一天")
-                }
-                .padding(.horizontal, 2)
-                .background(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .fill(palette.card.opacity(isDark ? 0.45 : 0.65))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                                .stroke(palette.line.opacity(0.7), lineWidth: 0.8)
-                        )
+                TimeDayStepper(
+                    palette: palette, selectedDate: $selectedDate,
+                    showCalendar: { showingDatePicker = true }
                 )
-
-                Spacer(minLength: 4)
-
                 if selectedDate != today {
                     Button {
                         selectedDate = today
                     } label: {
-                        Text("今")
-                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("今天")
+                            .font(.system(size: 13.5, weight: .semibold))
                             .foregroundColor(palette.brand)
-                            .padding(.horizontal, 9)
-                            .frame(height: 28)
-                            .background(Capsule(style: .continuous).fill(palette.soft))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
+                Spacer(minLength: 0)
 
-                if hasPcData {
-                    let chipLabel = isThumbnailMode
-                        ? "\(hourGranularity)h·\(categoryLevel.shortLabel)"
-                        : "≥\(minDurationMin)m"
-                    Button {
-                        showingViewOptions = true
-                    } label: {
-                        Text(chipLabel)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(palette.text)
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.card.opacity(isDark ? 0.55 : 0.8))
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .stroke(palette.line.opacity(0.7), lineWidth: 0.7)
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    // Segmented toggle: 缩略 | 详情
+                if showPc {
                     HStack(spacing: 2) {
                         modeToggleSegment(title: "缩略", active: isThumbnailMode) {
                             isThumbnailMode = true
                         }
-                        modeToggleSegment(title: "详情", active: !isThumbnailMode) {
+                        modeToggleSegment(title: "明细", active: !isThumbnailMode) {
                             isThumbnailMode = false
                         }
                     }
-                    .padding(2)
                     .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(palette.card.opacity(isDark ? 0.45 : 0.65))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(palette.line.opacity(0.7), lineWidth: 0.7)
-                            )
                     )
                 } else {
-                    let zoomPct = TimeFormatting.zoomPercent(hourHeight)
-                    Button {
-                        showingViewOptions = true
-                    } label: {
-                        Text("缩放 \(zoomPct)%")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(palette.text)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(
-                                Capsule(style: .continuous)
-                                    .fill(palette.card.opacity(isDark ? 0.55 : 0.8))
-                                    .overlay(
-                                        Capsule(style: .continuous)
-                                            .stroke(palette.line.opacity(0.7), lineWidth: 0.7)
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
+                    Text("缩放 \(TimeFormatting.zoomPercent(hourHeight))%")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(palette.text)
+                        .monospacedDigit()
+                        .padding(.trailing, 8)
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.bottom, 8)
+            .padding(.bottom, 4)
         }
         .background(
             Rectangle()
@@ -352,27 +269,40 @@ struct TimeTimelineView: View {
         )
     }
 
+    private var viewOptionsSummary: String {
+        let scale = "缩放 \(TimeFormatting.zoomPercent(hourHeight))%"
+        guard showPc else {
+            return hasPcData ? "电脑活动已隐藏，\(scale)" : scale
+        }
+        let details = isThumbnailMode
+            ? "每 \(hourGranularity) 小时，\(categoryLevel.label)，显示前 \(maxCategories) 项"
+            : "最短时长 \(minDurationMin) 分钟"
+        return "\(details)，\(scale)"
+    }
+
     private func modeToggleSegment(title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
                 .foregroundColor(active ? palette.ink : palette.mute)
                 .padding(.horizontal, 9)
-                .frame(height: 26)
+                .frame(minWidth: 44, minHeight: 36)
                 .background(
                     RoundedRectangle(cornerRadius: 7.5, style: .continuous)
                         .fill(active ? palette.card : Color.clear)
                         .shadow(color: active ? Color.black.opacity(0.08) : .clear, radius: 2, x: 0, y: 1)
                 )
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     // MARK: - 24H Timeline Scrollable Canvas
 
     private var timelineScrollCanvas: some View {
         let totalHeight = 24.0 * hourHeight
-        let isBothEmpty = !isLoading && !hasPcData && positionedBlocks.isEmpty
 
         return GeometryReader { outerGeo in
             let rulerWidth: CGFloat = outerGeo.size.width <= 340 ? 38 : 44
@@ -384,13 +314,7 @@ struct TimeTimelineView: View {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 0) {
-                        Color.clear.frame(height: Self.floatingHeaderHeight)
-
-                        if isBothEmpty {
-                            emptyDayBanner
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 10)
-                        }
+                        Color.clear.frame(height: 10).id("day-top")
 
                         ZStack(alignment: .topLeading) {
                             // Invisible hourly scroll anchors
@@ -436,11 +360,12 @@ struct TimeTimelineView: View {
                                         onTap: { localY in
                                             let sMin = min(23 * 60 + 45, snapTo15(y: localY))
                                             let now = LocalClockTime.from()
+                                            let endsNow = now.minutesOfDay > sMin
                                             editorMode = .create(
                                                 dateString: selectedDate,
                                                 startMinutes: sMin,
-                                                endMinutes: now.minutesOfDay,
-                                                endSecond: now.second
+                                                endMinutes: endsNow ? now.minutesOfDay : min(1440, sMin + 30),
+                                                endSecond: endsNow ? now.second : 0
                                             )
                                         },
                                         onLongPressDragChanged: { anchorY, currentY in
@@ -499,46 +424,16 @@ struct TimeTimelineView: View {
                         .padding(.bottom, 24)
                     }
                 }
-                .task(id: "\(selectedDate)-\(isLoading)") {
-                    guard !isLoading, autoScrolledDate != selectedDate else { return }
-                    autoScrolledDate = selectedDate
+                .task(id: selectedDate) {
+                    guard autoScrolledDate != selectedDate else { return }
                     let targetHour = computeAutoScrollHour()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        proxy.scrollTo("hour-\(targetHour)", anchor: .top)
-                    }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    autoScrolledDate = selectedDate
+                    proxy.scrollTo(targetHour == 0 ? "day-top" : "hour-\(targetHour)", anchor: .top)
                 }
             }
         }
-    }
-
-    private var emptyDayBanner: some View {
-        HStack(spacing: 12) {
-            Text("这一天还没有记录")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(palette.ink)
-            Spacer()
-            Button {
-                openDefaultCreate()
-            } label: {
-                Label("新建时段记录", systemImage: "plus")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(palette.onBrand)
-                    .padding(.horizontal, 12)
-                    .frame(height: 34)
-                    .background(Capsule(style: .continuous).fill(palette.brand))
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(palette.line.opacity(0.8), lineWidth: 0.8)
-                )
-        )
     }
 
     private func errorStateView(_ message: String) -> some View {
@@ -731,6 +626,7 @@ struct TimeTimelineView: View {
         .frame(width: cardW, height: height)
         .offset(x: x, y: top)
         .accessibilityLabel("编辑时段记录 \(pos.block.content)")
+        .accessibilityValue("\(TimeFormatting.clockHHMM(minutes: pos.startHour * 60)) 至 \(TimeFormatting.clockHHMM(minutes: pos.endHour * 60))")
     }
 
     // MARK: - Computer Activity Layer (Thumbnail & Detail)
@@ -787,6 +683,12 @@ struct TimeTimelineView: View {
         }
     }
 
+    private var optionsHeight: CGFloat {
+        guard hasPcData else { return 216 }
+        if !showPcLayer { return 308 }
+        return isThumbnailMode ? 572 : 402
+    }
+
     private func thumbnailSlotRow(slot: ThumbSlotBlock, width: CGFloat, height: CGFloat) -> some View {
         let topCats = Array(slot.categories.prefix(maxCategories))
         let rest = Array(slot.categories.dropFirst(maxCategories))
@@ -810,7 +712,7 @@ struct TimeTimelineView: View {
                             .fill(TimeCategoryLookup.thumbGlassGradient(softHex: cat.softColor, isDark: isDark))
                             .overlay(
                                 LinearGradient(
-                                    colors: [Color.white.opacity(isDark ? 0.14 : 0.34), .clear],
+                                    colors: [Color.white.opacity(isDark ? 0.045 : 0.34), .clear],
                                     startPoint: .top,
                                     endPoint: .center
                                 )
@@ -824,25 +726,25 @@ struct TimeTimelineView: View {
                         if showFull {
                             VStack(spacing: 1) {
                                 Text(cat.name)
-                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .font(.system(size: 12.5, weight: .semibold))
                                     .lineLimit(1)
-                                Text(TimeFormatting.durationCompact(cat.durationSec))
+                                Text(segW >= 62 ? TimeFormatting.durationChinese(cat.durationSec) : TimeFormatting.durationCompact(cat.durationSec))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
                                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                                     .opacity(0.92)
                                 if showPct {
                                     Text("\(Int(cat.pct.rounded()))%")
-                                        .font(.system(size: 9.5, design: .monospaced))
-                                        .opacity(0.84)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .opacity(0.94)
                                 }
                             }
-                            .foregroundColor(.white)
-                            .shadow(color: Color.black.opacity(0.18), radius: 1, x: 0, y: 1)
+                            .foregroundColor(TimeCategoryLookup.thumbText(isDark: isDark))
                             .padding(.horizontal, 4)
                         } else if showNameOnly {
                             Text(cat.name)
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(.white)
-                                .shadow(color: Color.black.opacity(0.18), radius: 1, x: 0, y: 1)
+                                .foregroundColor(TimeCategoryLookup.thumbText(isDark: isDark))
                                 .lineLimit(1)
                                 .padding(.horizontal, 2)
                         }
@@ -858,7 +760,7 @@ struct TimeTimelineView: View {
                         if otherPct > 16 && otherW >= 32 {
                             Text("其他")
                                 .font(.system(size: 10.5, weight: .semibold))
-                                .foregroundColor(.white)
+                                .foregroundColor(TimeCategoryLookup.thumbText(isDark: isDark))
                         }
                     }
                     .frame(width: otherW, height: innerHeight)
@@ -900,12 +802,12 @@ struct TimeTimelineView: View {
                     ? ActivityColorTransform.softenColor(rawColor, mode: .detail)
                     : "#E5E7EB"
                 let fillColor = isDark
-                    ? Color(lpHex: ActivityColorTransform.adjustBrightness(soft, delta: -55)).opacity(0.76)
+                    ? Color(lpHex: ActivityColorTransform.adjustBrightness(soft, delta: -124)).opacity(0.76)
                     : Color(lpHex: soft).opacity(0.78)
                 let borderColor = isDark
                     ? Color(lpHex: soft).opacity(0.36)
                     : Color(lpHex: ActivityColorTransform.adjustBrightness(soft, delta: -15))
-                let textColor = isDark ? Color(lpHex: "#f1f5f9") : Color(lpHex: "#374151")
+                let textColor = TimeCategoryLookup.thumbText(isDark: isDark)
                 let barW = max(5, width * CGFloat(widthFrac))
 
                 Button {
@@ -939,7 +841,6 @@ struct TimeTimelineView: View {
     // MARK: - Data Loading & Helpers
 
     private struct DayDataPayload: Sendable {
-        let blocks: [TimeBlock]
         let positioned: [PositionedTimeBlock]
         let events: [DayActivityEvent]
         let lookup: TimeCategoryLookup
@@ -947,7 +848,6 @@ struct TimeTimelineView: View {
 
     private func loadDayData() async {
         let day = selectedDate
-        isLoading = true
         loadError = nil
         do {
             let payload: DayDataPayload = try await store.runOnStorage { c in
@@ -958,24 +858,23 @@ struct TimeTimelineView: View {
                 let cats = try c.activity.listCategories()
                 let evs = DayActivityEvent.fromSegments(segs, dateString: day)
                 let lookup = TimeCategoryLookup(categories: cats)
-                return DayDataPayload(blocks: tb, positioned: pos, events: evs, lookup: lookup)
+                return DayDataPayload(positioned: pos, events: evs, lookup: lookup)
             }
             guard selectedDate == day else { return }
-            self.blocks = payload.blocks
             self.positionedBlocks = payload.positioned
             self.dayEvents = payload.events
             self.categoryLookup = payload.lookup
-            self.isLoading = false
+            self.loadedDate = day
         } catch {
             guard selectedDate == day else { return }
             self.loadError = error.localizedDescription
-            self.isLoading = false
+            self.loadedDate = nil
         }
     }
 
     private func openDefaultCreate() {
         let now = LocalClockTime.from()
-        let endMin = now.minutesOfDay
+        let endMin = now.minutesOfDay == 0 ? 30 : now.minutesOfDay
         let startMin = max(0, endMin - 60)
         editorMode = .create(
             dateString: selectedDate,
@@ -989,7 +888,7 @@ struct TimeTimelineView: View {
         let earliestBlock = positionedBlocks.map { Int(floor($0.startHour)) }.min()
         let earliestEvent = dayEvents.map { Int(floor($0.startMin / 60.0)) }.min()
         if let candidate = [earliestBlock, earliestEvent].compactMap({ $0 }).min() {
-            return max(0, min(18, candidate == 0 ? 7 : max(0, candidate - 1)))
+            return max(0, min(18, candidate - 1))
         }
         return 7
     }

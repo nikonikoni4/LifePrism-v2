@@ -15,7 +15,7 @@ struct TimeOverviewView: View {
     @State private var categoryLookup = TimeCategoryLookup(categories: [])
     @State private var trendTotals: [String: [String: Double]] = [:]
     @State private var hasAnyActivity = false
-    @State private var isLoading = false
+    @State private var loadedDate: String?
     @State private var loadError: String?
 
     // Filters & Drilldown
@@ -60,8 +60,9 @@ struct TimeOverviewView: View {
     }
 
     private var historyDates: [String] {
-        (-15...14).map { offset in
-            DateFormatters.shiftDateString(selectedDate, byDays: offset)
+        let lastDay = min(today, DateFormatters.shiftDateString(selectedDate, byDays: 14))
+        return (-29...0).map { offset in
+            DateFormatters.shiftDateString(lastDay, byDays: offset)
         }
     }
 
@@ -111,7 +112,10 @@ struct TimeOverviewView: View {
                 let pct = activeTotal > 0 ? ((sec / activeTotal) * 1000.0).rounded() / 10.0 : 0.0
                 return RankEntry(id: name, name: name, seconds: sec, percent: pct)
             }
-            .sorted { $0.seconds > $1.seconds }
+            .sorted {
+                if $0.seconds != $1.seconds { return $0.seconds > $1.seconds }
+                return $0.id < $1.id
+            }
             .prefix(5)
             .map { $0 }
         }
@@ -157,7 +161,10 @@ struct TimeOverviewView: View {
                     errorCard(err)
                         .padding(18)
                 }
-            } else if !isLoading && !hasAnyActivity && dayEvents.isEmpty {
+            } else if loadedDate != selectedDate {
+                ProgressView("加载概览…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !hasAnyActivity && dayEvents.isEmpty {
                 ScrollView {
                     emptyNoSyncState
                         .padding(18)
@@ -166,22 +173,27 @@ struct TimeOverviewView: View {
                 ScrollViewReader { scrollProxy in
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 14) {
-                            summaryCard
-                            distributionCard
-                            rankingCard(
-                                title: "常用应用",
-                                icon: "app.dashed",
-                                accentHex: "#5b8ff9",
-                                items: model.topApps,
-                                prefix: "app"
-                            )
-                            rankingCard(
-                                title: "常用窗口",
-                                icon: "macwindow",
-                                accentHex: "#fa8c16",
-                                items: model.topTitles,
-                                prefix: "title"
-                            )
+                            let overview = model
+                            summaryCard(overview)
+                            distributionCard(overview)
+                            if !overview.topApps.isEmpty {
+                                rankingCard(
+                                    title: "常用应用",
+                                    icon: "app.dashed",
+                                    accentHex: "#5b8ff9",
+                                    items: overview.topApps,
+                                    prefix: "app"
+                                )
+                            }
+                            if !overview.topTitles.isEmpty {
+                                rankingCard(
+                                    title: "常用窗口",
+                                    icon: "macwindow",
+                                    accentHex: "#fa8c16",
+                                    items: overview.topTitles,
+                                    prefix: "title"
+                                )
+                            }
                         }
                         .padding(.horizontal, 14)
                         .padding(.top, 12)
@@ -215,7 +227,7 @@ struct TimeOverviewView: View {
                 selectedDate: $selectedDate,
                 onDismiss: { showingDatePicker = false }
             )
-            .presentationDetents([.medium])
+            .presentationDetents([.height(472), .large])
             .presentationDragIndicator(.visible)
         }
     }
@@ -239,7 +251,8 @@ struct TimeOverviewView: View {
                             .font(.system(size: 15, weight: .medium))
                     }
                     .foregroundColor(palette.brand)
-                    .frame(minWidth: 44, minHeight: 40, alignment: .leading)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
@@ -251,7 +264,8 @@ struct TimeOverviewView: View {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 16, weight: .medium))
                         .foregroundColor(palette.brand)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("刷新概览")
@@ -298,7 +312,7 @@ struct TimeOverviewView: View {
                     .font(.system(size: 14.5, weight: .semibold))
                     .foregroundColor(palette.onBrand)
                     .padding(.horizontal, 20)
-                    .frame(height: 42)
+                    .frame(minHeight: 44)
                     .background(Capsule(style: .continuous).fill(palette.brand))
             }
             .buttonStyle(.plain)
@@ -328,7 +342,7 @@ struct TimeOverviewView: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(palette.onBrand)
                     .padding(.horizontal, 20)
-                    .frame(height: 40)
+                    .frame(minHeight: 44)
                     .background(Capsule(style: .continuous).fill(palette.brand))
             }
             .buttonStyle(.plain)
@@ -340,12 +354,11 @@ struct TimeOverviewView: View {
 
     // MARK: - Card 1: Activity Summary & 30-Day Trend
 
-    private var summaryCard: some View {
-        let ov = model
+    private func summaryCard(_ ov: OverviewModel) -> some View {
         let days = historyDates
         let key = activeFilter?.id ?? "total"
         let maxSec = max(
-            3600.0 * 6.0,
+            1.0,
             days.map { d in
                 d == selectedDate ? ov.filteredSeconds : (trendTotals[d]?[key] ?? 0.0)
             }.max() ?? 0.0
@@ -353,21 +366,19 @@ struct TimeOverviewView: View {
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("活动摘要")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundColor(palette.ink)
-                }
+                Text("活动摘要")
+                    .font(.headline)
+                    .foregroundColor(palette.ink)
                 Spacer()
                 if selectedDate != today {
                     Button {
                         selectedDate = today
                     } label: {
                         Text("回今天")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundColor(palette.brand)
                             .padding(.horizontal, 10)
-                            .frame(height: 28)
+                            .frame(minHeight: 44)
                             .background(Capsule(style: .continuous).fill(palette.soft))
                     }
                     .buttonStyle(.plain)
@@ -397,96 +408,56 @@ struct TimeOverviewView: View {
 
             // Date Stepper + Category Filter
             HStack(spacing: 8) {
-                HStack(spacing: 0) {
-                    Button {
-                        selectedDate = DateFormatters.shiftDateString(selectedDate, byDays: -1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(palette.mute)
-                            .frame(width: 28, height: 32)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        showingDatePicker = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "calendar")
-                                .font(.system(size: 11.5))
-                                .foregroundColor(palette.brand)
-                            Text(TimeFormatting.monthDayWeekday(selectedDate))
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundColor(palette.ink)
-                        }
-                        .padding(.horizontal, 6)
-                        .frame(height: 32)
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        let next = DateFormatters.shiftDateString(selectedDate, byDays: 1)
-                        if next <= today { selectedDate = next }
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundColor(selectedDate >= today ? palette.mute.opacity(0.32) : palette.mute)
-                            .frame(width: 28, height: 32)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(selectedDate >= today)
-                }
-                .padding(.horizontal, 2)
-                .background(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(palette.base)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(palette.line, lineWidth: 0.8)
-                        )
+                TimeDayStepper(
+                    palette: palette, selectedDate: $selectedDate,
+                    showCalendar: { showingDatePicker = true }, includesWeekday: true
                 )
+                .layoutPriority(1)
 
-                Menu {
-                    ForEach(filterOptions) { opt in
-                        Button {
-                            selectedFilterId = opt.id
-                        } label: {
-                            HStack {
-                                Text(opt.name)
-                                if opt.id == selectedFilterId {
-                                    Image(systemName: "checkmark")
+                if filterOptions.count > 1 {
+                    Menu {
+                        ForEach(filterOptions) { opt in
+                            Button {
+                                selectedFilterId = opt.id
+                            } label: {
+                                HStack {
+                                    Text(opt.name)
+                                    if opt.id == selectedFilterId {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        if let hex = activeFilter?.colorHex {
-                            Circle()
-                                .fill(Color(lpHex: hex))
-                                .frame(width: 8, height: 8)
+                    } label: {
+                        HStack(spacing: 6) {
+                            if let hex = activeFilter?.colorHex {
+                                Circle()
+                                    .fill(Color(lpHex: hex))
+                                    .frame(width: 8, height: 8)
+                            }
+                            Text(activeFilter?.name ?? "全部分类")
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundColor(palette.ink)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(palette.mute)
                         }
-                        Text(activeFilter?.name ?? "全部分类")
-                            .font(.system(size: 12.5, weight: .medium))
-                            .foregroundColor(palette.ink)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(palette.mute)
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity)
+                        .frame(minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(palette.base)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .stroke(palette.line, lineWidth: 0.8)
+                                )
+                        )
                     }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 34)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(palette.base)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                    .stroke(palette.line, lineWidth: 0.8)
-                            )
-                    )
+                    .accessibilityLabel("筛选分类")
+                    .accessibilityValue(activeFilter?.name ?? "全部分类")
                 }
             }
 
@@ -494,62 +465,46 @@ struct TimeOverviewView: View {
             VStack(spacing: 4) {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(alignment: .bottom, spacing: 4) {
+                        HStack(alignment: .bottom, spacing: 0) {
                             ForEach(days, id: \.self) { day in
-                                let isFuture = day > today
                                 let isSelected = day == selectedDate
                                 let isToday = day == today
                                 let val = isSelected ? ov.filteredSeconds : (trendTotals[day]?[key] ?? 0.0)
-                                let pct = isFuture ? 0.34 : max(0.08, min(1.0, val / maxSec))
+                                let pct = min(1.0, max(0.0, val / maxSec))
                                 let barColor: Color = {
-                                    if isFuture { return .clear }
                                     if isSelected {
                                         return activeFilter?.colorHex.map { Color(lpHex: $0) } ?? Color(lpHex: "#fa8c16")
                                     }
                                     if let hex = activeFilter?.colorHex {
                                         return Color(lpHex: hex).opacity(0.45)
                                     }
-                                    return palette.line
+                                    return palette.brand.opacity(0.5)
                                 }()
 
                                 Button {
                                     selectedDate = day
                                 } label: {
                                     VStack(spacing: 3) {
-                                        if isToday {
-                                            Text("今天")
-                                                .font(.system(size: 9, weight: .bold))
-                                                .foregroundColor(.white)
-                                                .padding(.horizontal, 4)
-                                                .padding(.vertical, 1.5)
-                                                .background(
-                                                    Capsule(style: .continuous)
-                                                        .fill(Color(lpHex: "#fa8c16"))
-                                                )
-                                                .fixedSize()
-                                        } else {
-                                            Color.clear.frame(height: 15)
-                                        }
+                                        Text(isToday ? "今天" : String(day.suffix(2)))
+                                            .font(.system(size: 11, weight: isSelected ? .bold : .regular))
+                                            .foregroundColor(isSelected ? palette.onBrand : palette.mute)
+                                            .frame(minWidth: 28, minHeight: 19)
+                                            .background(Capsule().fill(isSelected ? palette.brand : Color.clear))
 
                                         ZStack(alignment: .bottom) {
-                                            Color.clear.frame(width: 11, height: 64)
+                                            Color.clear.frame(width: 12, height: 64)
                                             RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                                .fill(barColor)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                                        .stroke(
-                                                            isFuture ? palette.line : Color.clear,
-                                                            style: StrokeStyle(lineWidth: 1, dash: [2.5, 2.5])
-                                                        )
-                                                )
-                                                .frame(width: 11, height: max(5, 64 * CGFloat(pct)))
+                                                .fill(val > 0 ? barColor : palette.line)
+                                                .frame(width: 12, height: val > 0 ? max(4, 64 * CGFloat(pct)) : 2)
                                         }
                                     }
-                                    .frame(width: 14)
+                                    .frame(width: 32)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .disabled(isFuture)
+                                .accessibilityLabel(TimeFormatting.monthDayWeekday(day))
+                                .accessibilityValue(val > 0 ? TimeFormatting.durationChinese(val) : "无活动")
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                                 .id(day)
                             }
                         }
@@ -566,13 +521,10 @@ struct TimeOverviewView: View {
                     }
                 }
 
-                HStack {
-                    Text(days.first ?? "")
-                    Spacer()
-                    Text(days.last ?? "")
-                }
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundColor(palette.mute)
+                Text("30 天趋势 · \(days.first ?? "") 至 \(days.last ?? "")")
+                    .font(.caption)
+                    .foregroundColor(palette.mute)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(16)
@@ -581,11 +533,10 @@ struct TimeOverviewView: View {
 
     // MARK: - Card 2: 3-Layer Sunburst + Detail Sheet + 12-Slot 2-Hour Stacked Bar Chart
 
-    private var distributionCard: some View {
-        let ov = model
+    private func distributionCard(_ ov: OverviewModel) -> some View {
         return Group {
             if dayEvents.isEmpty {
-                Text("当天暂无活动记录")
+                Text("这一天没有电脑活动")
                     .font(.subheadline)
                     .foregroundColor(palette.mute)
                     .frame(maxWidth: .infinity)
@@ -599,40 +550,11 @@ struct TimeOverviewView: View {
                     return f.children.isEmpty ? [f] : f.children
                 }()
                 let rootTotal = focused?.seconds ?? ov.activeTotal
-                let visibleDepth = max(1, SunburstTreeBuilder.maxDepth(of: rootNodes))
 
                 VStack(alignment: .leading, spacing: 12) {
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(focused?.name ?? "时间概览")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundColor(palette.ink)
-                            Text(
-                                focused.map { "「\($0.name)」的 \(visibleDepth) 层分布" }
-                                    ?? "主分类 › 子分类 › 应用（最多 3 层）"
-                            )
-                            .font(.system(size: 12.5))
-                            .foregroundColor(palette.mute)
-                        }
-                        Spacer()
-                        if focused != nil {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.22)) {
-                                    focusGroupId = nil
-                                    inspectedNode = nil
-                                    selectedBarIndex = nil
-                                }
-                            } label: {
-                                Label("返回根", systemImage: "arrow.uturn.backward")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(palette.brand)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 28)
-                                    .background(Capsule(style: .continuous).fill(palette.soft))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    Text(focused?.name ?? "分类分布")
+                        .font(.headline)
+                        .foregroundColor(palette.ink)
 
                     // Breadcrumb navigation when drilled down
                     if let hit = focusedHit, let f = focused {
@@ -646,7 +568,7 @@ struct TimeOverviewView: View {
                                     }
                                 } label: {
                                     Text("全部")
-                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .font(.footnote.weight(.semibold))
                                         .foregroundColor(palette.ink)
                                         .padding(.horizontal, 9)
                                         .padding(.vertical, 4)
@@ -658,6 +580,8 @@ struct TimeOverviewView: View {
                                                         .stroke(palette.line, lineWidth: 0.8)
                                                 )
                                         )
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
 
@@ -676,7 +600,7 @@ struct TimeOverviewView: View {
                                         }
                                     } label: {
                                         Text(label)
-                                            .font(.system(size: 11.5, weight: .semibold))
+                                            .font(.footnote.weight(.semibold))
                                             .foregroundColor(isLast ? palette.brand : palette.ink)
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
@@ -688,9 +612,12 @@ struct TimeOverviewView: View {
                                                             .stroke(isLast ? Color.clear : palette.line, lineWidth: 0.8)
                                                     )
                                             )
+                                            .frame(minHeight: 44)
+                                            .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
                                     .disabled(isLast)
+                                    .accessibilityAddTraits(isLast ? .isSelected : [])
                                 }
                             }
                         }
@@ -713,7 +640,7 @@ struct TimeOverviewView: View {
                                             .foregroundColor(isSelected ? palette.brand : palette.ink)
                                     }
                                     .padding(.horizontal, 10)
-                                    .frame(height: 28)
+                                    .frame(minHeight: 32)
                                     .background(
                                         Capsule(style: .continuous)
                                             .fill(isSelected ? palette.soft : palette.base)
@@ -722,8 +649,12 @@ struct TimeOverviewView: View {
                                                     .stroke(isSelected ? palette.brand : palette.line, lineWidth: 0.8)
                                             )
                                     )
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityValue(TimeFormatting.durationChinese(item.seconds))
+                                .accessibilityAddTraits(isSelected ? .isSelected : [])
                             }
                         }
                     }
@@ -754,9 +685,6 @@ struct TimeOverviewView: View {
                         .frame(maxWidth: 312)
                         .padding(.horizontal, 6)
 
-                        Text("点按任意扇区查看详情")
-                            .font(.system(size: 11.5))
-                            .foregroundColor(palette.mute)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
@@ -770,7 +698,7 @@ struct TimeOverviewView: View {
                     )
 
                     // 12-Slot 2-Hour Stacked Bar Chart
-                    twoHourStackedChart(rootNodes: rootNodes)
+                    twoHourStackedChart(rootNodes: rootNodes, focus: focused?.name)
                         .id("twoHourBarsSection")
                 }
                 .padding(16)
@@ -794,6 +722,9 @@ struct TimeOverviewView: View {
                             }
                         },
                         onJumpToBars: {
+                            // The chart should describe the activity the user just inspected.
+                            focusGroupId = node.id
+                            selectedBarIndex = nil
                             inspectedNode = nil
                             scrollToBarsTrigger &+= 1
                         }
@@ -805,7 +736,7 @@ struct TimeOverviewView: View {
         }
     }
 
-    private func twoHourStackedChart(rootNodes: [SunburstNode]) -> some View {
+    private func twoHourStackedChart(rootNodes: [SunburstNode], focus: String?) -> some View {
         let activeSeries = rootNodes
 
         struct SlotSeg: Identifiable {
@@ -853,13 +784,17 @@ struct TimeOverviewView: View {
         let picked = selectedBarIndex.flatMap { idx in (0..<slots.count).contains(idx) ? slots[idx] : nil }
 
         return VStack(spacing: 8) {
+            Text(focus.map { "\($0) · 时段分布" } ?? "时段分布")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(palette.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if let p = picked {
                 HStack {
                     Text(p.rangeLabel)
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundColor(palette.mute)
                     Spacer()
-                    Text(p.totalMins > 0 ? TimeFormatting.durationChinese(p.totalMins * 60.0) : "无活跃")
+                    Text(p.totalMins > 0 ? TimeFormatting.durationChinese(p.totalMins * 60.0) : "无活动")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundColor(palette.ink)
                         .monospacedDigit()
@@ -905,6 +840,9 @@ struct TimeOverviewView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(slot.rangeLabel)
+                    .accessibilityValue(slot.totalMins > 0 ? TimeFormatting.durationChinese(slot.totalMins * 60) : "无活动")
+                    .accessibilityAddTraits(isSel ? .isSelected : [])
                 }
             }
             .padding(.top, 4)
@@ -936,75 +874,67 @@ struct TimeOverviewView: View {
                     .foregroundColor(palette.ink)
             }
 
-            if items.isEmpty {
-                Text("暂无数据")
-                    .font(.subheadline)
-                    .foregroundColor(palette.mute)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-            } else {
-                VStack(spacing: 12) {
-                    ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
-                        let key = "\(prefix)-\(idx)"
-                        let expanded = expandedRankKeys.contains(key)
-                        let initial = item.name.first.map { String($0) } ?? "?"
+            VStack(spacing: 12) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                    let key = "\(prefix)-\(idx)"
+                    let expanded = expandedRankKeys.contains(key)
+                    let initial = item.name.first.map { String($0) } ?? "?"
 
-                        Button {
-                            if expanded {
-                                expandedRankKeys.remove(key)
-                            } else {
-                                expandedRankKeys.insert(key)
-                            }
-                        } label: {
-                            VStack(spacing: 6) {
-                                HStack(alignment: .top, spacing: 10) {
-                                    Text(initial)
-                                        .font(.system(size: 13, weight: .bold))
-                                        .foregroundColor(accent)
-                                        .frame(width: 30, height: 30)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                .fill(accent.opacity(0.12))
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                                        .stroke(accent.opacity(0.26), lineWidth: 0.8)
-                                                )
-                                        )
+                    Button {
+                        if expanded {
+                            expandedRankKeys.remove(key)
+                        } else {
+                            expandedRankKeys.insert(key)
+                        }
+                    } label: {
+                        VStack(spacing: 6) {
+                            HStack(alignment: .top, spacing: 10) {
+                                Text(initial)
+                                    .font(.system(size: 13, weight: .bold))
+                                    .foregroundColor(accent)
+                                    .frame(width: 30, height: 30)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                            .fill(accent.opacity(0.12))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                                    .stroke(accent.opacity(0.26), lineWidth: 0.8)
+                                            )
+                                    )
 
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.name)
-                                            .font(.system(size: 13.5, weight: .semibold))
-                                            .foregroundColor(palette.ink)
-                                            .lineLimit(expanded ? nil : 1)
-                                            .multilineTextAlignment(.leading)
-                                        Text(String(format: "占比 %.1f%%", item.percent))
-                                            .font(.system(size: 11.5))
-                                            .foregroundColor(palette.mute)
-                                            .monospacedDigit()
-                                    }
-
-                                    Spacer(minLength: 6)
-
-                                    Text(TimeFormatting.durationChinese(item.seconds))
-                                        .font(.system(size: 13, weight: .semibold))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                        .font(.system(size: 13.5, weight: .semibold))
                                         .foregroundColor(palette.ink)
+                                        .lineLimit(expanded ? nil : 1)
+                                        .multilineTextAlignment(.leading)
+                                    Text(String(format: "占比 %.1f%%", item.percent))
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(palette.mute)
                                         .monospacedDigit()
                                 }
 
-                                GeometryReader { barGeo in
-                                    ZStack(alignment: .leading) {
-                                        Capsule().fill(palette.line.opacity(0.45))
-                                        Capsule()
-                                            .fill(accent)
-                                            .frame(width: max(4, barGeo.size.width * CGFloat(min(100, item.percent) / 100.0)))
-                                    }
-                                }
-                                .frame(height: 5)
+                                Spacer(minLength: 6)
+
+                                Text(TimeFormatting.durationChinese(item.seconds))
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundColor(palette.ink)
+                                    .monospacedDigit()
                             }
-                            .contentShape(Rectangle())
+
+                            GeometryReader { barGeo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(palette.line.opacity(0.45))
+                                    Capsule()
+                                        .fill(accent)
+                                        .frame(width: max(4, barGeo.size.width * CGFloat(min(100, item.percent) / 100.0)))
+                                }
+                            }
+                            .frame(height: 5)
                         }
-                        .buttonStyle(.plain)
+                        .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -1037,7 +967,6 @@ struct TimeOverviewView: View {
         let firstDay = days.first ?? day
         let lastDay = min(today, days.last ?? day)
 
-        isLoading = true
         loadError = nil
         do {
             let payload: OverviewPayload = try await store.runOnStorage { c in
@@ -1060,11 +989,11 @@ struct TimeOverviewView: View {
             self.categoryLookup = payload.lookup
             self.trendTotals = payload.trend
             self.hasAnyActivity = payload.hasAny
-            self.isLoading = false
+            self.loadedDate = day
         } catch {
             guard selectedDate == day else { return }
             self.loadError = error.localizedDescription
-            self.isLoading = false
+            self.loadedDate = nil
         }
     }
 }

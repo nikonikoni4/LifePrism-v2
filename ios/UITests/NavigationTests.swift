@@ -50,6 +50,26 @@ final class NavigationTests: XCTestCase {
         expectBrowse(id)
     }
 
+    func testUnsentFirstChatRemainsReachableAfterStartingAnother() {
+        button("聊天").tap()
+        let input = app.textFields["chat.input"]
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        input.tap()
+        input.typeText("12345")
+        XCTAssertFalse(button("发送消息").isEnabled)
+        button("设置聊天模型").tap()
+        button("完成").tap()
+        XCTAssertEqual(input.value as? String, "12345")
+        button("新建会话").tap()
+        XCTAssertTrue(app.staticTexts["新对话 1"].waitForExistence(timeout: 6))
+        button("会话记录").tap()
+        let first = app.buttons["chat.session.default"]
+        XCTAssertTrue(first.waitForExistence(timeout: 6))
+        first.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 6))
+        XCTAssertEqual(input.value as? String, "12345")
+    }
+
     func testHabits() { checkRoundTrip("habits", marker: "新建习惯") }
     func testHabitCreateCheckUndo() {
         open("habits")

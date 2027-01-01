@@ -50,10 +50,10 @@ struct TimeViewOptionsSheet: View {
                                 }
                             }
 
-                            optionGroup(title: "显示前几项") {
+                            optionGroup(title: "最多显示") {
                                 pillRow {
                                     ForEach([1, 2, 3, 4, 5], id: \.self) { n in
-                                        optionPill("前 \(n) 项", selected: maxCategories == n) {
+                                        optionPill("\(n) 项", selected: maxCategories == n) {
                                             maxCategories = n
                                         }
                                     }
@@ -101,7 +101,7 @@ struct TimeViewOptionsSheet: View {
     private func optionGroup<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 9) {
             Text(title)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundColor(palette.ink)
             content()
         }
@@ -118,10 +118,10 @@ struct TimeViewOptionsSheet: View {
     private func optionPill(_ label: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.system(size: 13, weight: selected ? .semibold : .medium))
+                .font(.subheadline.weight(selected ? .semibold : .medium))
                 .foregroundColor(selected ? palette.onBrand : palette.ink)
-                .padding(.horizontal, 13)
-                .frame(height: 34)
+                .padding(.horizontal, 9)
+                .frame(minWidth: 44, minHeight: 44)
                 .background(
                     Capsule(style: .continuous)
                         .fill(selected ? palette.brand : palette.card)
@@ -132,6 +132,7 @@ struct TimeViewOptionsSheet: View {
                 )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -140,7 +141,7 @@ struct TimeViewOptionsSheet: View {
 struct TimeThumbnailSlotSheet: View {
     let slot: ThumbSlotBlock
     let events: [DayActivityEvent]
-    let lookup: TimeCategoryLookup
+    let level: TimelineCategoryLevel
     let palette: LifePrismPalette
     let onSelectEvent: (DayActivityEvent) -> Void
     let onDismiss: () -> Void
@@ -149,7 +150,6 @@ struct TimeThumbnailSlotSheet: View {
 
     private var slotStartMin: Double { Double(slot.startHour * 60) }
     private var slotEndMin: Double { Double(slot.endHour * 60) }
-    private var totalSpanSec: Double { max(1.0, (slotEndMin - slotStartMin) * 60.0) }
 
     private var slotEvents: [DayActivityEvent] {
         events.filter {
@@ -157,48 +157,12 @@ struct TimeThumbnailSlotSheet: View {
         }
     }
 
-    private struct CatBreakdown: Identifiable {
-        let id: String
-        let name: String
-        let rawColor: String
-        let softColor: String
-        let sec: Double
-        let pct: Double
-    }
-
-    private var breakdown: [CatBreakdown] {
-        var totals: [String: Double] = [:]
-        for ev in slotEvents {
-            let sec = TimeTimelineMath.overlapMinutes(ev.startMin, ev.endMin, slotStartMin, slotEndMin) * 60.0
-            let key = ev.categoryId ?? "__uncat__"
-            totals[key, default: 0] += sec
-        }
-        return totals.map { key, sec in
-            let info = key == "__uncat__" ? nil : lookup.info(for: key)
-            let raw = info?.color ?? "#9CA3AF"
-            return CatBreakdown(
-                id: key,
-                name: info?.name ?? "未分类",
-                rawColor: raw,
-                softColor: ActivityColorTransform.softenColor(raw, mode: .thumbnail),
-                sec: sec,
-                pct: min(100.0, (sec / totalSpanSec) * 100.0)
-            )
-        }
-        .sorted { $0.sec > $1.sec }
-    }
-
-    private var activeSec: Double {
-        breakdown.reduce(0) { $0 + $1.sec }
-    }
-
-    private var idleSec: Double {
-        max(0, totalSpanSec - activeSec)
-    }
+    // Share the exact groups and order used by the tapped tile, including subcategories.
+    private var breakdown: [ThumbCategorySlice] { slot.categories }
 
     private var visibleEvents: [DayActivityEvent] {
         guard let filter = filterCategoryId else { return slotEvents }
-        return slotEvents.filter { ($0.categoryId ?? "__uncat__") == filter }
+        return slotEvents.filter { TimeTimelineMath.categoryKey(for: $0, level: level) == filter }
     }
 
     var body: some View {
@@ -210,13 +174,13 @@ struct TimeThumbnailSlotSheet: View {
                         HStack(spacing: 4) {
                             Text("活跃")
                                 .foregroundColor(palette.mute)
-                            Text(TimeFormatting.durationChinese(activeSec))
+                            Text(TimeFormatting.durationChinese(slot.usedSec))
                                 .fontWeight(.semibold)
                                 .foregroundColor(palette.ink)
                                 .monospacedDigit()
                         }
                         Spacer()
-                        Text("空闲 \(TimeFormatting.durationChinese(idleSec))")
+                        Text("空闲 \(TimeFormatting.durationChinese(slot.idleSec))")
                             .foregroundColor(palette.mute)
                             .monospacedDigit()
                     }
@@ -228,9 +192,9 @@ struct TimeThumbnailSlotSheet: View {
                             ForEach(breakdown) { item in
                                 Rectangle()
                                     .fill(Color(lpHex: item.softColor))
-                                    .frame(width: max(2, geo.size.width * CGFloat(item.sec / totalSpanSec)))
+                                    .frame(width: max(2, geo.size.width * CGFloat(item.pct / 100)))
                             }
-                            if idleSec > 0 {
+                            if slot.idleSec > 0 {
                                 Color.clear
                             }
                         }
@@ -240,66 +204,12 @@ struct TimeThumbnailSlotSheet: View {
                     }
                     .frame(height: 10)
 
-                    // Category Filter Pills
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            filterPill(
-                                label: "全部 (\(slotEvents.count))",
-                                dotHex: nil,
-                                selected: filterCategoryId == nil
-                            ) {
-                                filterCategoryId = nil
-                            }
-                            ForEach(breakdown) { item in
-                                filterPill(
-                                    label: "\(item.name) \(TimeFormatting.durationCompact(item.sec))",
-                                    dotHex: item.rawColor,
-                                    selected: filterCategoryId == item.id
-                                ) {
-                                    filterCategoryId = (filterCategoryId == item.id) ? nil : item.id
-                                }
-                            }
-                        }
-                    }
-
-                    // Category Duration Bars
-                    if !breakdown.isEmpty {
-                        VStack(spacing: 8) {
-                            ForEach(breakdown) { item in
-                                HStack(spacing: 10) {
-                                    Text(item.name)
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundColor(palette.ink)
-                                        .lineLimit(1)
-                                        .frame(width: 72, alignment: .leading)
-
-                                    GeometryReader { barGeo in
-                                        ZStack(alignment: .leading) {
-                                            Capsule()
-                                                .fill(palette.line.opacity(0.45))
-                                            Capsule()
-                                                .fill(Color(lpHex: item.softColor))
-                                                .frame(width: max(4, barGeo.size.width * CGFloat(item.pct / 100.0)))
-                                        }
-                                    }
-                                    .frame(height: 7)
-
-                                    Text(TimeFormatting.durationCompact(item.sec))
-                                        .font(.system(size: 12, design: .monospaced))
-                                        .foregroundColor(palette.mute)
-                                        .frame(width: 52, alignment: .trailing)
-                                }
-                            }
-                        }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(palette.card)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(palette.line.opacity(0.7), lineWidth: 0.7)
-                                )
-                        )
+                    if breakdown.count > 1 {
+                        categoryFilters
+                    } else if let only = breakdown.first {
+                        Label("\(only.name) · \(slotEvents.count) 条活动", systemImage: "tag")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(palette.text)
                     }
 
                     // Event List
@@ -317,7 +227,7 @@ struct TimeThumbnailSlotSheet: View {
                                     onSelectEvent(ev)
                                 } label: {
                                     HStack(spacing: 10) {
-                                        Text(TimeFormatting.clockHHMM(minutes: ev.startMin))
+                                        Text(TimeFormatting.clockHHMM(minutes: max(slotStartMin, ev.startMin)))
                                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                                             .foregroundColor(palette.mute)
                                             .frame(width: 42, alignment: .leading)
@@ -328,16 +238,18 @@ struct TimeThumbnailSlotSheet: View {
                                             .lineLimit(1)
                                             .frame(maxWidth: .infinity, alignment: .leading)
 
-                                        Text(TimeFormatting.durationCompact(ovSec))
-                                            .font(.system(size: 12, design: .monospaced))
-                                            .foregroundColor(palette.mute)
+                                        Text(TimeFormatting.durationChinese(ovSec))
+                                            .font(.system(size: 12).monospacedDigit())
+                                            .foregroundColor(palette.text)
+                                            .fixedSize(horizontal: true, vertical: false)
 
                                         Image(systemName: "chevron.right")
                                             .font(.system(size: 11, weight: .semibold))
                                             .foregroundColor(palette.mute.opacity(0.5))
                                     }
                                     .padding(.horizontal, 12)
-                                    .padding(.vertical, 11)
+                                    .padding(.vertical, 8)
+                                    .frame(minHeight: 44)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -370,30 +282,59 @@ struct TimeThumbnailSlotSheet: View {
         }
     }
 
-    private func filterPill(label: String, dotHex: String?, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                if let hex = dotHex {
-                    Circle()
-                        .fill(Color(lpHex: hex))
-                        .frame(width: 8, height: 8)
+    // One set of tappable comparison bars replaces duplicate filters and legends.
+    private var categoryFilters: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("按分类筛选")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button("全部 (\(slotEvents.count))") {
+                    filterCategoryId = nil
                 }
-                Text(label)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                .disabled(filterCategoryId == nil)
+                .frame(minHeight: 44)
             }
-            .foregroundColor(selected ? palette.onBrand : palette.ink)
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(selected ? palette.brand : palette.card)
-                    .overlay(
-                        Capsule(style: .continuous)
-                            .stroke(selected ? Color.clear : palette.line, lineWidth: 1)
-                    )
-            )
+            .foregroundColor(palette.ink)
+            ForEach(breakdown) { item in
+                let selected = item.id == filterCategoryId
+                Button {
+                    filterCategoryId = selected ? nil : item.id
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundColor(selected ? palette.brand : palette.mute)
+                            .accessibilityHidden(true)
+                        Text(item.name)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundColor(palette.ink)
+                            .lineLimit(2)
+                            .frame(width: 86, alignment: .leading)
+                        GeometryReader { bar in
+                            Capsule()
+                                .fill(palette.line.opacity(0.45))
+                                .overlay(alignment: .leading) {
+                                    Capsule()
+                                        .fill(Color(lpHex: item.softColor))
+                                        .frame(width: max(4, bar.size.width * CGFloat(item.pct / 100)))
+                                }
+                        }
+                        .frame(height: 7)
+                        Text(TimeFormatting.durationChinese(item.durationSec))
+                            .font(.footnote.monospacedDigit())
+                            .foregroundColor(palette.text)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
         }
-        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 

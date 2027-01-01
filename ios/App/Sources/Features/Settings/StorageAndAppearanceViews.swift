@@ -68,9 +68,9 @@ struct StorageSettingsView: View {
     }
 
     private func formatBytes(_ bytes: Int64) -> String {
+        if bytes < 1_000 { return "\(bytes) 字节" }
         let fmt = ByteCountFormatter()
         fmt.countStyle = .file
-        fmt.allowsNonnumericFormatting = false
         return fmt.string(fromByteCount: bytes)
     }
 }
