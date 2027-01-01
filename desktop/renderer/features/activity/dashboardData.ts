@@ -7,8 +7,11 @@ export function shiftDay(day: string, offset: number) {
   return dateKey(date);
 }
 
-export function historyDays(day: string) {
-  return Array.from({ length: 30 }, (_, i) => shiftDay(day, i - 15));
+export function historyDays(day: string, today?: string) {
+  // Keep the selected day centred when possible. At the recent end, show 30 real dates.
+  const end = shiftDay(day, 14);
+  const last = today && end > today ? today : end;
+  return Array.from({ length: 30 }, (_, i) => shiftDay(last, i - 29));
 }
 
 // Keep only totals in the trend cache. Titles and application names are needed for the selected day only.

@@ -1,8 +1,8 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Calendar, ChevronLeft, ChevronRight, Clock, Monitor, RefreshCw, Smartphone } from 'lucide-react';
 import { useFollowTodayDate } from '@renderer/shared/time';
-import { bounds, formatDuration, message, parseLocalDate, useCategories, useDay } from './data';
+import { formatDuration, message, parseLocalDate, useCategories, useDay } from './data';
 import { asLog } from './timelineModel';
 import { dayStats, historyDays, loadTrend, shiftDay } from './dashboardData';
 
@@ -11,6 +11,30 @@ const blue = '#5B8FF9';
 const orange = '#FA8C16';
 const control =
   'flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-gray-200 rounded-xl text-slate-600 text-sm font-semibold hover:bg-gray-50 hover:border-gray-300 transition-all shadow-sm';
+
+function moveTrendFocus(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const button = event.currentTarget;
+  let next: Element | null | undefined;
+  switch (event.key) {
+    case 'ArrowLeft':
+      next = button.previousElementSibling;
+      break;
+    case 'ArrowRight':
+      next = button.nextElementSibling;
+      break;
+    case 'Home':
+      next = button.parentElement?.firstElementChild;
+      break;
+    case 'End':
+      next = button.parentElement?.lastElementChild;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  if (next instanceof HTMLButtonElement) next.focus();
+}
 
 export function Dashboard({
   classification,
@@ -21,6 +45,7 @@ export function Dashboard({
 }) {
   const [day, setDay, today] = useFollowTodayDate();
   const [filter, setFilter] = useState('');
+  const [focusedDate, setFocusedDate] = useState<string | null>(null);
   const { categories, query } = useCategories();
   const filters = categories.flatMap((c) => [
     c,
@@ -30,15 +55,20 @@ export function Dashboard({
   const daily = useDay(day);
   const logs = useMemo(() => daily.data?.map(asLog) ?? [], [daily.data]);
   const stats = useMemo(() => dayStats(day, logs, category?.id ?? ''), [day, logs, category?.id]);
-  const days = historyDays(day);
+  const days = historyDays(day, today);
   const first = days[0]!;
-  const last = days.at(-1)!;
-  const through = last < today ? last : today;
+  const through = days.at(-1)!;
   const trend = useQuery({
     queryKey: ['activity', 'trend', first, through],
     queryFn: ({ signal }) => loadTrend(first, through, signal),
     staleTime: 30_000,
   });
+  const points = days.map((date) => ({
+    date,
+    value: date === day && daily.data ? stats.filtered : (trend.data?.[date]?.[category?.id ?? 'total'] ?? 0),
+  }));
+  const focusedPoint = points.find((point) => point.date === focusedDate);
+  const peak = Math.max(...points.map((point) => point.value));
   const queries = [query, daily, trend];
   const busy = queries.some((q) => q.isFetching);
   const refresh = () => queries.forEach((q) => void q.refetch());
@@ -58,7 +88,7 @@ export function Dashboard({
               {daily.data ? formatDuration(stats.filtered) : '—'}
             </span>
           </div>
-          <div className="flex flex-wrap justify-between items-center gap-4 mb-8">
+          <div className="flex flex-wrap justify-between items-center gap-4">
             <div className="flex items-center bg-gray-50 p-1 rounded-xl border border-gray-200">
               <button
                 aria-label="前一天"
@@ -121,59 +151,55 @@ export function Dashboard({
               {message(error)} <button onClick={refresh}>重试</button>
             </p>
           )}
-          <div className="relative pt-6 border-t border-dashed border-gray-100">
-            <div className="h-[80px] flex items-end justify-between gap-1 md:gap-2">
-              {days.map((date) => {
-                const future = date > today;
-                const selected = date === day;
-                const value = selected
-                  ? stats.filtered
-                  : (trend.data?.[date]?.[category?.id ?? 'total'] ?? 0);
-                const { start, end } = bounds(date);
-                const tip = date + ' · ' + (future ? '尚未到来' : formatDuration(value));
-                return (
-                  <button
-                    key={date}
-                    title={tip}
-                    aria-label={tip}
-                    aria-pressed={selected}
-                    disabled={future}
-                    onClick={() => setDay(date)}
-                    className="flex-1 h-full flex items-end group relative"
-                  >
-                    <span
-                      className={`w-full rounded-t-sm min-h-[4px] relative transition-all duration-300 ${
-                        future ? 'border-2 border-dashed border-gray-300' : 'group-hover:opacity-80'
-                      }`}
-                      style={{
-                        height: future ? '40%' : Math.min(100, (value * 100000) / (end - start)) + '%',
-                        backgroundColor: future
-                          ? undefined
-                          : selected
-                            ? (category?.color ?? orange)
-                            : category
-                              ? category.color + '80'
-                              : '#e5e7eb',
-                      }}
+          {trend.data && peak > 0 && (
+            <div className="mt-5 border-t border-slate-100 pt-4">
+              <div className="mb-3 flex items-center justify-between gap-2 text-xs text-slate-600">
+                <span className="font-semibold">30 天活动趋势</span>
+                <span className="tabular-nums">
+                  {focusedPoint
+                    ? focusedPoint.date + ' · ' + formatDuration(focusedPoint.value)
+                    : '最高 ' + formatDuration(peak)}
+                </span>
+              </div>
+              <div
+                role="group"
+                aria-label="30 天活动趋势"
+                className="flex h-20 items-end gap-0.5 sm:gap-1 lg:gap-2"
+              >
+                {points.map(({ date, value }) => {
+                  const selected = date === day;
+                  const tip = date + ' · ' + formatDuration(value);
+                  return (
+                    <button
+                      key={date}
+                      title={tip}
+                      aria-label={tip}
+                      aria-pressed={selected}
+                      tabIndex={date === (focusedPoint?.date ?? day) ? 0 : -1}
+                      onFocus={() => setFocusedDate(date)}
+                      onBlur={() => setFocusedDate(null)}
+                      onKeyDown={moveTrendFocus}
+                      onClick={() => setDay(date)}
+                      className="flex h-full min-w-0 flex-1 items-end rounded-sm hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700"
                     >
-                      {date === today && (
-                        <span className="absolute -top-8 left-1/2 -translate-x-1/2 flex flex-col items-center">
-                          <span className="bg-[#FA8C16] text-white text-[10px] font-bold px-2 py-0.5 rounded-full shadow-sm whitespace-nowrap">
-                            今天
-                          </span>
-                          <span className="border-x-4 border-x-transparent border-t-4 border-t-[#FA8C16]" />
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
+                      <span
+                        aria-hidden="true"
+                        className={`w-full rounded-t-sm transition-[height] motion-reduce:transition-none ${selected ? 'ring-2 ring-blue-800 ring-offset-1' : ''}`}
+                        style={{
+                          height: value ? `max(4px, ${(value / peak) * 100}%)` : '2px',
+                          backgroundColor: selected ? (category?.color ?? orange) : value ? '#7998bc' : '#cbd5e1',
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-2 flex justify-between text-xs tabular-nums text-slate-600">
+                <span>{first}</span>
+                <span>{through === today ? '今天' : through}</span>
+              </div>
             </div>
-            <div className="flex justify-between mt-2 px-1 text-[10px] font-bold text-gray-400">
-              <span>{first}</span>
-              <span>{last}</span>
-            </div>
-          </div>
+          )}
         </section>
         {daily.isPending || query.isPending ? (
           <p role="status">正在加载活动…</p>

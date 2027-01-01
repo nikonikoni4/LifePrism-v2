@@ -344,7 +344,7 @@ function Workspace({ instance }: { instance: string | null }) {
                             {done}
                             <span> / {planned.length}</span>
                           </b>
-                          {done === planned.length ? '今日全部完成' : '今日已完成'}
+                          {done === planned.length ? '今日全部完成' : `还剩 ${planned.length - done} 项`}
                           <span className="pct">{pct}%</span>
                         </div>
                         <Meter percent={pct} />
