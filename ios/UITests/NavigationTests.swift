@@ -98,6 +98,39 @@ final class NavigationTests: XCTestCase {
     func testDiary() { checkRoundTrip("diary", marker: "编辑") }
     func testMood() { checkRoundTrip("mood", marker: "心情记录") }
 
+    func testHomeLayoutCanReorderThenDiscard() {
+        button("首页").tap()
+        button("编辑首页").tap()
+        let diary = app.buttons["home.layout.mod:diary"]
+        let timeline = app.buttons["home.layout.mod:timeline"]
+        XCTAssertTrue(diary.waitForExistence(timeout: 5))
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        let firstPosition = diary.frame.minY
+        XCTAssertLessThan(firstPosition, timeline.frame.minY)
+        diary.tap()
+        button("下移").tap()
+        button("取消").tap()
+        let alert = app.alerts.firstMatch
+        XCTAssertTrue(alert.waitForExistence(timeout: 3))
+        alert.buttons["继续编辑"].tap()
+        XCTAssertGreaterThan(diary.frame.minY, timeline.frame.minY)
+        button("取消").tap()
+        alert.buttons["放弃修改"].tap()
+        XCTAssertTrue(diary.waitForNonExistence(timeout: 4))
+        button("编辑首页").tap()
+        XCTAssertTrue(diary.waitForExistence(timeout: 5))
+        XCTAssertLessThan(diary.frame.minY, timeline.frame.minY)
+    }
+
+    func testQuickAddRecordOpensTypePicker() {
+        button("首页").tap()
+        button("添加或快速跳转").tap()
+        button("自定义记录").tap()
+        button("新建记录").tap()
+        let create = app.buttons["records.createType"]
+        XCTAssertTrue(create.waitForExistence(timeout: 6) && create.isHittable)
+    }
+
     func testQuickMoodSaveKeepsTheCanvasResponsiveAndMatchesHistory() {
         open("mood")
         button("直接保存").tap()

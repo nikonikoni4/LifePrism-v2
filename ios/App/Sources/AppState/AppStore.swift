@@ -71,7 +71,7 @@ enum AppDestination: Hashable, Sendable {
     case valuesPlaceholder
     case commitmentsPlaceholder
     case habits
-    case records(external: Bool = false, day: String? = nil, typeId: String? = nil, query: String = "")
+    case records(external: Bool = false, day: String? = nil, typeId: String? = nil, query: String = "", createOnOpen: Bool = false)
     case timeTimeline(date: String?)
     case timeOverview(date: String?)
     case chatSessionsPlaceholder

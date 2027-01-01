@@ -47,6 +47,7 @@ struct RecordsView: View {
     @State private var ascending = false
     @State private var query = ""
     @State private var searching = false
+    @State private var pendingCreation: Bool
     @State private var sheet: RecordSheet?
     @State private var editor: RecordSession?
     @State private var pendingNewTypeEditor: CustomRecordType?
@@ -58,7 +59,10 @@ struct RecordsView: View {
     @FocusState private var focus: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(store: AppStore, external: Bool, day: String?, initialTypeId: String? = nil, initialQuery: String = "") {
+    init(
+        store: AppStore, external: Bool, day: String?,
+        initialTypeId: String? = nil, initialQuery: String = "", createOnOpen: Bool = false
+    ) {
         self.store = store
         if let typeId = initialTypeId, !external {
             _scope = State(initialValue: .type(typeId))
@@ -67,6 +71,7 @@ struct RecordsView: View {
         }
         _query = State(initialValue: initialQuery)
         _searching = State(initialValue: !initialQuery.isEmpty)
+        _pendingCreation = State(initialValue: createOnOpen && !external)
         _interval = State(initialValue: RecordInterval(day: day))
     }
 
@@ -164,6 +169,10 @@ struct RecordsView: View {
                 if Task.isCancelled { return }
                 if case .type(let id) = scope, !latest.types.contains(where: { $0.id == id }) { scope = .manual }
                 workspace = latest
+                if pendingCreation {
+                    pendingCreation = false
+                    if canCreate && sheet == nil && editor == nil { sheet = .createType }
+                }
                 loadingEarlier = false
                 failed = false
             } catch {
@@ -236,6 +245,7 @@ struct RecordsView: View {
                         Image(systemName: "plus").foregroundColor(.white).frame(width: 32, height: 32)
                             .background(accent, in: Circle()).frame(width: 44, height: 44)
                     }.accessibilityLabel("新建记录")
+                .disabled(workspace == nil)
                 }
             }
         }
@@ -460,12 +470,14 @@ struct RecordsView: View {
         Button { scope = target; sheet = nil } label: {
             HStack {
                 Image(systemName: icon).frame(width: 24).foregroundColor(color)
-                Text(label).foregroundColor(color)
+                Text(label).foregroundColor(.primary)
                 if let note { Text(note).font(.caption).foregroundColor(.secondary) }
                 Spacer()
                 if scope == target { Image(systemName: "checkmark").foregroundColor(accent) }
                 Text(String(count)).font(.footnote).foregroundColor(.secondary)
-            }.frame(minHeight: 38)
-        }.listRowBackground(scope == target ? accent.opacity(0.1) : Color(uiColor: .secondarySystemGroupedBackground))
+            }.frame(minHeight: 44)
+        }
+        .accessibilityAddTraits(scope == target ? .isSelected : [])
+        .listRowBackground(scope == target ? accent.opacity(0.1) : Color(uiColor: .secondarySystemGroupedBackground))
     }
 }

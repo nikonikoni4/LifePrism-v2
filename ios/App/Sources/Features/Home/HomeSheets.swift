@@ -23,6 +23,11 @@ struct HomeEditLayoutSheet: View {
     @State private var items: [HomeWidgetItem]
     @State private var wideModules: Set<HomeModuleKind>
     @State private var configSession: RecordWidgetConfigSession?
+    @State private var confirmClose = false
+
+    private var hasChanges: Bool {
+        items != initialConfig.items || wideModules != Set(initialConfig.wideModules)
+    }
 
     init(
         initialConfig: HomeLayoutConfig,
@@ -57,24 +62,27 @@ struct HomeEditLayoutSheet: View {
         NavigationStack {
             List {
                 Section {
-                    Text("相邻两个半宽组件会自动并排显示，单个半宽组件自动占满一行。首页布局仅保存在本机。")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                }
-
-                Section("已在首页 (\(items.count))") {
                     if items.isEmpty {
-                        Text("已移除全部组件，可从下方重新添加。")
+                        Text("从下方添加组件，完成后会显示在首页。")
                             .font(.subheadline)
                             .foregroundColor(palette.mute)
                     } else {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            editRow(item: item, index: index)
+                        ForEach(items) { item in
+                            editRow(item)
                         }
+                        .onMove { offsets, destination in
+                            items.move(fromOffsets: offsets, toOffset: destination)
+                        }
+                    }
+                } header: {
+                    Text("已在首页（\(items.count)）")
+                } footer: {
+                    if !items.isEmpty {
+                        Text("拖动排序，轻点组件可调整或移除。相邻的半宽组件会并排显示。")
                     }
                 }
 
-                Section("添加组件") {
+                Section {
                     Button {
                         configSession = RecordWidgetConfigSession(
                             editingWidgetId: nil,
@@ -88,7 +96,7 @@ struct HomeEditLayoutSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("自定义记录")
                                     .foregroundColor(palette.text)
-                                Text("绑定记录类型，可重复添加")
+                                Text("按记录类型添加，可重复选择")
                                     .font(.caption)
                                     .foregroundColor(palette.mute)
                             }
@@ -117,13 +125,22 @@ struct HomeEditLayoutSheet: View {
                             }
                         }
                     }
+                } header: {
+                    Text("添加组件")
+                } footer: {
+                    Text("布局仅保存在本机。")
                 }
             }
+            .environment(\.editMode, .constant(.active))
             .navigationTitle("编辑首页")
+            .interactiveDismissDisabled(hasChanges)
+            .confirmDiscard($confirmClose, discard: onCancel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: onCancel)
+                    Button("取消") {
+                        if hasChanges { confirmClose = true } else { onCancel() }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
@@ -160,156 +177,105 @@ struct HomeEditLayoutSheet: View {
                         configSession = nil
                     }
                 )
-                .presentationDetents([.medium, .large])
+                .presentationDetents([.large])
             }
         }
     }
 
     @ViewBuilder
-    private func editRow(item: HomeWidgetItem, index: Int) -> some View {
+    private func editRow(_ item: HomeWidgetItem) -> some View {
         switch item {
         case .module(let module):
-            HStack(spacing: 10) {
-                Image(systemName: module.systemImage)
-                    .foregroundColor(palette.brand)
-                    .frame(width: 22)
-                Text(module.displayTitle)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundColor(palette.ink)
-                    .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if module.supportsHalfWidth {
-                    let isWide = wideModules.contains(module)
-                    Button {
-                        if isWide { wideModules.remove(module) } else { wideModules.insert(module) }
-                    } label: {
-                        pillLabel(isWide ? "整行" : "半宽")
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                reorderAndDeleteControls(index: index)
-            }
-            .padding(.vertical, 2)
-
-        case .record(let widgetId, let config, let isWide):
+            widgetMenu(
+                item, title: module.displayTitle,
+                icon: module.systemImage, color: palette.brand,
+                isWide: module.supportsHalfWidth ? wideModules.contains(module) : nil
+            )
+        case .record(_, let config, let isWide):
             let type = typesById[config.typeId]
-            let title = type?.name ?? "自定义记录"
-            let iconName = type?.recordSymbol ?? "bookmark"
-            let iconColor = type.map { Color(lpHex: $0.color) } ?? palette.brand
+            let archived = type?.archived == true ? "已归档 · " : ""
+            widgetMenu(
+                item, title: type?.name ?? "自定义记录",
+                icon: type?.recordSymbol ?? "bookmark",
+                color: type.map { Color(lpHex: $0.color) } ?? palette.brand,
+                isWide: isWide,
+                detail: "\(archived)\(config.mode.displayTitle) · 近 \(config.days) 天"
+            )
+        }
+    }
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    Image(systemName: iconName)
-                        .foregroundColor(iconColor)
-                        .frame(width: 22)
-                    Text(title)
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(palette.ink)
-                        .lineLimit(1)
-                    if type?.archived == true {
-                        Text("已归档")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundColor(palette.mute)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(palette.mute.opacity(0.14))
-                            )
-                    }
-                    Spacer(minLength: 4)
-                    reorderAndDeleteControls(index: index)
+    private func widgetMenu(
+        _ item: HomeWidgetItem, title: String, icon: String, color: Color,
+        isWide: Bool?, detail: String? = nil
+    ) -> some View {
+        Menu {
+            if case .record(let id, let config, _) = item {
+                Button {
+                    configSession = RecordWidgetConfigSession(editingWidgetId: id, initialConfig: config)
+                } label: {
+                    Label("配置记录组件", systemImage: "slider.horizontal.3")
                 }
-
-                HStack(spacing: 8) {
-                    Text("\(config.mode.displayTitle) · 近 \(config.days) 天")
-                        .font(.caption)
-                        .foregroundColor(palette.mute)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Button {
-                        configSession = RecordWidgetConfigSession(
-                            editingWidgetId: widgetId,
-                            initialConfig: config
-                        )
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("配置")
-                        }
-                        .font(.caption.weight(.medium))
-                        .foregroundColor(palette.brand)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(Capsule(style: .continuous).fill(palette.soft))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        items[index] = .record(id: widgetId, config: config, isWide: !isWide)
-                    } label: {
-                        pillLabel(isWide ? "整行" : "半宽")
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.leading, 32)
             }
-            .padding(.vertical, 3)
-        }
-    }
-
-    private func pillLabel(_ text: String) -> some View {
-        Text(text)
-            .font(.caption.weight(.medium))
-            .foregroundColor(palette.brand)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(Capsule(style: .continuous).fill(palette.soft))
-    }
-
-    @ViewBuilder
-    private func reorderAndDeleteControls(index: Int) -> some View {
-        Button {
-            move(index, delta: -1)
+            if let isWide {
+                Button {
+                    switch item {
+                    case .module(let module):
+                        if isWide { wideModules.remove(module) } else { wideModules.insert(module) }
+                    case .record(let id, let config, _):
+                        guard let index = items.firstIndex(of: item) else { return }
+                        items[index] = .record(id: id, config: config, isWide: !isWide)
+                    }
+                } label: {
+                    Label(isWide ? "设为半宽" : "设为整行", systemImage: isWide ? "rectangle.split.2x1" : "rectangle")
+                }
+            }
+            if items.first != item {
+                Button { move(item, delta: -1) } label: { Label("上移", systemImage: "arrow.up") }
+            }
+            if items.last != item {
+                Button { move(item, delta: 1) } label: { Label("下移", systemImage: "arrow.down") }
+            }
+            Button(role: .destructive) {
+                items.removeAll { $0.id == item.id }
+            } label: {
+                Label("从首页移除", systemImage: "minus.circle")
+            }
         } label: {
-            Image(systemName: "arrow.up")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 28, height: 28)
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .foregroundColor(color)
+                    .frame(width: 22)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.body.weight(.medium)).foregroundColor(palette.ink)
+                    if let detail {
+                        Text(detail).font(.caption).foregroundColor(palette.mute)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
+                if let isWide {
+                    Text(isWide ? "整行" : "半宽")
+                        .font(.caption.weight(.medium))
+                        .foregroundColor(palette.mute)
+                        .fixedSize()
+                }
+                Image(systemName: "ellipsis")
+                    .foregroundColor(palette.brand)
+                    .frame(width: 30)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundColor(index == 0 ? palette.line : palette.brand)
-        .disabled(index == 0)
-
-        Button {
-            move(index, delta: 1)
-        } label: {
-            Image(systemName: "arrow.down")
-                .font(.system(size: 13, weight: .semibold))
-                .frame(width: 28, height: 28)
-        }
-        .buttonStyle(.plain)
-        .foregroundColor(index == items.count - 1 ? palette.line : palette.brand)
-        .disabled(index == items.count - 1)
-
-        Button {
-            items.remove(at: index)
-        } label: {
-            Image(systemName: "minus.circle.fill")
-                .font(.system(size: 18))
-                .foregroundColor(palette.danger)
-        }
-        .buttonStyle(.plain)
+        .accessibilityLabel("调整\(title)")
+        .accessibilityValue([detail, isWide.map { $0 ? "整行" : "半宽" }].compactMap { $0 }.joined(separator: "，"))
+        .accessibilityIdentifier("home.layout.\(item.id)")
     }
 
-    private func move(_ index: Int, delta: Int) {
-        let target = index + delta
-        guard target >= 0, target < items.count else { return }
-        let item = items.remove(at: index)
-        items.insert(item, at: target)
+    private func move(_ item: HomeWidgetItem, delta: Int) {
+        guard let index = items.firstIndex(of: item), items.indices.contains(index + delta) else { return }
+        items.swapAt(index, index + delta)
     }
 }
 
@@ -327,6 +293,25 @@ struct HomeRecordWidgetConfigSheet: View {
     @State private var trendFieldKey: String
     @State private var highlightKeys: [String]
     @State private var days: Int
+    @State private var original: HomeRecordWidgetConfig?
+    @State private var confirmClose = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var draft: HomeRecordWidgetConfig {
+        HomeRecordWidgetConfig(
+            typeId: selectedTypeId,
+            mode: mode,
+            trendFieldKey: mode == .trend ? trendFieldKey : nil,
+            highlightFieldKeys: activeHighlights,
+            days: days
+        )
+    }
+
+    private var hasChanges: Bool { original.map { $0 != draft } ?? false }
+
+    private var optionsLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+    }
 
     init(
         manualTypes: [CustomRecordType],
@@ -379,7 +364,7 @@ struct HomeRecordWidgetConfigSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("记录类型") {
+                Section {
                     if availableTypes.isEmpty {
                         Text("暂无可用记录类型，请先在自定义记录中创建或同步。")
                             .font(.subheadline)
@@ -401,7 +386,7 @@ struct HomeRecordWidgetConfigSheet: View {
 
                 if selectedType != nil {
                     Section {
-                        HStack(spacing: 8) {
+                        optionsLayout {
                             ForEach(HomeRecordWidgetMode.allCases, id: \.self) { m in
                                 let disabled = (m == .trend && numericFields.isEmpty)
                                 Button {
@@ -415,6 +400,7 @@ struct HomeRecordWidgetConfigSheet: View {
                                         .foregroundColor(mode == m ? palette.onBrand : palette.text)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 8)
+                                        .frame(minHeight: 44)
                                         .background(
                                             Capsule(style: .continuous)
                                                 .fill(mode == m ? palette.brand : palette.soft)
@@ -422,6 +408,7 @@ struct HomeRecordWidgetConfigSheet: View {
                                 }
                                 .buttonStyle(.plain)
                                 .disabled(disabled)
+                                .accessibilityAddTraits(mode == m ? .isSelected : [])
                                 .opacity(disabled ? 0.38 : 1)
                             }
                         }
@@ -472,8 +459,11 @@ struct HomeRecordWidgetConfigSheet: View {
                                                 .foregroundColor(palette.brand)
                                         }
                                     }
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(checked ? .isSelected : [])
                                 .disabled(disabled)
                             }
                         } header: {
@@ -486,7 +476,7 @@ struct HomeRecordWidgetConfigSheet: View {
                     }
 
                     Section("时间范围") {
-                        HStack(spacing: 8) {
+                        optionsLayout {
                             ForEach(HomeRecordWidgetConfig.allowedDays, id: \.self) { range in
                                 Button {
                                     days = range
@@ -496,35 +486,41 @@ struct HomeRecordWidgetConfigSheet: View {
                                         .foregroundColor(days == range ? palette.onBrand : palette.text)
                                         .frame(maxWidth: .infinity)
                                         .padding(.vertical, 8)
+                                        .frame(minHeight: 44)
                                         .background(
                                             Capsule(style: .continuous)
                                                 .fill(days == range ? palette.brand : palette.soft)
                                         )
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(days == range ? .isSelected : [])
                             }
                         }
                         .padding(.vertical, 2)
                     }
                 }
             }
-            .navigationTitle(initialConfig == nil ? "添加自定义记录组件" : "配置自定义记录")
+            .navigationTitle(initialConfig == nil ? "添加记录组件" : "配置记录组件")
+            .onAppear {
+                guard original == nil else { return }
+                if initialConfig == nil, availableTypes.count == 1, let type = availableTypes.first {
+                    chooseType(type.id)
+                }
+                original = draft
+            }
+            .interactiveDismissDisabled(hasChanges)
+            .confirmDiscard($confirmClose, discard: onCancel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消", action: onCancel)
+                    Button("取消") {
+                        if hasChanges { confirmClose = true } else { onCancel() }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("应用") {
                         guard isValid else { return }
-                        let result = HomeRecordWidgetConfig(
-                            typeId: selectedTypeId,
-                            mode: mode,
-                            trendFieldKey: mode == .trend ? trendFieldKey : nil,
-                            highlightFieldKeys: activeHighlights,
-                            days: days
-                        )
-                        onApply(result)
+                        onApply(draft)
                     }
                     .fontWeight(.semibold)
                     .disabled(!isValid)
@@ -601,11 +597,11 @@ struct HomeQuickAddSheet: View {
 
     private var palette: LifePrismPalette { store.palette }
 
-    private let gridColumns = [
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
-    ]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: typeSize.isAccessibilitySize ? 2 : 3)
+    }
 
     var body: some View {
         NavigationStack {
@@ -629,7 +625,8 @@ struct HomeQuickAddSheet: View {
                                             .foregroundColor(palette.brand)
                                     }
                                     Text(module.title)
-                                        .font(.system(size: 13.5, weight: .medium))
+                                        .font(.subheadline.weight(.medium))
+                                            .multilineTextAlignment(.center)
                                         .foregroundColor(palette.ink)
                                 }
                                 .frame(maxWidth: .infinity)
@@ -647,7 +644,7 @@ struct HomeQuickAddSheet: View {
                 }
             }
             .background(palette.base.ignoresSafeArea())
-            .navigationTitle(selectedModule?.title ?? "选择模块")
+            .navigationTitle(selectedModule?.title ?? "快速操作")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -674,27 +671,32 @@ struct HomeQuickAddSheet: View {
         VStack(spacing: 0) {
             switch module {
             case .diary:
-                actionRow(icon: "pencil.line", title: "续写今日日记", subtitle: "直接进入今日编辑模式") {
+                actionRow(icon: "pencil.line", title: "写今日日记") {
                     onDismiss()
                     store.push(.diary(date: today, startInEdit: true), in: .home)
                 }
                 Divider().padding(.leading, 56)
-                actionRow(icon: "book.closed", title: "打开日记", subtitle: "阅读与回顾历史日记") {
+                actionRow(icon: "book.closed", title: "阅读日记") {
                     onDismiss()
                     store.push(.diary(date: today, startInEdit: false), in: .home)
                 }
             case .mood:
-                actionRow(icon: "face.smiling", title: "记一次心情", subtitle: "打开心境滑块记录此刻状态") {
+                actionRow(icon: "face.smiling", title: "记一次心情") {
                     onDismiss()
                     store.push(.mood(mode: .present, initialDay: nil), in: .home)
                 }
                 Divider().padding(.leading, 56)
-                actionRow(icon: "clock.arrow.circlepath", title: "查看心情历史", subtitle: "时间线、标签筛选与检索") {
+                actionRow(icon: "clock.arrow.circlepath", title: "查看心情历史") {
                     onDismiss()
                     store.push(.mood(mode: .record, initialDay: nil), in: .home)
                 }
             case .records:
-                actionRow(icon: "square.stack.3d.up", title: "查看自定义记录", subtitle: "查看手记、表格与趋势") {
+                actionRow(icon: "square.and.pencil", title: "新建记录") {
+                    onDismiss()
+                    store.push(.records(createOnOpen: true), in: .home)
+                }
+                Divider().padding(.leading, 56)
+                actionRow(icon: "square.stack.3d.up", title: "查看全部记录") {
                     onDismiss()
                     store.push(.records(), in: .home)
                 }
@@ -704,7 +706,7 @@ struct HomeQuickAddSheet: View {
                     store.push(.commitmentsPlaceholder, in: .home)
                 }
             case .chat:
-                actionRow(icon: "square.and.pencil", title: "新建会话", subtitle: "创建本地可同步对话并切至聊天页") {
+                actionRow(icon: "square.and.pencil", title: "新建会话") {
                     onDismiss()
                     Task {
                         await store.createChatSession()
@@ -712,7 +714,7 @@ struct HomeQuickAddSheet: View {
                     }
                 }
                 Divider().padding(.leading, 56)
-                actionRow(icon: "bubble.left.and.bubble.right", title: "查看会话列表", subtitle: "管理全部历史会话") {
+                actionRow(icon: "bubble.left.and.bubble.right", title: "会话记录") {
                     onDismiss()
                     store.push(.chatSessionsPlaceholder, in: .chat)
                 }
@@ -722,7 +724,7 @@ struct HomeQuickAddSheet: View {
                     store.push(.timeTimeline(date: today), in: .home)
                 }
                 Divider().padding(.leading, 56)
-                actionRow(icon: "chart.pie", title: "概览", subtitle: "查看活动分类占比与近 30 天趋势") {
+                actionRow(icon: "chart.pie", title: "活动概览", subtitle: "分类占比与近 30 天趋势") {
                     onDismiss()
                     store.push(.timeOverview(date: today), in: .home)
                 }
@@ -738,7 +740,7 @@ struct HomeQuickAddSheet: View {
     private func actionRow(
         icon: String,
         title: String,
-        subtitle: String,
+        subtitle: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -753,11 +755,13 @@ struct HomeQuickAddSheet: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.body.weight(.medium))
                         .foregroundColor(palette.ink)
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundColor(palette.mute)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.footnote)
+                            .foregroundColor(palette.mute)
+                    }
                 }
                 Spacer()
                 Image(systemName: "chevron.right")

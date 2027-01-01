@@ -30,9 +30,13 @@ struct RecordBadge: View {
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: type?.recordSymbol ?? "square.and.pencil")
-            Text(type?.name ?? "已删除类型").fontWeight(.semibold).lineLimit(1)
+                .foregroundColor(type.map { Color(lpHex: $0.color) } ?? .secondary)
+                .accessibilityHidden(true)
+            Text(type?.name ?? "已删除类型")
+                .fontWeight(.semibold)
+                .lineLimit(2)
+                .foregroundColor(type == nil ? .secondary : .primary)
         }
-        .foregroundColor(type.map { Color(lpHex: $0.color) } ?? .secondary)
     }
 }
 
