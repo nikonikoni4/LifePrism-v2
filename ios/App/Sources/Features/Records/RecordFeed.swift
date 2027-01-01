@@ -26,6 +26,7 @@ extension CustomRecordType {
 
 struct RecordBadge: View {
     let type: CustomRecordType?
+    var textColor: Color? = nil
 
     var body: some View {
         HStack(spacing: 6) {
@@ -35,7 +36,7 @@ struct RecordBadge: View {
             Text(type?.name ?? "已删除类型")
                 .fontWeight(.semibold)
                 .lineLimit(2)
-                .foregroundColor(type == nil ? .secondary : .primary)
+                .foregroundColor(textColor ?? (type == nil ? .secondary : .primary))
         }
     }
 }
@@ -175,8 +176,15 @@ private struct RecordCard: View {
 struct RecordTable: View {
     let rows: [RecordRow]
     let type: CustomRecordType?
+    let palette: LifePrismPalette
     let open: (RecordRow) -> Void
-    @State private var leading: CGFloat = 0
+    @Environment(\.displayScale) private var displayScale
+    @ScaledMetric(relativeTo: .caption) private var dateWidth: CGFloat = 92
+    @ScaledMetric(relativeTo: .footnote) private var typeWidth: CGFloat = 92
+    @ScaledMetric(relativeTo: .caption) private var headerHeight: CGFloat = 36
+    @ScaledMetric(relativeTo: .footnote) private var rowHeight: CGFloat = 54
+
+    private var timeWidth: CGFloat { min(132, max(84, dateWidth)) }
 
     private var fields: [RecordField]? {
         type?.fields.filter { field in field.active || rows.contains { $0.record.fields[field.id] != nil } }
@@ -184,54 +192,81 @@ struct RecordTable: View {
 
     var body: some View {
         let columns = fields
-        return ScrollView([.horizontal, .vertical]) {
-            LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                Section {
-                    ForEach(rows) { row in
-                        Button { open(row) } label: {
-                            line(row, columns: columns)
-                        }.buttonStyle(.plain)
-                    }
-                } header: { line(nil, columns: columns) }
+        return GeometryReader { viewport in
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        ForEach(rows) { row in
+                            Button { open(row) } label: {
+                                line(row, columns: columns, viewportWidth: viewport.size.width)
+                            }.buttonStyle(.plain)
+                        }
+                    } header: { line(nil, columns: columns, viewportWidth: viewport.size.width) }
+                }
             }
-            .background(GeometryReader { geometry in
-                Color.clear.preference(key: RecordTableOffset.self, value: geometry.frame(in: .named("recordTable")).minX)
-            })
+            .id(type?.id)
+            .coordinateSpace(name: "recordTable")
+            .background(palette.diarySurface)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
-        .coordinateSpace(name: "recordTable")
-        .onPreferenceChange(RecordTableOffset.self) { leading = max(0, -$0) }
-        .background(Color(uiColor: .systemBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .padding(.vertical, 12)
+        .frame(maxHeight: headerHeight + CGFloat(rows.count) * max(44, rowHeight))
+        .padding(.vertical, 8)
     }
 
-    private func line(_ row: RecordRow?, columns: [RecordField]?) -> some View {
-        let background = Color(uiColor: row == nil ? .secondarySystemBackground : .systemBackground)
+    private func line(_ row: RecordRow?, columns: [RecordField]?, viewportWidth: CGFloat) -> some View {
+        let summaryWidth = min(280, max(148, viewportWidth - timeWidth - typeWidth))
+        let background = row == nil ? palette.diarySurfaceMuted : palette.diarySurface
+        let height = row == nil ? headerHeight : max(44, rowHeight)
         return HStack(spacing: 0) {
+            GeometryReader { cell in
+                Group {
+                    if let row {
+                        VStack(spacing: 2) {
+                            if row.day.prefix(4) == todayLocalDateString().prefix(4) {
+                                Text(row.day.suffix(5))
+                            } else {
+                                ViewThatFits(in: .horizontal) {
+                                    Text(row.day).fixedSize()
+                                    VStack(spacing: 0) {
+                                        Text(row.day.prefix(4))
+                                        Text(row.day.suffix(5))
+                                    }
+                                }
+                            }
+                            Text(DateFormatters.localClockString(fromUtcIso: row.record.occurredAt))
+                                .foregroundColor(palette.diaryMute)
+                        }.font(.caption.monospacedDigit())
+                    } else { Text("发生时间") }
+                }
+                .lineLimit(1).minimumScaleFactor(0.65)
+                .padding(.horizontal, 6)
+                .frame(width: timeWidth, height: height)
+                .background(background)
+                .overlay(alignment: .trailing) { palette.diaryBorder.frame(width: 1 / displayScale) }
+                .offset(x: max(0, -cell.frame(in: .named("recordTable")).minX))
+            }
+            .frame(width: timeWidth, height: height).zIndex(1)
             Group {
                 if let row {
-                    VStack(spacing: 2) {
-                        Text(row.day.prefix(4) == todayLocalDateString().prefix(4) ? String(row.day.suffix(5)) : row.day)
-                        Text(DateFormatters.localClockString(fromUtcIso: row.record.occurredAt)).foregroundColor(.secondary)
-                    }.font(.caption.monospacedDigit())
-                } else { Text("发生时间") }
-            }.frame(width: 84, height: row == nil ? 48 : 70).background(background)
-                .overlay(alignment: .trailing) { Divider() }.offset(x: leading).zIndex(1)
-            Group {
-                if let row { RecordBadge(type: row.type) } else { Text("类型") }
-            }.frame(width: 110, alignment: .leading).padding(.leading, 10)
+                    RecordBadge(type: row.type, textColor: row.type == nil ? palette.diaryMute : palette.diaryInk)
+                } else { Text("类型") }
+            }.padding(.leading, 10).frame(width: typeWidth, alignment: .leading)
             if let columns {
                 ForEach(columns) { field in
                     Text(row.map { $0.record.fields[field.id]?.displayText ?? "—" } ?? (field.displayName + " " + field.unit))
                         .frame(width: 112, alignment: .leading).padding(.horizontal, 6)
                 }
             } else {
-                Text(row.map(summary) ?? "字段").frame(width: 194, alignment: .leading).padding(.horizontal, 6)
+                Text(row.map(summary) ?? "字段").padding(.horizontal, 6).frame(width: summaryWidth, alignment: .leading)
             }
-            Text(row.map(excerpt) ?? "正文 / 转写").frame(width: 218, alignment: .leading).padding(.horizontal, 8)
+            Text(row.map(excerpt) ?? "正文 / 转写").padding(.horizontal, 8)
+                .frame(width: max(234, viewportWidth - timeWidth), alignment: .leading)
         }
-        .font(.subheadline).lineLimit(2).background(background)
-        .overlay(alignment: .bottom) { Divider() }.contentShape(Rectangle())
+        .font(row == nil ? .caption.weight(.semibold) : .footnote)
+        .foregroundColor(row == nil ? palette.diaryMute : palette.diaryInk)
+        .lineLimit(2).background(background)
+        .overlay(alignment: .bottom) { palette.diaryBorder.frame(height: 1 / displayScale) }
+        .contentShape(Rectangle())
     }
 
     private func summary(_ row: RecordRow) -> String {
@@ -245,9 +280,4 @@ struct RecordTable: View {
         if !row.record.contentMd.isEmpty { return String(row.record.contentMd.prefix(160)) }
         return row.media.compactMap(\.transcriptText).first ?? "—"
     }
-}
-
-private struct RecordTableOffset: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }

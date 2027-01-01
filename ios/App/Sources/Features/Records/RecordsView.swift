@@ -317,7 +317,7 @@ struct RecordsView: View {
                 }
             }.multilineTextAlignment(.center).padding(.top, 72).padding(.horizontal, 16)
         } else if tab == .table {
-            RecordTable(rows: visible, type: selected) { open($0) }
+            RecordTable(rows: visible, type: selected, palette: palette) { open($0) }
         } else {
             RecordFeed(store: store, rows: visible) { open($0) }
         }
