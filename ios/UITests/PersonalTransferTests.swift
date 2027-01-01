@@ -120,6 +120,53 @@ final class PersonalTransferTests: XCTestCase {
         closeAndDisable()
     }
 
+    private func swipeBack() {
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.42))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.42))
+        edge.press(forDuration: 0.05, thenDragTo: end)
+        XCTAssertTrue(entry.waitForExistence(timeout: 4) && entry.isHittable)
+    }
+
+    func testEdgeSwipeReturnsToHome() {
+        open("empty")
+        swipeBack()
+        XCTAssertTrue(app.buttons["设置"].isHittable)
+    }
+
+    func testManualRefreshAndAttachmentPreview() async throws {
+        open("day")
+        let sync = app.buttons["立即同步"]
+        XCTAssertTrue(sync.isHittable)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '保存或分享'")).firstMatch.exists)
+        capture("transfer-light")
+        sync.tap()
+        XCTAssertTrue(app.staticTexts["已同步"].waitForExistence(timeout: 6))
+        capture("transfer-synced")
+        let image = app.buttons["预览湖畔日落.png"]
+        XCTAssertTrue(image.isHittable)
+        image.tap()
+        // Quick Look renders out-of-process. Allow its presentation animation to finish.
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        XCTAssertFalse(sync.isHittable)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        capture("transfer-preview")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.095, dy: 0.069)).tap()
+        XCTAssertTrue(sync.waitForExistence(timeout: 5) && sync.isHittable)
+        sync.tap()
+        XCTAssertTrue(app.staticTexts["已同步"].waitForExistence(timeout: 6))
+        swipeBack()
+    }
+
+    func testNightConversation() {
+        launch("night", night: true)
+        toggle(true)
+        enter()
+        capture("transfer-dark")
+        XCTAssertTrue(app.buttons["立即同步"].isHittable)
+        swipeBack()
+    }
+
     func testSevenDayBoundary() {
         open("expired")
         XCTAssertTrue(app.staticTexts["发送文字、照片或文件到电脑"].exists)

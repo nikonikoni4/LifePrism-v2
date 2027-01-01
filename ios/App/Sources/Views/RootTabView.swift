@@ -121,7 +121,8 @@ struct RootTabView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if !isKeyboardVisible && store.selectedTab != .chat {
+                if !isKeyboardVisible && store.selectedTab != .chat &&
+                    !(store.selectedTab == .home && store.homePath.last == .personalTransfer) {
                     CustomTabBar(store: store, voice: voice)
                 }
             }
@@ -192,6 +193,9 @@ struct RootTabView: View {
             TimeOverviewView(store: store, initialDate: date)
         case .chatSessionsPlaceholder:
             ChatSessionsView(store: store)
+        case .personalTransfer:
+            TransferDestination(store: store)
+                .customBackNavigation()
         case .settingsSync:
             SyncAndPairingView(store: store)
         case .settingsLlm:

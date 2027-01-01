@@ -76,6 +76,7 @@ enum AppDestination: Hashable, Sendable {
     case timeTimeline(date: String?)
     case timeOverview(date: String?)
     case chatSessionsPlaceholder
+    case personalTransfer
     case settingsSync
     case settingsLlm
     case settingsStorage
@@ -194,6 +195,9 @@ final class AppStore: ObservableObject {
     private let storageQueue = DispatchQueue(label: "com.lifeprism.app.storage", qos: .userInitiated)
     private var container: AppContainer?
     var objectStorage: MobileObjectStorage? { container?.objectStorage }
+    #if targetEnvironment(simulator)
+    lazy var transferPreview = TransferPreviewThread.isolatedExample()
+    #endif
     var fileTransfers: FileTransferService? {
         #if targetEnvironment(simulator)
         if Self.isNavigationTest { return nil }

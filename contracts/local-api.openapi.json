@@ -3135,6 +3135,28 @@
         "title": "KnownDeviceResponse",
         "type": "object"
       },
+      "LocalTransferSync": {
+        "additionalProperties": false,
+        "description": "Only the local desktop API can request an immediate mailbox exchange.",
+        "properties": {
+          "op": {
+            "const": "sync",
+            "title": "Op",
+            "type": "string"
+          },
+          "thread": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Thread",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op",
+          "thread"
+        ],
+        "title": "LocalTransferSync",
+        "type": "object"
+      },
       "ManualLabel": {
         "additionalProperties": false,
         "properties": {
@@ -10180,7 +10202,15 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TransferCommand"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/TransferCommand"
+                  },
+                  {
+                    "$ref": "#/components/schemas/LocalTransferSync"
+                  }
+                ],
+                "title": "Body"
               }
             }
           },

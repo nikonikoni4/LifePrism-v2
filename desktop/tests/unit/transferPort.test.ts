@@ -22,7 +22,9 @@ describe('personal transfer bridge', () => {
       if (cmd.kind !== 'personalTransfer') throw new Error();
       const body = cmd.data;
       if (body.op === 'list') return { thread, notice: '', items: [] };
+      if (body.op === 'copyImage') throw new Error('unexpected clipboard');
       if (body.thread !== thread) throw new Error('wrong target');
+      if (body.op === 'sync') return { result: 'cloud' };
       if (body.op === 'push') {
         pieces.push(body);
         return { id: body.id, offset: body.offset + atob(body.data).length };
@@ -33,6 +35,7 @@ describe('personal transfer bridge', () => {
     const port = createTransferPort();
     await expect(port.send('draft')).rejects.toThrow('连接手机');
     expect(await port.list()).toEqual([]);
+    await expect(port.sync()).resolves.toBe('cloud');
     await port.send('合成消息');
     const first = pieces[0]!;
     expect(first.kind).toBe('text');
@@ -50,6 +53,7 @@ describe('personal transfer bridge', () => {
     await expect(port.read(id)).rejects.toThrow('校验失败');
     thread = 'b'.repeat(64);
     await expect(port.list()).rejects.toThrow('设备已切换');
+    await expect(port.sync()).rejects.toThrow('wrong target');
     await expect(port.send('不能转给另一台手机')).rejects.toThrow('wrong target');
     expect(pieces).toHaveLength(3);
   });

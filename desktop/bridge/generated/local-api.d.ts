@@ -3038,6 +3038,19 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * LocalTransferSync
+         * @description Only the local desktop API can request an immediate mailbox exchange.
+         */
+        LocalTransferSync: {
+            /**
+             * Op
+             * @constant
+             */
+            op: "sync";
+            /** Thread */
+            thread: string;
+        };
         /** ManualLabel */
         ManualLabel: {
             /** Category Id */
@@ -6393,7 +6406,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TransferCommand"];
+                "application/json": components["schemas"]["TransferCommand"] | components["schemas"]["LocalTransferSync"];
             };
         };
         responses: {

@@ -86,6 +86,11 @@ export const settingsCommand = z.discriminatedUnion('kind', [
     kind: z.literal('personalTransfer'),
     data: z.discriminatedUnion('op', [
       z.strictObject({ op: z.literal('list') }),
+      z.strictObject({ op: z.literal('sync'), thread: transferRef.thread }),
+      z.strictObject({
+        op: z.literal('copyImage'),
+        png: z.instanceof(Uint8Array).refine(bytes => bytes.byteLength >= 24 && bytes.byteLength <= 32 * 1024 * 1024),
+      }),
       z.strictObject({ op: z.literal('retry'), ...transferRef }),
       z.strictObject({ op: z.literal('read'), ...transferRef, offset }),
       z.strictObject({

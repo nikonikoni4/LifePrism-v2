@@ -23,21 +23,31 @@ struct TransferConversation: View {
     @AppStorage(TransferPreference.enabledKey, store: TransferPreference.store) private var enabled = false
 
     private var accent: Color { Color(lpHex: palette.colorScheme == .dark ? "#85D7BF" : "#18685B") }
+    private var background: Color { palette.colorScheme == .dark ? palette.base : Color(lpHex: "#F5F4F0") }
+    private var bubbleColor: Color { Color(lpHex: palette.colorScheme == .dark ? "#204D44" : "#CDEEDC") }
     private var canSend: Bool { ready && !sending && enabled }
     private var canSendText: Bool { canSend && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
-            TransferHeader(palette: palette, subtitle: "7 天后自动清理")
+            TransferHeader(palette: palette, synchronize: ready && enabled ? syncNow : nil)
             if let notice {
                 Text(notice).font(.subheadline).foregroundStyle(palette.mute)
                     .multilineTextAlignment(.center).padding(12)
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 16) {
-                        ForEach(rows) { item in
-                            row(item)
+                    let lastSent = rows.last(where: { $0.mine })?.id
+                    LazyVStack(spacing: 15) {
+                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, item in
+                            if index == 0 || item.created - rows[index - 1].created > 300 {
+                                let date = Date(timeIntervalSince1970: TimeInterval(item.created))
+                                Text(date, format: Calendar.current.isDateInToday(date)
+                                     ? .dateTime.hour().minute()
+                                     : .dateTime.month(.twoDigits).day(.twoDigits).hour().minute())
+                                    .font(.caption).foregroundStyle(palette.mute)
+                            }
+                            row(item, latest: item.id == lastSent)
                         }
                         Color.clear.frame(height: 1).id("end")
                     }.padding(16)
@@ -47,7 +57,7 @@ struct TransferConversation: View {
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
                     if typing { proxy.scrollTo("end", anchor: .bottom) }
                 }
-                .background(palette.base.onTapGesture { typing = false })
+                .background(background.onTapGesture { typing = false })
                 .overlay {
                     if rows.isEmpty {
                         VStack(spacing: 12) {
@@ -60,7 +70,7 @@ struct TransferConversation: View {
             composer
         }
         .foregroundStyle(palette.text)
-        .background(palette.base.ignoresSafeArea())
+        .background(background.ignoresSafeArea())
         .preferredColorScheme(palette.colorScheme)
         .tint(accent)
         .task(id: enabled && phase == .active) {
@@ -112,6 +122,14 @@ struct TransferConversation: View {
         } message: { Text(issue ?? "") }
     }
 
+    private func syncNow() async -> Bool {
+        guard enabled, phase == .active, let thread, let service else { return false }
+        let success = await service.refresh(thread: thread)
+        guard !Task.isCancelled else { return false }
+        await reload()
+        return success && ready && notice == nil
+    }
+
     private func reload() async {
         guard let service else { notice = "请先配对电脑或连接同一个云端。"; return }
         do {
@@ -139,13 +157,13 @@ struct TransferConversation: View {
         } catch { issue = error.localizedDescription }
     }
 
-    private func row(_ item: TransferRecord) -> some View {
+    private func row(_ item: TransferRecord, latest: Bool) -> some View {
         HStack(alignment: .top, spacing: 9) {
             if item.mine { Spacer(minLength: 30) } else { avatar(false) }
             VStack(alignment: item.mine ? .trailing : .leading, spacing: 5) {
                 if let text = item.text {
                     Text(text).textSelection(.enabled).padding(.horizontal, 14).padding(.vertical, 11)
-                        .background(item.mine ? accent.opacity(0.16) : palette.card, in: RoundedRectangle(cornerRadius: 14))
+                        .background(item.mine ? bubbleColor : palette.card, in: RoundedRectangle(cornerRadius: 14))
                         .contextMenu {
                             Button {
                                 UIPasteboard.general.setItems([["public.utf8-plain-text": text]], options: [.localOnly: true])
@@ -154,13 +172,13 @@ struct TransferConversation: View {
                 } else if let service {
                     TransferAttachment(item: item, service: service, palette: palette, preview: $preview)
                 }
-                HStack(spacing: 6) {
-                    Text(Date(timeIntervalSince1970: TimeInterval(item.created)), format: .dateTime.month().day().hour().minute())
-                    if item.mine {
+                if item.mine {
+                    HStack(spacing: 6) {
                         switch item.status {
                         case .pending: Text("待发送")
                         case .sent: Text("已中转，等待接收")
-                        case .delivered: Text("已送达")
+                        case .delivered:
+                            if latest { Label("已送达", systemImage: "checkmark") }
                         case .failed:
                             Text("发送失败").foregroundStyle(palette.danger)
                             Button("重试") {
@@ -170,8 +188,8 @@ struct TransferConversation: View {
                                 }
                             }.padding(.vertical, 8)
                         }
-                    }
-                }.font(.caption).foregroundStyle(palette.mute)
+                    }.font(.caption).foregroundStyle(palette.mute)
+                }
             }
             if item.mine { avatar(true) } else { Spacer(minLength: 30) }
         }
@@ -194,7 +212,7 @@ struct TransferConversation: View {
             TextField("输入消息", text: $draft, axis: .vertical)
                 .focused($typing).lineLimit(1...5)
                 .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 44)
-                .background(palette.base, in: RoundedRectangle(cornerRadius: 19))
+                .background(background, in: RoundedRectangle(cornerRadius: 19))
                 .accessibilityIdentifier("transfer.draft").disabled(!canSend)
             Button {
                 Task { await send(.text, "", Data(draft.utf8)) }
@@ -221,23 +239,16 @@ private struct TransferAttachment: View {
     @State private var failed = false
 
     var body: some View {
-        HStack {
-            Button { preview = url } label: {
-                if let thumbnail {
-                    Image(uiImage: thumbnail).resizable().scaledToFit().frame(maxWidth: 195, maxHeight: 215)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                } else {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label(item.name, systemImage: "doc").lineLimit(2)
-                        Text(failed ? "附件无法读取" : "\((item.size+1023)/1024) KB").font(.caption).foregroundStyle(palette.mute)
-                    }.padding(12).background(palette.card, in: RoundedRectangle(cornerRadius: 14))
-                }
-            }.disabled(url == nil).accessibilityLabel("预览" + item.name)
-            if let url {
-                ShareLink(item: url) { Image(systemName: "square.and.arrow.up").frame(width: 40, height: 44) }
-                    .accessibilityLabel("保存或分享" + item.name)
+        Button { preview = url } label: {
+            if let thumbnail {
+                TransferPhoto(image: thumbnail)
+            } else {
+                TransferFileCard(name: item.name, size: item.size, palette: palette, failed: failed)
             }
         }
+        .buttonStyle(.plain)
+        .disabled(url == nil)
+        .accessibilityLabel(failed ? "附件无法读取" + item.name : "预览" + item.name)
         .task(id: item.id) {
             do {
                 let file = try await service.attachment(item)
@@ -247,5 +258,48 @@ private struct TransferAttachment: View {
                 }
             } catch { failed = true }
         }
+    }
+}
+
+struct TransferPhoto: View {
+    let image: UIImage
+
+    var body: some View {
+        let scale = min(222 / max(image.size.width, 1), 184 / max(image.size.height, 1))
+        Image(uiImage: image).resizable().scaledToFit()
+            .frame(idealWidth: image.size.width * scale, maxWidth: image.size.width * scale,
+                   maxHeight: image.size.height * scale)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+struct TransferFileCard: View {
+    let name: String
+    let size: Int
+    let palette: LifePrismPalette
+    var failed = false
+
+    var body: some View {
+        let ext = (name as NSString).pathExtension.uppercased()
+        HStack(spacing: 10) {
+            Image(systemName: "doc.fill").resizable().scaledToFit()
+                .foregroundStyle(Color(lpHex: "#D65F4A"))
+                .frame(width: 36, height: 44)
+                .overlay(alignment: .bottom) {
+                    if !ext.isEmpty && ext.count <= 4 {
+                        Text(ext).font(.system(size: 10, weight: .bold)).lineLimit(1)
+                            .foregroundStyle(.white).padding(.bottom, 7)
+                    }
+                }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(name).font(.body.weight(.medium)).lineLimit(2).truncationMode(.middle)
+                Text(failed ? "附件无法读取" : size < 1024 ? "\(size) B" : "\((size + 1023) / 1024) KB")
+                    .font(.caption).foregroundStyle(failed ? palette.danger : palette.mute)
+            }
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption).foregroundStyle(palette.mute)
+        }
+        .padding(12).frame(maxWidth: 222)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }

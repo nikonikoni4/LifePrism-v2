@@ -112,7 +112,7 @@ it('never polls before opening, stops on disable and reopens the original histor
     id: 'sample', kind: 'text' as const, text: '保留的合成记录', status: 'delivered' as const,
     name: '', size: 21, mine: false, createdAt: now, expiresAt: now + 604800,
   }]);
-  const client = mount({ list, send: vi.fn(), retry: vi.fn(), read: vi.fn() });
+  const client = mount({ list, sync: vi.fn(), send: vi.fn(), retry: vi.fn(), read: vi.fn() });
   const button = await toggle();
   expect(list).not.toHaveBeenCalled();
   fireEvent.click(button);

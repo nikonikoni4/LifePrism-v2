@@ -1,6 +1,7 @@
 import Foundation
 import LifePrismAdapters
 import LifePrismShared
+import LifePrismInfra
 @testable import LifePrismBootstrap
 import SyncContext
 import XCTest
@@ -8,6 +9,31 @@ import XCTest
 final class PersonalTransferTests: XCTestCase {
     private let id = String(repeating: "7", count: 32)
     private let now: Int64 = 1788000000
+
+    func testManualSyncBypassesRelayIntervalButRequiresSamePeer() async throws {
+        XCTAssertFalse(FileTransferService.shouldCheckCloud(manual: false, pending: false, lan: true, elapsed: 1))
+        XCTAssertTrue(FileTransferService.shouldCheckCloud(manual: true, pending: false, lan: true, elapsed: 1))
+        XCTAssertTrue(FileTransferService.shouldCheckCloud(manual: true, pending: false, lan: false, elapsed: 1))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let credentials = InMemoryCredentialStore()
+        let app = try AppContainer(paths: LifePrismDataPaths(rootURL: root, excludeFromBackup: false),
+                                   credentialStore: credentials, runRecovery: false)
+        defer { app.close() }
+        let service = app.personalTransfers
+        let connected = await service.refresh(thread: "unused")
+        XCTAssertFalse(connected)
+        let notice = await service.notice
+        XCTAssertEqual(notice, TransferIssue.disconnected.localizedDescription)
+        try credentials.save(PairedHostCredential(
+            hostInstanceId: "win#fixture", clientInstanceId: app.instanceId, baseUrl: "https://127.0.0.1:1",
+            pinnedCertFingerprint: "fixture", bearerToken: "fixture", peerId: "paired",
+            displayName: "临时电脑", pairedAt: "2026-12-20T00:00:00.000000Z"))
+        let changed = await service.refresh(thread: "another-conversation")
+        XCTAssertFalse(changed)
+        let warning = await service.notice
+        XCTAssertEqual(warning, TransferIssue.newPeer.localizedDescription)
+    }
 
     func testChunkedLANWritesBeforeAcknowledgingAndRejectsCorruptData() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

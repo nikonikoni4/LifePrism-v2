@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, Copy, Download, FileText, Folder, Image, Monitor, Send, Smartphone, X } from 'lucide-react';
+import { Check, Copy, Download, FileText, Folder, Image, Monitor, RefreshCw, Send, Smartphone, X } from 'lucide-react';
 import './transfer.css';
-import { createTransferPort } from './transferPort';
+import { copyTransferImage, createTransferPort } from './transferPort';
 
 export interface TransferItem {
   id: string;
@@ -20,6 +20,7 @@ export interface TransferPort {
   readonly ready?: boolean;
   readonly notice?: string;
   list(): Promise<TransferItem[]>;
+  sync(): Promise<'cloud' | 'lan' | 'waiting'>;
   send(payload: string | File): Promise<void>;
   retry(id: string): Promise<void>;
   read(id: string): Promise<Blob>;
@@ -84,7 +85,6 @@ function Attachment({ item, port, onError }: {
 }) {
   const [src, setSrc] = useState('');
   const [saving, setSaving] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
   const mounted = useMounted();
   const { id, kind, name, size } = item;
   useEffect(() => {
@@ -98,7 +98,7 @@ function Attachment({ item, port, onError }: {
       setSrc(url);
     }).catch(() => { /* Leave the file available for manual download. */ });
     return () => { closed = true; if (url) URL.revokeObjectURL(url); };
-  }, [port, id, kind, size, item.status]);
+  }, [port, id, kind, size]);
 
   async function save() {
     setSaving(true);
@@ -123,14 +123,79 @@ function Attachment({ item, port, onError }: {
     <div><strong>{name}</strong><small>{size < 1024 ? size + ' B' : Math.round(size / 1024) + ' KB'}</small></div>
     {download}
   </div>;
+  return <Picture src={src} name={name} download={download} onError={() => setSrc('')} />;
+}
+
+function Picture({ src, name, download, onError }: {
+  src: string; name: string; download: React.ReactNode; onError: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const thumbnail = useRef<HTMLImageElement>(null);
+  const original = useRef<HTMLImageElement>(null);
+  const [preview, setPreview] = useState(false);
+  const [menu, setMenu] = useState<{ left: number; top: number }>();
+  const [feedback, setFeedback] = useState('');
+  const copying = feedback === '复制中…';
+  useEffect(() => {
+    if (!feedback || copying) return;
+    const timer = window.setTimeout(() => setFeedback(''), 2400);
+    return () => window.clearTimeout(timer);
+  }, [feedback, copying]);
+
+  async function copy() {
+    setMenu(undefined);
+    const image = preview ? original.current : thumbnail.current;
+    if (!image || copying) return;
+    setFeedback('复制中…');
+    try {
+      await copyTransferImage(image);
+      setFeedback('图片已复制');
+    } catch { setFeedback('复制失败，请尝试另存图片'); }
+  }
+
+  const context = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (copying) return;
+    setMenu({
+      left: Math.max(6, Math.min(e.clientX, window.innerWidth - 154)),
+      top: Math.max(6, Math.min(e.clientY, window.innerHeight - 62)),
+    });
+  };
+  const controls = <>
+    {menu && <div className="tp-context" role="menu" style={menu} onKeyDown={e => {
+      if (e.key === 'Escape') { e.preventDefault(); setMenu(undefined); }
+    }}>
+      <button type="button" role="menuitem" autoFocus onBlur={() => setMenu(undefined)} onClick={copy}>
+        <Copy size={16} />复制图片
+      </button>
+    </div>}
+    {feedback && <span className="tp-feedback" role="status">{feedback}</span>}
+  </>;
   return <div className="tp-picture">
-    <button type="button" aria-label={'预览 ' + name} onClick={() => dialog.current?.showModal()}>
-      <img src={src} alt={name} onError={() => setSrc('')} />
+    <button type="button" aria-label={'预览 ' + name} onContextMenu={context} onClick={() => {
+      setMenu(undefined);
+      setPreview(true);
+      dialog.current?.showModal();
+    }}>
+      <img ref={thumbnail} src={src} alt={name} onError={onError} />
     </button>
     {download}
-    <dialog ref={dialog} aria-label="图片预览">
-      <div>{download}<button type="button" aria-label="关闭" onClick={() => dialog.current?.close()}><X size={18}/></button></div>
-      <img src={src} alt="" />
+    {!preview && controls}
+    <dialog ref={dialog} aria-label="图片预览"
+      onClose={() => { setPreview(false); setMenu(undefined); }}
+      onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}>
+      <div className="tp-tools">
+        <button type="button" disabled={copying} aria-label="复制图片" title="复制图片" onClick={copy}>
+          <Copy size={18} />复制
+        </button>
+        {download}
+        <button type="button" aria-label="关闭图片预览" title="关闭" onClick={() => dialog.current?.close()}>
+          <X size={19} />
+        </button>
+      </div>
+      <img ref={original} src={src} alt="" onContextMenu={context} />
+      {preview && controls}
     </dialog>
   </div>;
 }
@@ -164,33 +229,59 @@ export function TransferPanel({ port, onClose }: PanelProps) {
     setSession({ port, key: session.key + 1 });
     return null;
   }
-  const header = <header>
-    <span><Send size={22} /></span>
-    <div><strong>文件传输助手</strong><small>此电脑 · 我的 iPhone</small></div>
-    <small><Clock size={15} />7 天后自动清理</small>
-    {onClose && <button type="button" aria-label="关闭文件传输助手" title="关闭" onClick={onClose}><X size={20} /></button>}
-  </header>;
-
-  return <TransferSession key={session.key} port={port} header={header} />;
+  return <TransferSession key={session.key} port={port} onClose={onClose} />;
 }
 
-function TransferSession({ port, header }: { port: TransferPort; header: React.ReactNode }) {
+function TransferSession({ port, onClose }: PanelProps) {
   const mounted = useMounted();
   const [revision, refresh] = useState(0);
   const { items, unavailable } = useMessages(port, revision);
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setBusy] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [result, setResult] = useState('');
+  const [syncError, setSyncError] = useState('');
+  const subtitle = syncing ? '同步中…' : result && !unavailable && !syncError ? result : '7 天后自动清理';
+  useEffect(() => {
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(''), 3800);
+    return () => window.clearTimeout(timer);
+  }, [result]);
+  async function syncNow() {
+    if (syncing || port.ready === false) return;
+    setSyncing(true);
+    setSyncError('');
+    setResult('');
+    try {
+      const status = await port.sync();
+      setResult(status === 'waiting' ? '等待手机连接，请在手机上打开 LifePrism' :
+        status === 'lan' ? '已连接手机' : '已同步');
+    } catch (cause) {
+      setSyncError(cause instanceof Error && cause.message.includes('仍在同步')
+        ? '仍在同步，请稍后查看。' : '同步失败，请检查连接和设备授权后重试。');
+    } finally {
+      setSyncing(false);
+      refresh(n => n + 1);
+    }
+  }
   const busy = sending || Boolean(unavailable) || port.ready === false;
   const [error, setError] = useState('');
   const stream = useRef<HTMLDivElement>(null);
   const photos = useRef<HTMLInputElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const latest = items.at(-1)?.id;
+  const latest = items.at(-1);
+  const lastSent = items.findLast(m => m.mine)?.id;
+  const follow = useRef(true);
+  function followBottom() {
+    const log = stream.current;
+    if (log && follow.current) log.scrollTop = log.scrollHeight;
+  }
   useEffect(() => {
-    if (stream.current) stream.current.scrollTop = stream.current.scrollHeight;
-  }, [latest]);
+    if (!latest?.id || latest.mine) follow.current = true;
+    followBottom();
+  }, [latest?.id, latest?.mine]);
 
   const add = (list: FileList) => {
     if (busy) return;
@@ -236,7 +327,7 @@ function TransferSession({ port, header }: { port: TransferPort; header: React.R
     }
   }
   async function copy(value: string) {
-    try { await navigator.clipboard.writeText(value); setError(''); }
+    try { await navigator.clipboard.writeText(value); setError(''); setResult('文字已复制'); }
     catch { setError('无法复制，请选中文字后按 Ctrl+C。'); }
   }
 
@@ -248,9 +339,26 @@ function TransferSession({ port, header }: { port: TransferPort; header: React.R
     onPaste={e => {
       if (e.clipboardData.files.length) { e.preventDefault(); e.stopPropagation(); add(e.clipboardData.files); }
     }}>
-    {header}
-    {(error || unavailable || port.notice) && <div role="alert">{unavailable || error || port.notice}</div>}
-    <div className="tp-stream" ref={stream} role="log" aria-label="互传消息">
+    <header>
+      <span><Send size={20} /></span>
+      <div><strong>文件传输助手</strong>
+        <small aria-live="polite">{subtitle}</small>
+      </div>
+      <button type="button" className="tp-sync" onClick={syncNow} disabled={syncing || port.ready === false}
+        aria-label="立即同步" title="立即同步传输消息">
+        {subtitle === '已同步' ? <Check size={16} /> : <RefreshCw className={syncing ? 'tp-spinning' : ''} size={16} />}
+        立即同步
+      </button>
+      {onClose && <button type="button" aria-label="关闭文件传输助手" title="关闭" onClick={onClose}><X size={20} /></button>}
+    </header>
+    {(error || unavailable || syncError || port.notice) &&
+      <div role="alert">{unavailable || syncError || error || port.notice}</div>}
+    <div className="tp-stream" ref={stream} role="log" aria-label="互传消息"
+      onScroll={event => {
+        const log = event.currentTarget;
+        follow.current = log.scrollHeight - log.scrollTop - log.clientHeight < 24;
+      }}
+      onLoadCapture={followBottom}>
       {!items.length && !unavailable && <p>在这里发送文字、图片或文件</p>}
       {items.map((m, i) => {
         const previous = items[i - 1];
@@ -268,7 +376,8 @@ function TransferSession({ port, header }: { port: TransferPort; header: React.R
                   <Copy size={16} />
                 </button>
               </div> : <Attachment item={m} port={port} onError={setError} />}
-              {m.mine && <small>{receipts[m.status]}
+              {m.mine && (m.status !== 'delivered' || m.id === lastSent) && <small>
+                {m.status === 'delivered' && <Check size={14} />}{receipts[m.status]}
                 {m.status === 'failed' && <button type="button" disabled={busy} onClick={() => submit(m.id)}>重试</button>}
               </small>}
             </div>
@@ -277,24 +386,24 @@ function TransferSession({ port, header }: { port: TransferPort; header: React.R
       })}
     </div>
     <footer>
-      <div>
-        <button type="button" disabled={busy} aria-label="添加图片" title="添加图片" onClick={() => photos.current?.click()}><Image size={21}/></button>
-        <button type="button" disabled={busy} aria-label="添加文件" title="添加文件" onClick={() => picker.current?.click()}><Folder size={21}/></button>
-        {[photos, picker].map((ref, i) => <input key={i} ref={ref} type="file" hidden multiple accept={i ? undefined : 'image/*'}
-          onChange={e => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />)}
+      {files.length > 0 && <div className="tp-chips lp-scrollbar-x">
         {files.map((file, i) => <button type="button" className="tp-chip" key={i} disabled={busy}
           aria-label={'移除 ' + file.name} onClick={() => setFiles(files.filter((_, n) => n !== i))}>
           <span>{file.name}</span><X size={15}/>
         </button>)}
-      </div>
-      <textarea ref={editor} readOnly={busy} value={text} aria-label="消息" placeholder="输入消息，或将文件拖到这里"
-        onChange={e => setText(e.target.value)} onKeyDown={e => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-            e.preventDefault(); void submit();
-          }
-        }} />
-      <div><small>Enter 发送 · Shift + Enter 换行</small>
-        <button type="button" className="tp-send" disabled={busy} onClick={() => submit()}>发送 <Send size={16}/></button>
+      </div>}
+      <div className="tp-compose">
+        <button type="button" disabled={busy} aria-label="添加图片" title="添加图片" onClick={() => photos.current?.click()}><Image size={21}/></button>
+        <button type="button" disabled={busy} aria-label="添加文件" title="添加文件" onClick={() => picker.current?.click()}><Folder size={21}/></button>
+        {[photos, picker].map((ref, i) => <input key={i} ref={ref} type="file" hidden multiple accept={i ? undefined : 'image/*'}
+          onChange={e => { if (e.target.files) add(e.target.files); e.target.value = ''; }} />)}
+        <textarea ref={editor} rows={1} title="Enter 发送 · Shift + Enter 换行" readOnly={busy} value={text} aria-label="消息" placeholder="输入消息，或将文件拖到这里"
+          onChange={e => setText(e.target.value)} onKeyDown={e => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+              e.preventDefault(); void submit();
+            }
+          }} />
+        <button type="button" className="tp-send" disabled={busy || (!files.length && !text.trim())} onClick={() => submit()}>发送 <Send size={16}/></button>
       </div>
     </footer>
   </section>;

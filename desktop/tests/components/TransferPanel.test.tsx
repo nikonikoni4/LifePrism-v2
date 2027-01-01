@@ -13,6 +13,7 @@ function item(fields: Partial<TransferItem> = {}): TransferItem {
 function port(rows: TransferItem[] = []): TransferPort {
   return {
     list: vi.fn(async () => rows),
+    sync: vi.fn(async () => 'cloud' as const),
     send: vi.fn(async () => {}),
     retry: vi.fn(async () => {}),
     read: vi.fn(async () => new Blob(['sample'], { type: 'image/png' })),
@@ -27,6 +28,50 @@ afterEach(() => {
 });
 
 describe('personal transfer', () => {
+  it('runs one explicit exchange and keeps delivery distinct from a mailbox check', async () => {
+    const adapter = port([item()]);
+    let finish!: (result: 'waiting') => void;
+    vi.mocked(adapter.sync).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    render(<TransferPanel port={adapter} />);
+    await screen.findByText('待发送');
+    const sync = screen.getByRole('button', { name: '立即同步' });
+    fireEvent.click(sync);
+    expect(sync).toBeDisabled();
+    fireEvent.click(sync);
+    expect(adapter.sync).toHaveBeenCalledTimes(1);
+    await act(async () => finish('waiting'));
+    expect(await screen.findByText(/等待手机连接/)).toBeVisible();
+    expect(screen.queryByText('已送达')).toBeNull();
+    vi.mocked(adapter.list).mockResolvedValue([item({ mine: false, text: '新消息' })]);
+    fireEvent.click(sync);
+    expect(await screen.findByText('新消息')).toBeVisible();
+    expect(screen.getByText('已同步')).toBeVisible();
+    vi.mocked(adapter.sync).mockRejectedValueOnce(new Error('sensitive'));
+    fireEvent.click(sync);
+    expect(await screen.findByRole('alert')).toHaveTextContent('同步失败');
+    expect(screen.queryByText('已同步')).toBeNull();
+    expect(screen.getByText('新消息')).toBeVisible();
+  });
+
+  it('offers image copy from the context menu and indicates success and failure', async () => {
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:photo', revokeObjectURL: vi.fn() });
+    const adapter = port([item({ kind: 'image', name: '测试.png' })]);
+    const copy = vi.spyOn(await import('@renderer/features/transfer/transferPort'), 'copyTransferImage')
+      .mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('sensitive'));
+    render(<TransferPanel port={adapter} />);
+    const img = await screen.findByAltText('测试.png');
+    fireEvent.contextMenu(img);
+    const action = screen.getByRole('menuitem', { name: '复制图片' });
+    fireEvent.click(action);
+    expect(await screen.findByText('图片已复制')).toBeVisible();
+    expect(copy).toHaveBeenCalledWith(img);
+    expect(screen.queryByRole('menuitem')).toBeNull();
+    fireEvent.contextMenu(img);
+    fireEvent.click(screen.getByRole('menuitem', { name: '复制图片' }));
+    expect(await screen.findByText(/复制失败/)).toBeVisible();
+    expect(screen.queryByText('图片已复制')).toBeNull();
+  });
+
   it('uses port receipts only, preserves a rejected draft and respects IME input', async () => {
     const adapter = port([item()]);
     vi.mocked(adapter.send).mockRejectedValueOnce(new Error('private error'));
@@ -132,6 +177,20 @@ describe('personal transfer', () => {
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     view.unmount();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview');
+  });
+
+  it('keeps the last receipt in view after a photo loads unless reading history', async () => {
+    vi.stubGlobal('URL', { createObjectURL: () => 'blob:photo', revokeObjectURL: vi.fn() });
+    render(<TransferPanel port={port([item({ kind: 'image', name: '竖图.png' })])} />);
+    const image = await screen.findByAltText('竖图.png');
+    const log = screen.getByRole('log');
+    Object.defineProperties(log, { scrollHeight: { value: 820 }, clientHeight: { value: 400 } });
+    fireEvent.load(image);
+    expect(log.scrollTop).toBeGreaterThanOrEqual(420);
+    log.scrollTop = 15;
+    fireEvent.scroll(log);
+    fireEvent.load(image);
+    expect(log.scrollTop).toBe(15);
   });
 
   it('hides expired messages even when the next list request stalls', async () => {

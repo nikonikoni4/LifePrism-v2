@@ -28,7 +28,7 @@ from lifeprism.adapters.http.schemas import HealthResponse, SyncHostRuntimeInfo
 from lifeprism.bootstrap import AppContainer
 from lifeprism.contexts.transfer.application.mailbox import TransferError
 from lifeprism.infra.preferences import CaptureSettings, CaptureState
-from lifeprism.personal_transfer import TransferCommand
+from lifeprism.personal_transfer import LocalTransferSync, TransferCommand
 from lifeprism.s3_service import S3Service
 
 DEFAULT_LOCAL_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
@@ -242,7 +242,9 @@ def create_http_app(
         )
 
     @app.post("/api/v1/personal-transfer")
-    def personal_transfer(body: TransferCommand, response: Response) -> dict[str, object]:
+    def personal_transfer(
+        body: TransferCommand | LocalTransferSync, response: Response
+    ) -> dict[str, object]:
         response.headers["Cache-Control"] = "no-store"
         service = container.personal_transfers
         if body.op == "enable":
@@ -252,6 +254,8 @@ def create_http_app(
             service.stop()
             return {}
         try:
+            if isinstance(body, LocalTransferSync):
+                return service.sync_now(container, s3, body.thread)
             return service.execute(container, body)
         except TransferError as exc:
             raise HTTPException(409, detail=str(exc)) from None

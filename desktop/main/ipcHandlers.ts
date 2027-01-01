@@ -1,7 +1,7 @@
 import { handleHomeLayout } from './homeLayout';
 import { lstat, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BrowserWindow, clipboard, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
+import { BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 import { z } from 'zod';
 import { activityCommand } from '@bridge/activity';
 import { habitsCommand } from '@bridge/habits';
@@ -222,6 +222,15 @@ export function registerIpcHandlers(deps: {
     }
     if (cmd.kind === 'personalTransfer' && !deps.preferences.flags.transfer) {
       throw new Error('请先启用文件传输。');
+    }
+    if (cmd.kind === 'personalTransfer' && cmd.data.op === 'copyImage') {
+      // The renderer normalizes raster formats to PNG. Keep clipboard bytes local to Electron.
+      const bytes = Buffer.from(cmd.data.png);
+      if (bytes.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452' ||
+        bytes.readUInt32BE(16) * bytes.readUInt32BE(20) > 32_000_000) throw new Error('无法复制这张图片。');
+      const blob = new Blob([bytes], { type: 'image/png' });
+      await clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      return { copied: true };
     }
     if (cmd.kind === 'probeSync') {
       const [host, peers] = await Promise.all([

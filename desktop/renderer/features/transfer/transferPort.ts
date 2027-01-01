@@ -43,6 +43,23 @@ function mime(bytes: Uint8Array) {
   return 'application/octet-stream';
 }
 
+// Copy the full-resolution frame, independent of the size of the on-screen preview.
+export async function copyTransferImage(image: HTMLImageElement) {
+  const { naturalWidth: width, naturalHeight: height } = image;
+  if (!width || !height || width * height > 32_000_000) throw new Error('图片尺寸超限');
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('无法读取图片');
+  context.drawImage(image, 0, 0);
+  const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+  if (!blob || blob.size > 32 * 1024 * 1024 || !image.isConnected) throw new Error('无法复制图片');
+  const png = new Uint8Array(await blob.arrayBuffer());
+  const reply = await requestSettings({ kind: 'personalTransfer', data: { op: 'copyImage', png } });
+  z.object({ copied: z.literal(true) }).parse(reply);
+}
+
 // A session is bound to its first successfully loaded peer, including while picking a file.
 export function createTransferPort(): TransferPort {
   let thread = '';
@@ -60,6 +77,10 @@ export function createTransferPort(): TransferPort {
       thread = page.thread;
       notice = page.notice;
       return page.items;
+    },
+    async sync() {
+      const reply = await requestSettings({ kind: 'personalTransfer', data: { op: 'sync', thread: current() } });
+      return z.object({ result: z.enum(['cloud', 'lan', 'waiting']) }).parse(reply).result;
     },
     async send(payload) {
       const target = current();

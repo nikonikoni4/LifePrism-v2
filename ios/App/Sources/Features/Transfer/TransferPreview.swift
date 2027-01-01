@@ -4,7 +4,23 @@ import SwiftUI
 
 private extension TransferSample {
     // Both files are generated examples copied only into the preview simulator bundle.
-    var url: URL? { Bundle.main.url(forResource: rawValue, withExtension: nil) }
+    var url: URL? {
+        if let bundled = Bundle.main.url(forResource: rawValue, withExtension: nil) { return bundled }
+        guard self == .photo else { return nil }
+        // CI simulator bundles have no sample media. Generate a test image in the app sandbox.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(rawValue)
+        if !FileManager.default.fileExists(atPath: file.path) {
+            let bounds = CGRect(x: 0, y: 0, width: 240, height: 140)
+            let bytes = UIGraphicsImageRenderer(bounds: bounds).pngData { context in
+                UIColor.systemTeal.setFill()
+                context.fill(bounds)
+                UIColor.systemOrange.setFill()
+                context.cgContext.fillEllipse(in: CGRect(x: 95, y: 45, width: 50, height: 50))
+            }
+            do { try bytes.write(to: file, options: .atomic) } catch { return nil }
+        }
+        return file
+    }
     var bytes: Data? { url.flatMap { try? Data(contentsOf: $0, options: .mappedIfSafe) } }
 }
 
@@ -88,7 +104,11 @@ struct TransferPreview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            TransferHeader(palette: colors, subtitle: "7 天后自动清理")
+            TransferHeader(palette: colors) {
+                do { try await Task.sleep(nanoseconds: 650_000_000) } catch { return false }
+                thread.refresh()
+                return !thread.messages.contains { $0.delivery == .waiting || $0.delivery == .failed }
+            }
             if let failed = thread.messages.first(where: { $0.delivery == .failed }) {
                 HStack {
                     Label("未能确认送达", systemImage: "exclamationmark.circle")
@@ -103,6 +123,7 @@ struct TransferPreview: View {
             composer
         }
         .background(background.ignoresSafeArea())
+        .preferredColorScheme(colors.colorScheme)
         .tint(accent)
         .foregroundStyle(colors.text)
         .disabled(!enabled)
@@ -124,9 +145,9 @@ struct TransferPreview: View {
     private var timeline: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 19) {
+                LazyVStack(spacing: 15) {
                     if !thread.messages.isEmpty {
-                        Text("今天 09:41").font(.caption).foregroundStyle(colors.mute)
+                        Text(Date(), format: .dateTime.hour().minute()).font(.caption).foregroundStyle(colors.mute)
                             .padding(.top, 3)
                     }
                     ForEach(thread.messages) { message in
@@ -183,10 +204,9 @@ struct TransferPreview: View {
                 case .attachment(let file, let data):
                     Button { open(file, expected: data) } label: {
                         if file == .photo, let photo = UIImage(data: data) {
-                            Image(uiImage: photo).resizable().scaledToFit()
-                                .frame(maxWidth: 248).clipShape(bubble)
+                            TransferPhoto(image: photo)
                         } else {
-                            fileCard(file, byteCount: data.count)
+                            TransferFileCard(name: file.rawValue, size: data.count, palette: colors)
                         }
                     }
                     .buttonStyle(.plain)
@@ -200,7 +220,7 @@ struct TransferPreview: View {
                     case .waiting: caption("等待设备上线", symbol: "clock")
                     case .relayed: caption("已中转，等待接收", symbol: "cloud")
                     case .received:
-                        if thread.messages.last?.id == message.id { caption("已送达") }
+                        if thread.messages.last(where: { $0.fromPhone })?.id == message.id { caption("已送达") }
                     }
                 }
             }
@@ -222,26 +242,6 @@ struct TransferPreview: View {
             .frame(width: 37, height: 37)
             .background(Color(lpHex: phone ? "#26786B" : "#748DA3"), in: RoundedRectangle(cornerRadius: 11))
             .accessibilityLabel(phone ? "iPhone" : "电脑")
-    }
-
-    private func fileCard(_ file: TransferSample, byteCount: Int) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: "doc.fill").resizable().scaledToFit()
-                .foregroundStyle(Color(lpHex: "#D65F4A"))
-                .frame(width: 36, height: 44)
-                .overlay(alignment: .bottom) {
-                    Text(file == .document ? "PDF" : "PNG").font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white).padding(.bottom, 7)
-                }
-            VStack(alignment: .leading, spacing: 5) {
-                Text(file.rawValue).font(.body.weight(.medium)).lineLimit(2)
-                Text("\((byteCount + 1023) / 1024) KB").font(.caption).foregroundStyle(colors.mute)
-            }
-            Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.caption).foregroundStyle(colors.mute)
-        }
-        .padding(14).frame(maxWidth: 248)
-        .background(colors.card, in: bubble)
     }
 
     private func open(_ attachment: TransferSample, expected: Data? = nil) {

@@ -6,6 +6,7 @@ import base64
 import hashlib
 import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
@@ -27,6 +28,15 @@ if TYPE_CHECKING:
     from lifeprism.s3_service import S3Service
 
 CHUNK = 384 * 1024
+LAN_WAIT_SECONDS = 5.0
+
+
+class LocalTransferSync(BaseModel):
+    """Only the local desktop API can request an immediate mailbox exchange."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    op: Literal["sync"]
+    thread: str = Field(pattern="^[a-f0-9]{64}$")
 
 
 class TransferCommand(BaseModel):
@@ -102,6 +112,8 @@ class PersonalTransfers:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._contact = threading.Condition(self._lock)
+        self._relay_lock = threading.Lock()
         self._stop = threading.Event()
         self._stop.set()
         self._partials: dict[tuple[str, bool, str], _Partial] = {}
@@ -123,6 +135,7 @@ class PersonalTransfers:
     def stop(self) -> None:
         with self._lock:
             self._stop.set()
+            self._contact.notify_all()
             self._partials.clear()
             self._notice = ""
             self._seen = ("", 0)
@@ -156,7 +169,8 @@ class PersonalTransfers:
                         or time.monotonic() - last_check >= 120
                         or store.ids(now, "pending")
                     ):
-                        self.relay_once(app, s3, peer, store, now, stop, verified)
+                        with self._relay_lock:
+                            self.relay_once(app, s3, peer, store, now, stop, verified)
                         last_check = time.monotonic()
                     if not stop.is_set():
                         self._notice = ""
@@ -177,6 +191,46 @@ class PersonalTransfers:
         seen_peer, when = self._seen
         return seen_peer == peer and time.monotonic() - when < 10
 
+    def sync_now(self, app: AppContainer, s3: S3Service, thread: str) -> dict[str, object]:
+        """Local command only. Neither the relay nor waiting for a phone may block LAN calls."""
+        with self._lock:
+            stop = self._stop
+            if stop.is_set():
+                raise TransferError("请先在电脑设置中启用文件传输。")
+            peer = current_peer(app)
+            if thread != _id(str(app.instance_id)) + _id(peer):
+                raise TransferError("设备已切换。请重新打开传输助手。")
+        started = time.monotonic()
+        if not self._relay_lock.acquire(timeout=10):
+            raise TransferError("仍在同步。请稍后查看。")
+        try:
+            if stop.is_set() or current_peer(app) != peer:
+                raise TransferError("传输会话已改变。")
+            with closing(self.open_mailbox(app, peer)) as store:
+                try:
+                    cloud = self.relay_once(
+                        app, s3, peer, store, int(time.time()), stop, manual=True
+                    )
+                except Exception:
+                    raise TransferError("无法同步。请检查对象存储连接和设备授权。") from None
+        finally:
+            self._relay_lock.release()
+
+        def contacted() -> bool:
+            return self._seen[0] == peer and self._seen[1] >= started
+
+        with self._contact:
+            if not cloud:
+                # The pinned connection is initiated by iOS. Wait for a *new* request,
+                # never report success based on a cached heartbeat or a local list.
+                self._contact.wait_for(
+                    lambda: stop.is_set() or contacted(), timeout=LAN_WAIT_SECONDS
+                )
+            if stop.is_set() or current_peer(app) != peer:
+                raise TransferError("传输会话已改变。")
+            self._notice = ""
+            return {"result": "cloud" if cloud else "lan" if contacted() else "waiting"}
+
     def relay_once(
         self,
         app: AppContainer,
@@ -186,16 +240,18 @@ class PersonalTransfers:
         now: int,
         stop: threading.Event,
         verified: dict[str, tuple[str, str]] | None = None,
-    ) -> None:
+        *,
+        manual: bool = False,
+    ) -> bool:
         from lifeprism.adapters.sync.transfer_relay import S3TransferRelay
 
         slots = _slots(app)
         if not slots or slots[1].instance_id != peer or stop.is_set():
-            return
+            return False
         local, other, etag = slots
         state = app.s3_state_store.get_state()
         if not state or not state.key_ref or not state.vault_id:
-            return
+            return False
         keys = app.s3_key_store.load(state.key_ref)
         if (
             not keys
@@ -214,7 +270,7 @@ class PersonalTransfers:
                 return not stop.is_set() and _slots(app) == slots and current_peer(app) == peer
 
             if not active():
-                return
+                return False
             relay = S3TransferRelay(
                 client,
                 s3.crypto,
@@ -229,9 +285,10 @@ class PersonalTransfers:
                 active=active,
                 verified_receipts=verified if verified is not None else {},
             )
-            Mailbox(store, relay=relay).sync(
-                now, dispatch_before=now - (60 if self._recent(peer) else 5)
-            )
+            # Keep the LAN grace period while a phone is actively exchanging data.
+            cutoff = now - 60 if self._recent(peer) else None if manual else now - 5
+            Mailbox(store, relay=relay).sync(now, dispatch_before=cutoff)
+            return True
 
     def execute(
         self, app: AppContainer, cmd: TransferCommand, *, remote: str | None = None
@@ -253,6 +310,7 @@ class PersonalTransfers:
                 thread = store.local + store.peer
                 if lan:
                     self._seen = (peer, time.monotonic())
+                    self._contact.notify_all()
                 elif cmd.op != "list" and cmd.thread != thread:
                     raise TransferError("设备已切换。请重新打开传输助手。")
                 if cmd.op == "list":

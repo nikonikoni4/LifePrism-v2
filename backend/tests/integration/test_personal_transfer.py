@@ -60,6 +60,20 @@ def test_endpoints_permissions_chunks_and_persistent_receipts(tmp_path: Path) ->
             assert desktop.post(LOCAL, json={"op": "ack"}).status_code == 409
             thread = desktop.post(LOCAL, json={"op": "list"}).json()["thread"]
             assert len(thread) == 64
+            assert desktop.post(LOCAL, json={"op": "sync", "thread": "f" * 64}).status_code == 409
+            sync = {"op": "sync", "thread": thread}
+            assert phone.post(LAN, json=sync).status_code in (400, 422)
+            with patch("lifeprism.personal_transfer.LAN_WAIT_SECONDS", 0.01):
+                assert desktop.post(LOCAL, json=sync).json() == {"result": "waiting"}
+            # The Windows request must not hold the LAN lock while waiting for iOS.
+            ping = threading.Timer(0.2, lambda: phone.post(LAN, json={"op": "pending"}))
+            ping.start()
+            try:
+                assert desktop.post(LOCAL, json=sync).json() == {"result": "lan"}
+            finally:
+                ping.join()
+            with patch("lifeprism.personal_transfer.LAN_WAIT_SECONDS", 0.01):
+                assert desktop.post(LOCAL, json=sync).json() == {"result": "waiting"}
 
             payload = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 1600
             created = int(time.time())
@@ -118,6 +132,7 @@ def test_endpoints_permissions_chunks_and_persistent_receipts(tmp_path: Path) ->
                 assert phone.post(LAN, json=incoming).json()["offset"] == len(text)
             assert phone.post(LAN, json=dict(op="read", id=incoming["id"])).status_code == 409
             assert desktop.post(LOCAL, json={"op": "disable"}).status_code == 200
+            assert desktop.post(LOCAL, json=sync).status_code == 409
             assert phone.post(LAN, json={"op": "pending"}).status_code == 409
             assert desktop.post(LOCAL, json={"op": "enable"}).status_code == 200
             rows = desktop.post(LOCAL, json={"op": "list"}).json()["items"]
@@ -178,7 +193,15 @@ def test_real_roster_encrypted_fallback_and_halt_on_changed_authorization(tmp_pa
                 store.add(item, "pending")
                 service.relay_once(win, s3, peer, store, now, stop)
                 assert store.get(item.transfer_id, now)[1] == "pending"
-                service.relay_once(win, s3, peer, store, now + 18, stop)
+                # Manual check sends immediately, without waiting for the normal relay window.
+                with patch("lifeprism.personal_transfer.threading.Thread.start"):
+                    service.enable(win, s3)
+                try:
+                    assert service.sync_now(win, s3, store.local + store.peer) == {
+                        "result": "cloud"
+                    }
+                finally:
+                    service.stop()
                 assert store.get(item.transfer_id, now)[1] == "sent"
                 checkpoint = win.s3_state_store.get_roster_checkpoint(mobile.vault_id)
                 assert checkpoint

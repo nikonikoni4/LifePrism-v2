@@ -16,25 +16,13 @@ enum TransferPreference {
 }
 
 struct TransferEntry: View {
-    private struct Presentation: Identifiable {
-        let id = UUID()
-        #if targetEnvironment(simulator)
-        let thread: TransferPreviewThread?
-        #endif
-    }
-
     let palette: LifePrismPalette
     let store: AppStore
     @AppStorage(TransferPreference.enabledKey, store: TransferPreference.store) private var enabled = false
-    @State private var presentation: Presentation?
-    #if targetEnvironment(simulator)
-    // The owner survives toggling visibility. The test peer is created only when explicitly opened.
-    @State private var testThread: TransferPreviewThread?
-    #endif
 
     var body: some View {
         if enabled {
-            Button(action: open) {
+            Button { store.push(.personalTransfer, in: .home) } label: {
                 Image(systemName: "paperplane")
                     .font(.system(size: 18, weight: .medium))
                     .frame(width: 44, height: 44)
@@ -44,57 +32,93 @@ struct TransferEntry: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("文件传输助手")
-            .fullScreenCover(item: $presentation) { selection in
-                #if targetEnvironment(simulator)
-                if let thread = selection.thread {
-                    TransferPreview(thread: thread)
-                        .preferredColorScheme(thread.isNight ? .dark : .light)
-                } else {
-                    TransferConversation(palette: palette, service: store.fileTransfers)
-                }
-                #else
-                TransferConversation(palette: palette, service: store.fileTransfers)
-                #endif
-            }
         }
     }
+}
 
-    private func open() {
-        guard enabled else { return }
+struct TransferDestination: View {
+    @ObservedObject var store: AppStore
+
+    var body: some View {
         #if targetEnvironment(simulator)
-        let thread = testThread ?? TransferPreviewThread.isolatedExample()
-        testThread = thread
-        presentation = Presentation(thread: thread)
+        if let thread = store.transferPreview {
+            TransferPreview(thread: thread)
+        } else {
+            TransferConversation(palette: store.palette, service: store.fileTransfers)
+        }
         #else
-        presentation = Presentation()
+        TransferConversation(palette: store.palette, service: store.fileTransfers)
         #endif
     }
-
 }
 
 struct TransferHeader: View {
     let palette: LifePrismPalette
-    var subtitle: String? = nil
+    let synchronize: (() async -> Bool)?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var syncing = false
+    @State private var synced = false
+    @State private var request = 0
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            VStack(spacing: 3) {
+        ZStack {
+            VStack(spacing: 2) {
                 Text("文件传输助手").font(.headline)
-                if let subtitle {
-                    Text(subtitle).font(.caption).foregroundStyle(palette.mute)
+                Text(syncing ? "正在同步…" : synced ? "已同步" : "7 天后自动清理")
+                    .font(.caption).foregroundStyle(palette.mute)
+            }
+            .padding(.horizontal, 52)
+            HStack {
+                Button { dismiss() } label: {
+                    Image(systemName: "chevron.left").font(.system(size: 19, weight: .semibold))
+                        .frame(width: 44, height: 44)
                 }
-            }
-            .padding(.horizontal, 44)
-            .frame(maxWidth: .infinity)
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.down").font(.system(size: 18, weight: .medium))
+                .accessibilityLabel("关闭传输助手")
+                Spacer()
+                Button {
+                    syncing = true
+                    synced = false
+                    request += 1
+                } label: {
+                    Group {
+                        if syncing { ProgressView() }
+                        else { Image(systemName: synced ? "checkmark" : "arrow.triangle.2.circlepath") }
+                    }
+                    .font(.system(size: 18, weight: .medium))
                     .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("立即同步")
+                .disabled(syncing || synchronize == nil)
+                .opacity(synchronize == nil ? 0.4 : 1)
             }
-            .buttonStyle(.plain).accessibilityLabel("关闭传输助手")
+            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 8).padding(.vertical, 7)
+        .padding(.horizontal, 8).padding(.vertical, 5)
         .background(palette.nav.ignoresSafeArea(edges: .top))
         .overlay(alignment: .bottom) { Divider() }
+        .task(id: request) {
+            guard syncing else { return }
+            guard let synchronize else { syncing = false; return }
+            let success = await synchronize()
+            guard !Task.isCancelled else { return }
+            syncing = false
+            synced = success
+            if success {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if !Task.isCancelled { synced = false }
+            }
+        }
+        .onDisappear {
+            syncing = false
+            synced = false
+        }
+        .onChange(of: phase) { newPhase in
+            if newPhase != .active {
+                synced = false
+                syncing = false
+                request += 1
+            }
+        }
     }
 }

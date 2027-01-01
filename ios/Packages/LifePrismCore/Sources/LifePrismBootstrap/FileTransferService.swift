@@ -140,13 +140,24 @@ public actor FileTransferService {
         return box.url(item)
     }
 
-    public func refresh() async {
-        guard let app = owner, !syncing, !Task.isCancelled else { return }
+    static func shouldCheckCloud(manual: Bool, pending: Bool, lan: Bool, elapsed: TimeInterval) -> Bool {
+        manual || pending || elapsed >= (lan ? 120 : 15)
+    }
+
+    /// An explicit refresh belongs to the displayed conversation. Do not drop it behind a timer tick.
+    @discardableResult
+    public func refresh(thread: String? = nil) async -> Bool {
+        while syncing {
+            guard thread != nil else { return false }
+            do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return false }
+        }
+        guard let app = owner, !Task.isCancelled else { return false }
         syncing = true
         defer { syncing = false }
         do {
             let path = try route(app)
             let box = path.archive
+            guard thread == nil || box.thread == thread else { throw TransferIssue.newPeer }
             for item in try box.records() where item.expires <= now { try box.expire(item, now: now) }
             var lanAvailable = false
             if let host = path.lan {
@@ -168,7 +179,7 @@ public actor FileTransferService {
                     }
                 } catch SyncCoreError.network(let status, let code, _) where status == nil && code == "NETWORK_ERROR" {
                     lanAvailable = false
-                } catch is CancellationError { return }
+                } catch is CancellationError { return false }
                 catch {
                     for var item in try box.records() where item.mine && item.status == .pending {
                         item.set(.failed)
@@ -179,14 +190,20 @@ public actor FileTransferService {
             }
             try Task.checkCancellation()
             let pending = try box.records().contains { $0.mine && $0.status == .pending }
-            if let binding = path.cloud, pending || Date().timeIntervalSince(lastCloud) >= (lanAvailable ? 120 : 15) {
+            if let binding = path.cloud, Self.shouldCheckCloud(
+                manual: thread != nil, pending: pending, lan: lanAvailable,
+                elapsed: Date().timeIntervalSince(lastCloud)
+            ) {
                 lastCloud = Date()
                 try await syncCloud(app, binding: binding, box: box)
             }
+            try Task.checkCancellation()
             notice = !lanAvailable && path.cloud == nil ? "等待电脑上线，请保持双方已开启文件传输。" : nil
-        } catch is CancellationError { return }
+            return notice == nil
+        } catch is CancellationError { return false }
         catch let problem as TransferIssue { notice = problem.localizedDescription }
         catch { notice = "请检查对象存储连接和设备授权，稍后自动重试。" }
+        return false
     }
 
     private func syncCloud(_ app: AppContainer, binding: TransferBinding, box: TransferArchive) async throws {
