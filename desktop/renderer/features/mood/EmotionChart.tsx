@@ -123,38 +123,28 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
   return (
     <div
       data-testid="mood-chart-panel"
-      className={`bg-white/60 backdrop-blur-md rounded-[2.5rem] shadow-xl overflow-hidden border border-white/60 text-slate-800 flex flex-col h-full ${className}`}
+      className={`bg-white/60 backdrop-blur-md rounded-[2.5rem] shadow-xl overflow-y-auto border border-white/60 text-slate-800 flex flex-col h-full ${className}`}
     >
-      {/* Top Controls (preserving original Mind Space layout) */}
-      <div className="p-7 pb-4 flex-shrink-0 bg-white/40 backdrop-blur-sm border-b border-slate-100/50">
-        <div className="flex flex-col gap-1.5 mb-5">
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Mind Space</h1>
-          <div className="flex items-center gap-2 text-[10px] tracking-[0.2em] uppercase font-semibold text-slate-400">
-            <span>MOOD</span>
-            <span className="w-1 h-1 rounded-full bg-slate-300" />
-            <span>JOURNAL</span>
-            <span className="w-1 h-1 rounded-full bg-slate-300" />
-            <span>BEING</span>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
+      <div className="px-5 py-3 shrink-0 bg-white/40 border-b border-slate-100">
+        <h2 className="mb-2 hidden lg:block text-lg font-semibold text-slate-800">心情趋势</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex bg-slate-100/80 p-1 rounded-xl">
             {(
               [
-                { id: 'week', label: 'W' },
-                { id: 'month', label: 'M' },
-                { id: 'year', label: 'Y' },
+                { id: 'week', label: '周' },
+                { id: 'month', label: '月' },
+                { id: 'year', label: '年' },
               ] as const
             ).map((opt) => (
               <button
                 key={opt.id}
                 type="button"
+                aria-pressed={timeScale === opt.id}
                 onClick={() => setTimeScale(opt.id)}
-                className={`px-3 py-1.5 rounded-lg text-[10px] font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
                   timeScale === opt.id
                     ? 'bg-white text-indigo-600 shadow-sm'
-                    : 'text-slate-400 hover:text-slate-600'
+                    : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 {opt.label}
@@ -167,18 +157,18 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
               type="button"
               aria-label="上一周期"
               onClick={() => setAnchorDate((prev) => shiftChartAnchor(prev, timeScale, -1))}
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white/70 transition-colors cursor-pointer"
+              className="p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white/70 transition-colors cursor-pointer"
             >
               <ChevronLeft size={14} />
             </button>
-            <span className="text-slate-400 text-[10px] font-bold tracking-wide tabular-nums whitespace-nowrap">
+            <span className="text-slate-600 text-xs font-medium tabular-nums whitespace-nowrap">
               {formatShortDateRange(timeWindow.startDate, timeWindow.endDate)}
             </span>
             <button
               type="button"
               aria-label="下一周期"
               onClick={() => setAnchorDate((prev) => shiftChartAnchor(prev, timeScale, 1))}
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-white/70 transition-colors cursor-pointer"
+              className="p-2 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-white/70 transition-colors cursor-pointer"
             >
               <ChevronRight size={14} />
             </button>
@@ -187,11 +177,11 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
       </div>
 
       {/* Scatter Plot Area */}
-      <div className="px-3 py-4 relative flex-grow min-h-[190px]" ref={chartAreaRef}>
+      <div className="px-3 py-3 relative flex-grow min-h-[148px]" ref={chartAreaRef}>
         <svg
           viewBox={`0 0 ${width} ${height}`}
           className="w-full h-full overflow-visible"
-          role="img"
+          role="group"
           aria-label="心情变化图表"
         >
           <defs>
@@ -301,6 +291,9 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
                   className="cursor-pointer transition-[r,opacity] duration-200"
                   role="button"
                   tabIndex={0}
+                  aria-pressed={isSelected}
+                  onFocus={() => setHoveredEntryId(entry.id)}
+                  onBlur={() => setHoveredEntryId(null)}
                   aria-label={`${dateIso} 心情 ${entry.score} 分`}
                   onMouseEnter={() => setHoveredEntryId(entry.id)}
                   onMouseLeave={() =>
@@ -357,16 +350,17 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
       </div>
 
       {/* Bottom Strictly Mood-Internal Tag Statistics (心情词 / 影响因素) */}
-      <div className="px-7 py-5 flex-shrink-0 bg-white/40 border-t border-slate-100/50">
+      <div className="px-5 py-3 flex-shrink-0 bg-white/40 border-t border-slate-100/50">
         <div className="flex bg-slate-100/80 p-1.5 rounded-2xl mb-3">
           <button
             type="button"
             data-testid="mood-stats-tab-words"
+            aria-pressed={statsTab === 'words'}
             onClick={() => setStatsTab('words')}
             className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer ${
               statsTab === 'words'
                 ? 'bg-white text-indigo-600 shadow-sm'
-                : 'text-slate-400 hover:text-slate-600'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             心情词
@@ -374,18 +368,19 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
           <button
             type="button"
             data-testid="mood-stats-tab-factors"
+            aria-pressed={statsTab === 'factors'}
             onClick={() => setStatsTab('factors')}
             className={`flex-1 py-2 text-xs font-bold rounded-xl transition-all cursor-pointer ${
               statsTab === 'factors'
                 ? 'bg-white text-indigo-600 shadow-sm'
-                : 'text-slate-400 hover:text-slate-600'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             影响因素
           </button>
         </div>
 
-        <div className="min-h-[72px] max-h-[104px] overflow-y-auto pr-1">
+        <div className="min-h-[38px] max-h-[92px] overflow-y-auto pr-1">
           <div className="flex flex-wrap gap-2">
             {activeStats.length > 0 ? (
               activeStats.map((stat) => {
@@ -396,6 +391,7 @@ export const EmotionChart: React.FC<EmotionChartProps> = ({
                     key={stat.name}
                     type="button"
                     data-testid={`mood-tag-capsule-${statsTab}-${stat.name}`}
+                    aria-pressed={isActive}
                     onClick={() =>
                       onSelectTag(isActive ? null : { kind: statsTab, name: stat.name })
                     }

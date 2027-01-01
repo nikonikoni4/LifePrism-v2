@@ -242,14 +242,14 @@ export function ReviewTab({
       )}
       {mappings ? (
         <div className="p-6 border-b border-gray-100 flex flex-col flex-wrap xl:flex-row gap-3 justify-between items-center bg-gray-50/50">
-          <div className="flex items-center gap-3 flex-1 min-w-[420px]">
+          <div className="flex items-center gap-3 w-full flex-1 min-w-0">
             {/* Search */}
             <div className="relative flex-1 xl:w-80">
               <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
               <input
                 type="text"
                 maxLength={256}
-                placeholder="搜索应用名称或窗口标题…"
+                aria-label="搜索应用名称或窗口标题" placeholder="搜索应用名称或窗口标题…"
                 value={searchTerm}
                 onChange={(e) => {
                   setSearchTerm(e.target.value);
@@ -344,7 +344,7 @@ export function ReviewTab({
             <input
               type="text"
               maxLength={256}
-              placeholder="搜索应用名称或窗口标题…"
+              aria-label="搜索应用名称或窗口标题" placeholder="搜索应用名称或窗口标题…"
               value={searchTerm}
               onChange={(e) => {
                 setSearchTerm(e.target.value);
@@ -400,39 +400,9 @@ export function ReviewTab({
           {message(edit.error)}
         </p>
       )}
-      {/* Batch Actions Bar - 固定在底部，不影响布局 */}
-      {selectedIds.size > 0 && (
-        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-3 bg-white border border-gray-200 rounded-2xl shadow-xl flex items-center gap-4">
-          <span className="text-sm font-semibold text-indigo-700">已选择 {selectedIds.size} 项</span>
-          <button
-            onClick={() => open(false)}
-            disabled={isProcessing}
-            className="px-4 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-2"
-          >
-            <Edit3 size={14} />
-            批量修改分类
-          </button>
-          <button
-            onClick={handleBatchDelete}
-            disabled={isProcessing}
-            className="px-4 py-2 bg-red-500 text-white text-sm font-medium rounded-lg hover:bg-red-600 disabled:opacity-50 flex items-center gap-2"
-          >
-            <Trash2 size={14} />
-            批量删除
-          </button>
-          <button
-            onClick={() => setSelectedIds(new Set())}
-            className="px-4 py-2 text-slate-600 text-sm font-medium hover:bg-gray-100 rounded-lg flex items-center gap-2"
-          >
-            <X size={14} />
-            取消选择
-          </button>
-        </div>
-      )}
-
       {/* Loading State */}
       {isLoading && (
-        <div className="flex-1 flex items-center justify-center">
+        <div role="status" aria-label="加载记录" className="flex-1 flex items-center justify-center">
           <Loader2 size={32} className="animate-spin text-blue-500" />
         </div>
       )}
@@ -441,28 +411,50 @@ export function ReviewTab({
       {error && !isLoading && (
         <div className="flex-1 flex items-center justify-center">
           <div className="text-center">
-            <p className="text-red-500 mb-2">{error}</p>
-            <button
-              onClick={() => query.refetch()}
-              className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600"
-            >
-              重试
-            </button>
+            <p role="alert" className="text-red-500 mb-2">{error}</p>
+            {!invalid && (
+              <button onClick={() => query.refetch()}
+                className="px-4 py-2 bg-blue-500 text-white rounded-lg hover:bg-blue-600">
+                重试
+              </button>
+            )}
           </div>
         </div>
       )}
 
       {!isLoading &&
         !error &&
-        (mappings ? (
+        (!filteredRecords.length ? (
+          <div role="status" className="flex-1 grid place-content-center justify-items-center gap-3 p-6 text-slate-500">
+            {mappings ? <Search size={24} /> : <Filter size={24} />}
+            <p>{mappings
+                ? searchTerm || appTypeFilter !== 'all' ? '没有匹配的分类映射' : '还没有分类映射'
+                : searchTerm || categoryFilter || showUncategorized || focus
+                  ? '没有符合筛选条件的记录'
+                  : '这段时间暂无电脑活动'}</p>
+            {(searchTerm || categoryFilter || showUncategorized || appTypeFilter !== 'all') && (
+              <button type="button" className="rounded-lg px-3 py-2 text-sm text-blue-700 hover:bg-blue-50"
+                onClick={() => {
+                  setSearchTerm('');
+                  setCategoryFilter('');
+                  setShowUncategorized(false);
+                  setAppTypeFilter('all');
+                  setCurrentPage(1);
+                }}>
+                清除筛选
+              </button>
+            )}
+          </div>
+        ) : mappings ? (
           <div className="flex-1 overflow-auto lp-scrollbar-x">
-            <table className="w-full text-left border-collapse">
-              <thead className="bg-gray-50 sticky top-0 z-10">
+            <table className="w-full text-left border-collapse @max-[920px]:[&_td]:px-2 @max-[920px]:[&_th]:px-2">
+              <thead className="bg-gray-50 sticky top-0 z-10 whitespace-nowrap">
                 <tr>
                   <th className="py-4 px-4 w-14 border-b border-gray-100">
                     <input
                       type="checkbox"
                       checked={selectedIds.size === filteredRecords.length && filteredRecords.length > 0}
+                      aria-label="全选本页"
                       onChange={handleSelectAll}
                       className="w-5 h-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                     />
@@ -504,6 +496,7 @@ export function ReviewTab({
                       <input
                         type="checkbox"
                         checked={selectedIds.has(record.id)}
+                        aria-label={`选择 ${record.app} ${record.title || ''}`}
                         onChange={() => handleSelectOne(record.id)}
                         className="w-5 h-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                       />
@@ -553,7 +546,7 @@ export function ReviewTab({
                       )}
                     </td>
                     <td className="py-3 px-4 text-right">
-                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                         {!record.title && (
                           <button
                             title="设为多用途应用"
@@ -567,13 +560,15 @@ export function ReviewTab({
                           </button>
                         )}
                         <button
+                          aria-label={`编辑 ${record.app} 的映射`}
                           onClick={() => open(false, [record.id])}
                           className="p-2 text-slate-400 hover:text-blue-500 hover:bg-blue-50 rounded-lg transition-colors"
                         >
                           <Edit3 size={16} />
                         </button>
                         <button
-                          onClick={() => handleDelete(record.id)}
+                          aria-label={`删除 ${record.app} ${record.title || ''} 的${mappings ? '映射' : '记录'}`}
+                        onClick={() => handleDelete(record.id)}
                           className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                         >
                           <Trash2 size={16} />
@@ -584,25 +579,17 @@ export function ReviewTab({
                 ))}
               </tbody>
             </table>
-
-            {filteredRecords.length === 0 && (
-              <div className="p-12 text-center text-slate-400">
-                <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <Search size={24} className="text-gray-300" />
-                </div>
-                <p className="font-medium">没有找到匹配的记录</p>
-              </div>
-            )}
           </div>
         ) : (
           <div className="flex-1 overflow-auto lp-scrollbar-x">
-            <table className="w-full text-left border-collapse @max-[920px]:[&_td]:px-2 @max-[920px]:[&_th]:px-2">
+            <table className="activity-review-table w-full text-left border-collapse @max-[920px]:[&_td]:px-2 @max-[920px]:[&_th]:px-2">
               <thead className="bg-gray-50 sticky top-0 z-10 whitespace-nowrap">
                 <tr>
                   <th className="py-4 px-4 w-14 border-b border-gray-100">
                     <input
                       type="checkbox"
                       checked={selectedIds.size === filteredRecords.length && filteredRecords.length > 0}
+                      aria-label="全选本页"
                       onChange={handleSelectAll}
                       className="w-5 h-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                     />
@@ -615,15 +602,19 @@ export function ReviewTab({
                   </th>
                   <th
                     className="py-4 px-4 text-xs font-bold text-slate-500 uppercase tracking-wider border-b border-gray-100 w-24 cursor-pointer hover:bg-gray-100 hover:text-slate-700 transition-colors select-none"
-                    onClick={() => handleSort('duration')}
+                    aria-sort={sort === 'duration' ? (desc ? 'descending' : 'ascending') : 'none'}
                   >
-                    时长{renderSortIcon('duration')}
+                    <button type="button" onClick={() => handleSort('duration')}>
+                      时长{renderSortIcon('duration')}
+                    </button>
                   </th>
                   <th
                     className="py-4 px-4 text-xs font-bold text-slate-500 uppercase tracking-wider border-b border-gray-100 w-32 cursor-pointer hover:bg-gray-100 hover:text-slate-700 transition-colors select-none"
-                    onClick={() => handleSort('timestamp')}
+                    aria-sort={sort === 'timestamp' ? (desc ? 'descending' : 'ascending') : 'none'}
                   >
-                    时间{renderSortIcon('timestamp')}
+                    <button type="button" onClick={() => handleSort('timestamp')}>
+                      时间{renderSortIcon('timestamp')}
+                    </button>
                   </th>
                   <th className="py-4 px-4 text-xs font-bold text-slate-500 uppercase tracking-wider border-b border-gray-100 w-40">
                     主分类
@@ -641,6 +632,7 @@ export function ReviewTab({
                       <input
                         type="checkbox"
                         checked={selectedIds.has(record.id)}
+                        aria-label={`选择 ${record.app} ${record.title || ''}`}
                         onChange={() => handleSelectOne(record.id)}
                         className="w-5 h-5 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                       />
@@ -651,10 +643,7 @@ export function ReviewTab({
                           {record.app.charAt(0).toUpperCase()}
                         </div>
                         <div>
-                          <div className="text-sm font-bold text-slate-900">{record.app}</div>
-                          <div className="text-xs text-slate-400 mt-0.5 font-medium">
-                            {formatDuration(record.duration)}
-                          </div>
+                          <div className="text-sm font-bold text-slate-900 break-all">{record.app}</div>
                         </div>
                       </div>
                     </td>
@@ -688,6 +677,7 @@ export function ReviewTab({
                       <div className="relative">
                         <select
                           className="appearance-none w-full min-w-[92px] pl-3 pr-8 py-1.5 bg-white border border-gray-200 rounded-lg text-sm font-semibold text-slate-700 focus:outline-none focus:border-blue-400 cursor-pointer hover:bg-gray-50"
+                          aria-label={`${record.app} ${record.title || ''} 的主分类`}
                           value={record.category_id || ''}
                           onChange={(e) => update(record.id, e.target.value)}
                         >
@@ -710,6 +700,7 @@ export function ReviewTab({
                       <div className="relative">
                         <select
                           className="appearance-none w-full min-w-[72px] px-3 py-1.5 bg-gray-50 border border-transparent hover:border-gray-200 rounded-lg text-sm text-slate-600 focus:outline-none focus:bg-white focus:border-blue-400 cursor-pointer"
+                          aria-label={`${record.app} ${record.title || ''} 的子分类`}
                           value={record.subcategory_id || ''}
                           onChange={(e) => update(record.id, record.category_id || '', e.target.value)}
                           disabled={!record.category_id}
@@ -728,14 +719,16 @@ export function ReviewTab({
                     <td className="py-4 px-4 text-right whitespace-nowrap">
                       <button
                         title="修改并选择是否更新映射"
+                        aria-label={`修改 ${record.app} ${record.title || ''} 的分类和映射`}
                         className="p-2 text-slate-400 hover:text-blue-500"
                         onClick={() => open(false, [record.id])}
                       >
                         <Edit3 size={16} />
                       </button>
                       <button
+                        aria-label={`删除 ${record.app} ${record.title || ''} 的${mappings ? '映射' : '记录'}`}
                         onClick={() => handleDelete(record.id)}
-                        className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
+                        className="p-2 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
                       >
                         <Trash2 size={16} />
                       </button>
@@ -744,15 +737,6 @@ export function ReviewTab({
                 ))}
               </tbody>
             </table>
-
-            {filteredRecords.length === 0 && (
-              <div className="p-12 text-center text-slate-400">
-                <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <Filter size={24} className="text-gray-300" />
-                </div>
-                <p className="font-medium">没有符合筛选条件的记录。</p>
-              </div>
-            )}
           </div>
         ))}
       {/* Pagination */}
@@ -760,6 +744,7 @@ export function ReviewTab({
         <div className="p-4 border-t border-gray-100 flex items-center justify-center gap-4">
           <button
             onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+            aria-label="上一页"
             disabled={currentPage === 1}
             className="p-2 rounded-lg hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed"
           >
@@ -770,10 +755,40 @@ export function ReviewTab({
           </span>
           <button
             onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+            aria-label="下一页"
             disabled={currentPage === totalPages}
             className="p-2 rounded-lg hover:bg-gray-100 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <ChevronRight size={20} />
+          </button>
+        </div>
+      )}
+
+      {selectedIds.size > 0 && (
+        <div role="group" aria-label="批量操作" className="flex shrink-0 flex-wrap items-center justify-center gap-2 border-t border-gray-200 bg-white px-3 py-2 whitespace-nowrap">
+          <span role="status" className="mr-auto text-sm font-semibold text-indigo-700">已选择 {selectedIds.size} 项</span>
+          <button
+            onClick={() => open(false)}
+            disabled={isProcessing}
+            className="px-3 py-2 bg-indigo-600 text-white text-sm font-medium rounded-lg hover:bg-indigo-700 disabled:opacity-50 flex items-center gap-2"
+          >
+            <Edit3 size={14} />
+            批量修改分类
+          </button>
+          <button
+            onClick={handleBatchDelete}
+            disabled={isProcessing}
+            className="px-3 py-2 text-red-700 text-sm font-medium rounded-lg hover:bg-red-50 disabled:opacity-50 flex items-center gap-2"
+          >
+            <Trash2 size={14} />
+            批量删除
+          </button>
+          <button
+            onClick={() => setSelectedIds(new Set())}
+            className="px-3 py-2 text-slate-600 text-sm font-medium hover:bg-gray-100 rounded-lg flex items-center gap-2"
+          >
+            <X size={14} />
+            取消选择
           </button>
         </div>
       )}

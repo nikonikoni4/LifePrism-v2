@@ -316,10 +316,10 @@
     outline-offset: 1px;
   }
   :scope.fold #habit-shell {
-    --side: 74px;
+    --side: 80px;
   }
   :scope.fold #habit-rail {
-    padding: 28px 10px 15px;
+    padding: 20px 8px 15px;
   }
   :scope.fold .brand {
     padding: 0;
@@ -332,6 +332,13 @@
   :scope.fold .hidefold,
   :scope.fold .railgroup {
     display: none;
+  }
+  :scope.fold .nav {
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 16px;
+    min-height: 58px;
   }
   :scope.fold .nav,
   :scope.fold .railfoot > div {
@@ -1473,6 +1480,8 @@
     gap: 9px;
   }
   .cardtop .identity {
+    display: flex;
+    align-items: center;
     gap: 10px;
     text-align: left;
   }
@@ -1482,6 +1491,13 @@
     border-radius: 11px;
   }
   .cardtop .identity strong {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    line-height: 1.4;
     font-size: 16px;
     letter-spacing: 0.1px;
   }
@@ -1492,9 +1508,10 @@
     padding: 0 7px;
   }
   .cardtop .more {
-    margin: 0 0 0 -3px;
-    width: 28px;
-    height: 28px;
+    margin: 0;
+    flex: none;
+    width: 17px;
+    height: 17px;
   }
   .cardmeta {
     gap: 7px;

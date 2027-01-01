@@ -134,10 +134,15 @@ private struct HabitPaperChain: View {
     @ObservedObject var model: HabitViewModel
     let style: HabitStyle
     @State var draft: HabitChain
+    @State private var initial: HabitChain?
+    private var hasChanges: Bool {
+        guard let initial else { return false }
+        return draft.anchor != initial.anchor || draft.steps != initial.steps
+    }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        HabitPaperFrame(style: style, title: "习惯链条", nested: true) {
+        HabitPaperFrame(style: style, title: "习惯链条", nested: true, hasChanges: hasChanges) {
             List {
                 VStack(alignment: .leading, spacing: 9) {
                     style.section("日常锚点")
@@ -180,5 +185,6 @@ private struct HabitPaperChain: View {
                     }.padding(.horizontal, 18).padding(.vertical, 10).background(style.p.diaryCanvas)
                 }
         }
+        .onAppear { if initial == nil { initial = draft } }
     }
 }

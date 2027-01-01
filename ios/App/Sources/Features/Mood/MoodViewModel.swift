@@ -103,6 +103,7 @@ final class MoodViewModel: ObservableObject {
             }
             if !q.isEmpty {
                 let hit = entry.content.lowercased().contains(q)
+                    || (entry.moodWords.isEmpty && MoodScene.descriptor(entry.score).label.lowercased().contains(q))
                     || entry.moodWords.contains { $0.lowercased().contains(q) }
                     || entry.factors.contains { $0.lowercased().contains(q) }
                 if !hit { return false }
@@ -178,6 +179,7 @@ final class MoodViewModel: ObservableObject {
 
         let finalScore = clampedScoreInt
         let finalWords = selectedWords
+        let description = finalWords.first ?? MoodScene.descriptor(finalScore).label
         let finalFactors = selectedFactors
         let finalNote = note
 
@@ -213,7 +215,7 @@ final class MoodViewModel: ObservableObject {
                 resetDraft(cleanUnusedMedia: false, store: store)
                 await store.notifyLocalMutation()
                 await load(store: store)
-                store.showToast("已更新心情 · \(finalScore) \(MoodColorScale.label(for: finalScore))")
+                store.showToast("已更新心情 · \(finalScore) \(description)")
             } else {
                 let newId = draftEntryId
                 let created: MoodEntry = try await store.runOnStorage { c in
@@ -231,7 +233,7 @@ final class MoodViewModel: ObservableObject {
                 resetDraft(cleanUnusedMedia: false, store: store)
                 await store.notifyLocalMutation()
                 await load(store: store)
-                store.showToast("已保存心情 · \(finalScore) \(MoodColorScale.label(for: finalScore))")
+                store.showToast("已保存心情 · \(finalScore) \(description)")
             }
             return true
         } catch {

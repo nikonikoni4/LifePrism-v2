@@ -1,6 +1,66 @@
 import LifePrismShared
 import SwiftUI
 
+/// Shared by the timeline and overview so day navigation, bounds and VoiceOver agree.
+struct TimeDayStepper: View {
+    let palette: LifePrismPalette
+    @Binding var selectedDate: String
+    let showCalendar: () -> Void
+    var includesWeekday = false
+    private var today: String { todayLocalDateString() }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            dayButton(offset: -1)
+            Button(action: showCalendar) {
+                HStack(spacing: 4) {
+                    Image(systemName: "calendar")
+                        .foregroundColor(palette.brand)
+                    Text(includesWeekday
+                         ? TimeFormatting.monthDayWeekday(selectedDate)
+                         : TimeFormatting.shortMonthDay(selectedDate))
+                        .foregroundColor(palette.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .monospacedDigit()
+                }
+                .font(.system(size: 13.5, weight: .semibold))
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("选择日期，当前 \(selectedDate)")
+            dayButton(offset: 1)
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(includesWeekday ? palette.base : palette.card.opacity(0.65))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(palette.line, lineWidth: 0.8)
+                )
+        )
+    }
+
+    private func dayButton(offset: Int) -> some View {
+        let forward = offset > 0
+        let disabled = forward && selectedDate >= today
+        return Button {
+            let next = DateFormatters.shiftDateString(selectedDate, byDays: offset)
+            if !forward || next <= today { selectedDate = next }
+        } label: {
+            Image(systemName: forward ? "chevron.right" : "chevron.left")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(palette.brand.opacity(disabled ? 0.35 : 1))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(forward ? "后一天" : "前一天")
+        .disabled(disabled)
+    }
+}
+
 /// Graphical month calendar picker with record indicator dots, month switching, future-date clamping, and jump-to-today.
 struct TimeDatePickerSheet: View {
     @ObservedObject var store: AppStore
@@ -53,103 +113,79 @@ struct TimeDatePickerSheet: View {
         return out
     }
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
-                HStack {
-                    Button {
-                        shiftMonth(-1)
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(palette.brand)
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(palette.soft))
+            ScrollView {
+                VStack(spacing: 10) {
+                    HStack {
+                        Button {
+                            shiftMonth(-1)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(palette.brand)
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(palette.soft))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("上个月")
+
+                        Spacer()
+
+                        Text("\(String(displayedYear))年 \(displayedMonth)月")
+                            .font(.system(size: 16.5, weight: .bold))
+                            .foregroundColor(palette.ink)
+                            .monospacedDigit()
+
+                        Spacer()
+
+                        Button {
+                            shiftMonth(1)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(canAdvanceMonth ? palette.brand : palette.mute.opacity(0.35))
+                                .frame(width: 44, height: 44)
+                                .background(Circle().fill(palette.soft.opacity(canAdvanceMonth ? 1 : 0.45)))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!canAdvanceMonth)
+                        .accessibilityLabel("下个月")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("上个月")
+                    .padding(.horizontal, 4)
 
-                    Spacer()
+                    LazyVGrid(columns: columns, spacing: 3) {
+                        ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { label in
+                            Text(label)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(palette.mute)
+                                .frame(height: 22)
+                        }
 
-                    Text("\(displayedYear)年 \(displayedMonth)月")
-                        .font(.system(size: 16.5, weight: .bold))
-                        .foregroundColor(palette.ink)
-                        .monospacedDigit()
-
-                    Spacer()
-
-                    Button {
-                        shiftMonth(1)
-                    } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(canAdvanceMonth ? palette.brand : palette.mute.opacity(0.35))
-                            .frame(width: 40, height: 40)
-                            .background(Circle().fill(palette.soft.opacity(canAdvanceMonth ? 1 : 0.45)))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canAdvanceMonth)
-                    .accessibilityLabel("下个月")
-                }
-                .padding(.horizontal, 4)
-
-                LazyVGrid(columns: columns, spacing: 6) {
-                    ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { label in
-                        Text(label)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundColor(palette.mute)
-                            .frame(height: 22)
-                    }
-
-                    ForEach(cells) { cell in
-                        if let day = cell.day, let key = cell.dateKey {
-                            dayButton(day: day, dateKey: key)
-                        } else {
-                            Color.clear.frame(height: 42)
+                        ForEach(cells) { cell in
+                            if let day = cell.day, let key = cell.dateKey {
+                                dayButton(day: day, dateKey: key)
+                            } else {
+                                Color.clear.frame(height: 44)
+                            }
                         }
                     }
                 }
-
-                Spacer(minLength: 4)
-
-                HStack(spacing: 12) {
-                    Button {
-                        selectedDate = today
-                        onDismiss()
-                    } label: {
-                        Text("今天")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(palette.brand)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.soft)
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    Button(action: onDismiss) {
-                        Text("完成")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(palette.onBrand)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.brand)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             }
-            .padding(18)
             .background(palette.base.ignoresSafeArea())
             .navigationTitle("选择日期")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("今天") {
+                        selectedDate = today
+                        onDismiss()
+                    }
+                }
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭", action: onDismiss)
                 }
@@ -186,7 +222,7 @@ struct TimeDatePickerSheet: View {
                     .opacity(hasData ? 1 : 0)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 42)
+            .frame(height: 44)
             .background(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
                     .fill(isSelected ? palette.brand : Color.clear)
@@ -201,6 +237,8 @@ struct TimeDatePickerSheet: View {
         .buttonStyle(.plain)
         .disabled(isFuture)
         .accessibilityLabel(dateKey)
+        .accessibilityValue(hasData ? "有记录" : "")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
     private func shiftMonth(_ delta: Int) {

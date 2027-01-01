@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MoodEntryDto } from '@bridge/types';
 import {
+  getMoodEntryLabel,
   getMoodAmbientByScore,
   getMoodLabelByScore,
   getMoodStyleByScore,
@@ -150,4 +151,13 @@ describe('Mood color spectrum, sensory physics & chart statistics', () => {
       { name: '健康', count: 1 },
     ]);
   });
+});
+
+it('uses the selected mood words or the original canvas description on saved entries', () => {
+  expect(getMoodEntryLabel(64, [])).toBe('舒朗');
+  expect(getMoodEntryLabel(90, ['宁静'])).toBe('宁静');
+  expect(getMoodEntryLabel(48, ['喜悦', '沉思'])).toBe('喜悦 · 沉思');
+  for (let score = 0; score <= 100; score++) {
+    expect(getMoodEntryLabel(score, [])).toBe(getSensoryMoodDescriptor(score100To10(score)).label);
+  }
 });

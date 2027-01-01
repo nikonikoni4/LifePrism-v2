@@ -26,8 +26,8 @@ struct BrowseView: View {
         let today = todayLocalDateString()
         let all: [PortalSection] = [
             PortalSection(id: "mindspace", title: "心灵空间", items: [
-                PortalItem(id: "diary", title: "日记", systemImage: "book.closed", accent: Color(lpHex: "#b5844a"), badge: "MVP", destination: .diary(date: today, startInEdit: false)),
-                PortalItem(id: "mood", title: "心情", systemImage: "face.smiling", accent: Color(lpHex: "#d37c55"), badge: "MVP", destination: .mood(mode: .present, initialDay: nil)),
+                PortalItem(id: "diary", title: "日记", systemImage: "book.closed", accent: Color(lpHex: "#b5844a"), badge: nil, destination: .diary(date: today, startInEdit: false)),
+                PortalItem(id: "mood", title: "心情", systemImage: "face.smiling", accent: Color(lpHex: "#d37c55"), badge: nil, destination: .mood(mode: .present, initialDay: nil)),
                 PortalItem(id: "values", title: "个人价值场", systemImage: "safari", accent: Color(lpHex: "#538574"), badge: nil, destination: .valuesPlaceholder),
                 PortalItem(id: "commitments", title: "承诺清单", systemImage: "checklist", accent: Color(lpHex: "#538574"), badge: nil, destination: .commitmentsPlaceholder),
                 PortalItem(id: "habits", title: "习惯", systemImage: "checkmark.circle", accent: Color(lpHex: "#378574"), badge: nil, destination: .habits),
@@ -54,10 +54,10 @@ struct BrowseView: View {
         }
     }
 
-    private let gridColumns = [
-        GridItem(.flexible(), spacing: 10),
-        GridItem(.flexible(), spacing: 10),
-    ]
+    @Environment(\.dynamicTypeSize) private var textSize
+    private var gridColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: textSize.isAccessibilitySize ? 1 : 2)
+    }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -68,39 +68,46 @@ struct BrowseView: View {
                     .padding(.top, 12)
                     .padding(.horizontal, 4)
 
-                // V3 search bar
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundColor(palette.mute)
-                    TextField("搜索模块、日记、心情或记录…", text: $searchQuery)
-                        .font(.system(size: 15))
+                    TextField("搜索模块", text: $searchQuery)
+                        .font(.body)
+                        .submitLabel(.search)
                     if !searchQuery.isEmpty {
                         Button {
                             searchQuery = ""
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(palette.mute)
+                                .frame(width: 44, height: 44)
+                                .accessibilityLabel("清除搜索")
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .frame(minHeight: 46)
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(palette.mute.opacity(0.11))
                 )
 
                 if sections.isEmpty {
-                    Text("没有找到对应模块，请试试「日记」或「心情」。")
-                        .font(.subheadline)
-                        .foregroundColor(palette.mute)
-                        .padding(.top, 20)
+                    VStack(spacing: 8) {
+                        Text("没有匹配的模块").foregroundColor(palette.mute)
+                        Button("去记录里搜索") {
+                            dismissKeyboard()
+                            store.push(.records(query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)), in: .browse)
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, 20)
                 } else {
                     ForEach(sections) { section in
                         VStack(alignment: .leading, spacing: 10) {
                             Text(section.title)
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.headline)
                                 .foregroundColor(palette.ink)
                                 .padding(.horizontal, 2)
 
@@ -132,7 +139,7 @@ struct BrowseView: View {
                     if let badge = item.badge {
                         Text(badge)
                             .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundColor(item.accent)
+                            .foregroundColor(palette.phase.isDark ? palette.ink : item.accent)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2.5)
                             .background(Capsule().fill(item.accent.opacity(0.14)))
@@ -140,9 +147,9 @@ struct BrowseView: View {
                 }
 
                 Text(item.title)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.headline)
                     .foregroundColor(palette.ink)
-                    .lineLimit(1)
+                    .lineLimit(2)
             }
             .padding(14)
             .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)

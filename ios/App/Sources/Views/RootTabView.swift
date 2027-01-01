@@ -2,6 +2,23 @@ import SwiftUI
 import UIKit
 import SyncContext
 
+// Only the visible navigation stack may override the status bar and alert appearance.
+struct PageColorScheme: PreferenceKey {
+    static let defaultValue: ColorScheme? = nil
+    static func reduce(value: inout ColorScheme?, nextValue: () -> ColorScheme?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+/// Reserve the bottom of the active page for persistent controls.
+struct TopToastPlacement: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 struct RootTabView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var voice: VoiceOverlayController
@@ -10,6 +27,8 @@ struct RootTabView: View {
     @State private var isKeyboardVisible = false
     @State private var showingInvitation = false
     @State private var showingStorageAlert = false
+    @State private var pageScheme: ColorScheme?
+    @State private var prefersTopToast = false
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -21,7 +40,9 @@ struct RootTabView: View {
                 mainShell
             }
         }
-        .preferredColorScheme(palette.colorScheme)
+        .onPreferenceChange(PageColorScheme.self) { pageScheme = $0 }
+        .onPreferenceChange(TopToastPlacement.self) { prefersTopToast = $0 }
+        .preferredColorScheme(pageScheme ?? palette.colorScheme)
         .task(id: transferEnabled && scenePhase == .active) {
             guard transferEnabled, scenePhase == .active, let service = store.fileTransfers else { return }
             while !Task.isCancelled {
@@ -129,9 +150,13 @@ struct RootTabView: View {
             .background(palette.base.ignoresSafeArea())
 
             if let toast = store.toastMessage, !toast.isEmpty {
+                let atTop = store.isChatRoot || prefersTopToast
                 toastBanner(toast)
-                    .padding(.bottom, isKeyboardVisible ? 16 : 64)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .padding(.bottom, atTop ? 0 : isKeyboardVisible ? 16 : 64)
+                    .padding(.top, atTop ? 64 : 0)
+                    .frame(maxHeight: .infinity, alignment: atTop ? .top : .bottom)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
                     .zIndex(9)
             }
 
@@ -165,6 +190,8 @@ struct RootTabView: View {
                     destinationView(for: dest)
                 }
         }
+        .transformPreference(PageColorScheme.self) { if !isActive { $0 = nil } }
+        .transformPreference(TopToastPlacement.self) { if !isActive { $0 = false } }
         .opacity(isActive ? 1 : 0)
         .allowsHitTesting(isActive)
         .accessibilityHidden(!isActive)
@@ -185,8 +212,11 @@ struct RootTabView: View {
             CommitmentsPlaceholderView(store: store)
         case .habits:
             HabitsView(store: store)
-        case .records(let external, let day, let typeId):
-            RecordsView(store: store, external: external, day: day, initialTypeId: typeId)
+        case .records(let external, let day, let typeId, let query, let createOnOpen):
+            RecordsView(
+                store: store, external: external, day: day,
+                initialTypeId: typeId, initialQuery: query, createOnOpen: createOnOpen
+            )
         case .timeTimeline(let date):
             TimeTimelineView(store: store, initialDate: date)
         case .timeOverview(let date):
@@ -213,7 +243,7 @@ struct RootTabView: View {
 
     private func toastBanner(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 13.5, weight: .medium))
+            .font(.subheadline.weight(.medium))
             .foregroundColor(.white)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)

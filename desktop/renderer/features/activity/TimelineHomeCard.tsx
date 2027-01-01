@@ -124,7 +124,6 @@ export function TimelineHomeCard({ today, frame, nav, editing }: CardProps) {
             </div>
             <div>
               <strong>近 {DEFAULT_HOME_TIMELINE_HOURS} 小时暂无记录</strong>
-              <span>点击查看全天时间线</span>
             </div>
           </div>
         ) : (

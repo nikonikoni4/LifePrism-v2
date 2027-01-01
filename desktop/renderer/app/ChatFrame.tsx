@@ -92,7 +92,11 @@ export function ChatFrame({ children, chatInstance, onVisit, transferEnabled, tr
     <div className="relative flex h-screen w-screen overflow-hidden">
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden" inert={modal}>
         {view !== 'full' && navigation}
-        <div ref={page} className="flex min-h-0 flex-1 flex-col">
+        <div
+          ref={page}
+          data-chat-launcher={view === 'closed' ? 'visible' : undefined}
+          className="flex min-h-0 flex-1 flex-col"
+        >
           {children}
         </div>
         <ChatLauncher

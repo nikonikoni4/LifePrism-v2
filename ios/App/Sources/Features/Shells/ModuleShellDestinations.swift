@@ -47,22 +47,58 @@ struct CommitmentsPlaceholderView: View {
 
 struct ChatSessionsView: View {
     @ObservedObject var store: AppStore
+    @ObservedObject private var composer: ChatComposer
     @State private var query = ""
+
+    init(store: AppStore) {
+        self.store = store
+        self.composer = store.composer
+    }
 
     private var palette: LifePrismPalette { store.palette }
 
+    private struct SessionRow: Identifiable {
+        let id: String
+        let name: String
+        let question: String?
+        let draft: String?
+    }
+
+    private func draftPreview(_ id: String) -> String? {
+        if let text = composer.drafts[id], !text.isEmpty { return text }
+        if let photos = composer.photos[id], !photos.isEmpty { return "图片（\(photos.count)）" }
+        return nil
+    }
+
+    private var rows: [SessionRow] {
+        var rows = store.chatSessions.map {
+            SessionRow(id: $0.id, name: $0.name, question: $0.lastQuestionPreview, draft: draftPreview($0.id))
+        }
+        // Before its first send, the default conversation has no journal row.
+        if let draft = draftPreview(defaultChatSessionId), !rows.contains(where: { $0.id == defaultChatSessionId }) {
+            rows.insert(SessionRow(id: defaultChatSessionId, name: "日常记录", question: nil, draft: draft), at: 0)
+        }
+        return rows
+    }
+
     var body: some View {
         List {
-            Section("本地与同步会话 (\(store.chatSessions.count))") {
-                if store.chatSessions.isEmpty {
-                    Text("暂无历史会话。点击右上角新建，或完成局域网同步后自动拉取 Windows 会话。")
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
+            let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            let all = rows
+            let results = all.filter {
+                term.isEmpty || $0.name.localizedCaseInsensitiveContains(term) ||
+                    ($0.question ?? "").localizedCaseInsensitiveContains(term) ||
+                    ($0.draft ?? "").localizedCaseInsensitiveContains(term)
+            }
+            Section("会话（\(results.count)）") {
+                if all.isEmpty {
+                    Text("还没有会话，可在右上角新建。")
+                        .font(.subheadline).foregroundColor(.secondary)
+                } else if results.isEmpty {
+                    Text("没有匹配的会话").foregroundColor(.secondary)
+                    Button("清除搜索") { query = "" }
                 } else {
-                    ForEach(store.chatSessions.filter {
-                        query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
-                        ($0.lastQuestionPreview ?? "").localizedCaseInsensitiveContains(query)
-                    }) { session in
+                    ForEach(results) { session in
                         Button {
                             store.activeChatSessionID = session.id
                             store.popToRoot(.chat)
@@ -73,9 +109,17 @@ struct ChatSessionsView: View {
                                     Text(session.name)
                                         .font(.headline)
                                         .foregroundColor(palette.ink)
-                                    Text(session.lastQuestionPreview ?? "暂无消息").lineLimit(1)
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
+                                    if let draft = session.draft {
+                                        Text("草稿 · \(draft)")
+                                            .font(.subheadline)
+                                            .foregroundColor(palette.brand)
+                                            .lineLimit(2)
+                                    } else {
+                                        Text(session.question ?? "暂无消息")
+                                            .font(.subheadline)
+                                            .foregroundColor(.secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                                 Spacer()
                                 if session.id == store.activeChatSessionID {
@@ -84,11 +128,17 @@ struct ChatSessionsView: View {
                                 }
                             }
                         }
+                        .accessibilityIdentifier("chat.session.\(session.id)")
+                        .accessibilityAddTraits(session.id == store.activeChatSessionID ? .isSelected : [])
                     }
                 }
             }
         }
-        .searchable(text: $query, prompt: "搜索会话名称或最近的问题")
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "搜索会话、草稿或最近的问题"
+        )
         .navigationTitle("会话记录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -101,7 +151,7 @@ struct ChatSessionsView: View {
                     }
                 } label: {
                     Image(systemName: "square.and.pencil")
-                }
+                }.accessibilityLabel("新建会话")
             }
         }
         .task(id: store.dataVersion) {

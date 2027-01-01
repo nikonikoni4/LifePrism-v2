@@ -34,7 +34,9 @@ export function Overview({
     .find((g) => g.id === focus);
   const visible = selected?.entries ?? data.items;
   const groups = selected?.children ?? (selected ? [selected] : data.groups);
-  const barKeys = groups.map((g, i) => ({ key: 'g' + i, id: g.id, label: g.name, color: g.color }));
+  const barKeys = groups.map((g, i) => ({
+    key: 'g' + i, id: g.id, label: g.name, color: g.color, duration: formatDuration(g.seconds),
+  }));
   const barData = timeBars(groups, start, end, fullDay ? day : undefined);
   const isRoot = !selected;
   const title =
@@ -46,27 +48,28 @@ export function Overview({
       ? '活动分类与全天时间分布'
       : '时段内的活动分布';
   const total = selected?.seconds ?? data.active;
-  const chartHeight = 'h-[400px]';
+  const duration = formatDuration(total);
+  const [hours, minutes] = duration.split('小时');
+  const chartHeight = fullDay ? 'h-[400px]' : 'h-[288px] 2xl:h-[360px]';
   const handleReset = () => setFocus(null);
   return (
     <div
       className={`bg-white rounded-3xl shadow-sm border border-gray-100 ${fullDay ? 'p-8' : 'p-4 2xl:p-8'} flex flex-col transition-all duration-300`}
     >
-      <div className="flex justify-between items-center mb-8 flex-wrap gap-2">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={handleReset}
-            disabled={isRoot}
-            className={`p-2 -ml-2 rounded-xl transition-colors ${
-              isRoot
-                ? 'text-slate-200 cursor-not-allowed'
-                : 'hover:bg-gray-50 text-slate-400 hover:text-slate-700'
-            }`}
-            title="返回概览"
-          >
-            <RotateCcw size={20} />
-          </button>
-          <div>
+      <div className="flex justify-between items-center mb-5 flex-wrap gap-3">
+        <div className="flex min-w-0 items-center gap-3">
+          {!isRoot && (
+            <button
+              type="button"
+              onClick={handleReset}
+              className="shrink-0 rounded-xl p-2 text-slate-600 hover:bg-gray-50 focus-visible:outline-blue-700"
+              title="返回概览"
+              aria-label="返回概览"
+            >
+              <RotateCcw size={20} />
+            </button>
+          )}
+          <div className="min-w-0 [overflow-wrap:anywhere]">
             <h2 className="text-2xl font-bold text-slate-900 tracking-tight animate-fade-in">{title}</h2>
             <p className="text-slate-500 text-sm mt-1 font-medium">{subTitle}</p>
           </div>
@@ -78,12 +81,13 @@ export function Overview({
             <button
               type="button"
               onClick={() => setFocus(item.id)}
-              disabled={item.id === 'idle'}
+              title={item.duration}
+              disabled={item.id === 'idle' || item.id === selected?.id}
               key={item.key}
-              className="flex-shrink-0 flex items-center gap-1.5 px-2 py-1 bg-white rounded-lg shadow-sm border border-gray-100"
+              className="flex max-w-full items-center gap-1.5 px-2 py-1.5 bg-white rounded-lg shadow-sm border border-gray-100 enabled:hover:border-blue-300 disabled:cursor-default"
             >
-              <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }}></div>
-              <span className="text-[10px] font-bold text-slate-600 uppercase tracking-wide whitespace-nowrap">
+              <div className="w-2.5 h-2.5 shrink-0 rounded-full" style={{ backgroundColor: item.color }}></div>
+              <span className="text-xs font-semibold text-slate-700 [overflow-wrap:anywhere]">
                 {item.label}
               </span>
             </button>
@@ -100,15 +104,12 @@ export function Overview({
             {/* Center Text */}
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none z-0">
               <span
-                className="flex flex-col text-center font-bold text-slate-800 font-mono leading-tight"
-                title={formatDuration(total)}
+                role="img"
+                aria-label={title + ' · ' + duration}
+                className="flex flex-col text-center text-sm font-bold leading-tight tabular-nums text-slate-800"
+                title={duration}
               >
-                {total < 60
-                  ? Math.round(total)
-                  : total < 3600
-                    ? Math.floor(total / 60)
-                    : Number((total / 3600).toFixed(1))}
-                <span className="text-[10px]">{total < 60 ? '秒' : total < 3600 ? '分钟' : '小时'}</span>
+                {minutes ? <><span>{hours}小时</span><span>{minutes}</span></> : duration}
               </span>
             </div>
 
@@ -117,8 +118,6 @@ export function Overview({
               <Sunburst groups={data.groups} focus={focus} onClick={setFocus} />
             </div>
           </div>
-
-          <p className="absolute bottom-4 text-[10px] text-slate-300 font-medium italic">点击扇区查看明细</p>
         </div>
 
         {/* Stacked Bar Chart */}
@@ -130,19 +129,24 @@ export function Overview({
             minHeight={100}
             initialDimension={{ width: 300, height: 192 }}
           >
-            <BarChart data={barData} margin={{ top: 10, right: 0, left: -25, bottom: 0 }} barSize={36}>
+            <BarChart data={barData} margin={{ top: 10, right: 4, left: 0, bottom: 0 }} maxBarSize={36}>
               <CartesianGrid vertical={false} stroke="#E2E8F0" strokeDasharray="3 3" />
               <XAxis
                 dataKey="timeRange"
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: '#94A3B8', fontSize: 11, fontWeight: 500 }}
+                tick={{ fill: '#475569', fontSize: 11, fontWeight: 500 }}
+                interval="preserveStartEnd"
+                minTickGap={8}
+                tickFormatter={(label: string) => fullDay ? label : label.split('-')[0]!}
                 dy={10}
               />
               <YAxis
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: '#94A3B8', fontSize: 11 }}
+                tick={{ fill: '#475569', fontSize: 11 }}
+                width={44}
+                tickFormatter={(value: number) => value + '分'}
                 tickCount={5}
               />
               <Tooltip

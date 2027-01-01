@@ -100,6 +100,9 @@ struct CustomTabBar: View {
             .frame(height: 46)
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(centerLongPressEnabled ? "聊天，轻点进入，长按录音" : "聊天")
+        .accessibilityLabel("聊天")
+        .accessibilityHint(centerLongPressEnabled ? "长按录音" : "")
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { store.selectTab(.chat) }
     }
 }

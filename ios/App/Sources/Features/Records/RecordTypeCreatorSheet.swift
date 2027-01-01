@@ -49,7 +49,7 @@ private let recordColorChoices: [RecordColorChoice] = [
 private let recordFieldKindChoices: [(RecordFieldKind, String)] = [
     (.text, "文本"),
     (.integer, "整数"),
-    (.float, "浮点数"),
+    (.float, "小数"),
 ]
 
 struct RecordTypeCreatorView: View {
@@ -64,18 +64,44 @@ struct RecordTypeCreatorView: View {
     @State private var iconKey = "NotebookPen"
     @State private var colorHex = "#437765"
     @State private var fields: [DraftRecordField] = []
-    @State private var errorText = ""
+    @FocusState private var fieldNameFocus: UUID?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var issue: (message: String, fieldID: UUID?)?
     @State private var busy = false
+    @State private var confirmClose = false
+    @State private var returnToPicker = false
+    @Environment(\.dismiss) private var dismiss
+    var nested = false
+
+    private var hasChanges: Bool {
+        !name.isEmpty || !description.isEmpty || iconKey != "NotebookPen" || colorHex != "#437765" || !fields.isEmpty
+    }
+
+    private func requestClose(back: Bool = false) {
+        guard !busy else { return }
+        if hasChanges {
+            returnToPicker = back
+            confirmClose = true
+        } else if back {
+            dismiss()
+        } else {
+            onClose()
+        }
+    }
 
     private var palette: LifePrismPalette { store.palette }
     private var selectedColor: Color { Color(lpHex: colorHex) }
+    private var onAccent: Color { palette.phase.isDark ? palette.diaryCanvas : .white }
+    private var adaptiveRow: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+    }
     private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var trimmedDescription: String { description.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var highlightCount: Int { fields.filter(\.highlight).count }
 
     private var previewSubtitle: String {
         if !trimmedDescription.isEmpty { return trimmedDescription }
-        if fields.isEmpty { return "纯手记类型 · 支持文字、照片、视频与录音" }
+        if fields.isEmpty { return "可写正文、添加照片、视频和录音" }
         let suffix = highlightCount > 0 ? " · 重点 \(highlightCount) 个" : ""
         return "含 \(fields.count) 个初始字段\(suffix)"
     }
@@ -87,8 +113,8 @@ struct RecordTypeCreatorView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Color.clear.frame(height: 0).id("creator-top")
                         previewCard
-                        if !errorText.isEmpty {
-                            Text(errorText)
+                        if let issue, issue.fieldID == nil {
+                            Text(issue.message)
                                 .font(.footnote)
                                 .foregroundColor(palette.danger)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,17 +133,20 @@ struct RecordTypeCreatorView: View {
                     .padding(.bottom, 22)
                 }
                 .scrollDismissesKeyboard(.interactively)
+                .onChange(of: fieldNameFocus) { id in
+                    if let id { scroll.scrollTo(id, anchor: .center) }
+                }
                 .disabled(busy)
 
                 Divider()
-                HStack(spacing: 10) {
+                adaptiveRow {
                     Button {
                         submit(startWriting: false, scroll: scroll)
                     } label: {
                         Text("仅创建")
                             .font(.subheadline.weight(.medium))
                             .foregroundColor(palette.diaryInk)
-                            .frame(minHeight: 44)
+                            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil, minHeight: 44)
                             .padding(.horizontal, 18)
                             .background(palette.soft, in: RoundedRectangle(cornerRadius: 12))
                     }
@@ -127,10 +156,10 @@ struct RecordTypeCreatorView: View {
                         submit(startWriting: true, scroll: scroll)
                     } label: {
                         HStack(spacing: 6) {
-                            if busy { ProgressView().tint(.white).controlSize(.small) }
+                            if busy { ProgressView().tint(onAccent).controlSize(.small) }
                             Text("创建并写一条").font(.subheadline.weight(.semibold))
                         }
-                        .foregroundColor(.white)
+                        .foregroundColor(onAccent)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(accent, in: RoundedRectangle(cornerRadius: 12))
                     }
@@ -142,14 +171,35 @@ struct RecordTypeCreatorView: View {
             }
         }
         .background(palette.diaryCanvas.ignoresSafeArea())
-        .navigationTitle("新建记录类型")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button(action: onClose) { Image(systemName: "xmark") }
-                    .accessibilityLabel("关闭")
-                    .disabled(busy)
+        .interactiveDismissDisabled(hasChanges || busy)
+        .customBackNavigation(busy ? .blocked : hasChanges ? .handle { requestClose(back: nested) } : .pop)
+        .confirmDiscard($confirmClose) {
+            if returnToPicker { dismiss() } else { onClose() }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            HStack(spacing: 4) {
+                if nested {
+                    Button { requestClose(back: true) } label: {
+                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("返回")
+                } else {
+                    Color.clear.frame(width: 44, height: 44)
+                }
+                Text("新建记录类型")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity)
+                Button { requestClose() } label: {
+                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("关闭")
             }
+            .disabled(busy)
+            .foregroundStyle(palette.diaryInk)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(palette.diaryCanvas)
         }
     }
 
@@ -157,12 +207,12 @@ struct RecordTypeCreatorView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 7) {
                 Image(systemName: CustomRecordType.recordSymbol(for: iconKey))
-                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(selectedColor)
                 Text(trimmedName.isEmpty ? "新记录类型" : trimmedName)
-                    .font(.system(size: 17, weight: .semibold))
-                    .lineLimit(1)
+                    .foregroundColor(palette.diaryInk)
+                    .lineLimit(2)
             }
-            .foregroundColor(selectedColor)
+            .font(.headline)
             Text(previewSubtitle)
                 .font(.caption)
                 .foregroundColor(palette.diaryMute)
@@ -192,6 +242,8 @@ struct RecordTypeCreatorView: View {
                     .foregroundColor(palette.diaryMute)
             }
             TextField("例如：咖啡探店、观影票根、读书", text: $name)
+                .accessibilityLabel("类型名称")
+                .accessibilityIdentifier("recordType.name")
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
                 .background(palette.diarySurface, in: RoundedRectangle(cornerRadius: 12))
@@ -199,19 +251,15 @@ struct RecordTypeCreatorView: View {
                 .onChange(of: name) { value in
                     let clamped = Self.truncateScalars(value, maxCount: 60)
                     if clamped != value { name = clamped }
-                    if !errorText.isEmpty { errorText = "" }
+                    issue = nil
                 }
         }
     }
 
     private var iconSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("图标").font(.footnote.weight(.medium)).foregroundColor(palette.diaryMute)
-                Spacer()
-                Text("双端一致").font(.caption).foregroundColor(palette.diaryMute)
-            }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
+            Text("图标").font(.footnote.weight(.medium)).foregroundColor(palette.diaryMute)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 3 : 5), spacing: 8) {
                 ForEach(recordIconChoices) { item in
                     let active = item.key == iconKey
                     Button {
@@ -223,17 +271,18 @@ struct RecordTypeCreatorView: View {
                             Text(item.label).font(.caption2)
                         }
                         .frame(maxWidth: .infinity, minHeight: 54)
-                        .foregroundColor(active ? selectedColor : palette.diaryInk)
+                        .foregroundColor(palette.diaryInk)
                         .background(
                             active ? selectedColor.opacity(0.12) : palette.diarySurface,
                             in: RoundedRectangle(cornerRadius: 12)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 12)
-                                .stroke(active ? selectedColor : palette.diaryBorder, lineWidth: active ? 1.5 : 1)
+                                .stroke(active ? accent : palette.diaryBorder, lineWidth: active ? 2 : 1)
                         )
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(active ? .isSelected : [])
                     .accessibilityLabel("图标：\(item.label)")
                 }
             }
@@ -243,7 +292,7 @@ struct RecordTypeCreatorView: View {
     private var colorSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("强调色").font(.footnote.weight(.medium)).foregroundColor(palette.diaryMute)
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 38), spacing: 8)], spacing: 8) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 0)], spacing: 4) {
                 ForEach(recordColorChoices) { item in
                     let active = item.hex == colorHex
                     Button {
@@ -264,12 +313,15 @@ struct RecordTypeCreatorView: View {
                                     .foregroundColor(.white)
                             }
                         }
-                        .frame(width: 40, height: 40)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("颜色：\(item.label)")
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
+            .padding(.horizontal, -6)
         }
     }
 
@@ -289,213 +341,154 @@ struct RecordTypeCreatorView: View {
                 .onChange(of: description) { value in
                     let clamped = Self.truncateScalars(value, maxCount: 500)
                     if clamped != value { description = clamped }
-                    if !errorText.isEmpty { errorText = "" }
+                    issue = nil
                 }
         }
     }
 
     private var fieldsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            adaptiveRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自定义字段").font(.footnote.weight(.medium)).foregroundColor(palette.diaryMute)
-                    Text(fields.isEmpty ? "可选，可留空" : "\(fields.count) 个 · 重点 \(highlightCount)/2")
+                    Text(fields.isEmpty ? "可选" : "\(fields.count) 个 · 重点 \(highlightCount)/2")
                         .font(.caption)
                         .foregroundColor(palette.diaryMute)
                 }
-                Spacer()
+                if !typeSize.isAccessibilitySize { Spacer() }
                 Button {
-                    errorText = ""
-                    fields.append(DraftRecordField())
+                    issue = nil
+                    let field = DraftRecordField()
+                    fields.append(field)
+                    fieldNameFocus = field.id
                 } label: {
                     Label("添加字段", systemImage: "plus")
                         .font(.footnote.weight(.semibold))
                         .foregroundColor(accent)
                         .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
+                        .frame(minHeight: 44)
                         .background(palette.soft, in: Capsule())
                 }
                 .buttonStyle(.plain)
             }
 
-            if fields.isEmpty {
-                Text("不添加字段时为纯手记类型；也可以现在配置初始字段（文本、整数、浮点数）。")
-                    .font(.caption)
-                    .foregroundColor(palette.diaryMute)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(palette.diarySurface.opacity(0.6), in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(palette.diaryBorder, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                    )
-            } else {
+            if !fields.isEmpty {
                 VStack(spacing: 10) {
-                    ForEach(Array(fields.enumerated()), id: \.element.id) { index, _ in
-                        fieldCard(at: index)
+                    ForEach(Array(fields.enumerated()), id: \.element.id) { index, field in
+                        fieldCard(field, at: index).id(field.id)
                     }
                 }
             }
         }
     }
 
-    private func fieldCard(at index: Int) -> some View {
-        let field = fields[index]
-        let isText = field.kind == .text
-        return VStack(spacing: 0) {
-            // Row 1: index + bounded field name input stopping before '重点' + star + remove
-            HStack(spacing: 8) {
-                Text("\(index + 1)")
-                    .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundColor(palette.diaryMute)
-                    .frame(width: 20, height: 20)
-                    .background(palette.diarySurfaceMuted, in: Circle())
-
-                TextField(
-                    "字段名（如评分、时长）",
-                    text: Binding(
-                        get: { index < fields.count ? fields[index].displayName : "" },
-                        set: { newValue in
-                            guard index < fields.count else { return }
-                            fields[index].displayName = Self.truncateScalars(newValue, maxCount: 60)
-                            if !errorText.isEmpty { errorText = "" }
-                        }
-                    )
-                )
+    private func fieldCard(_ field: DraftRecordField, at index: Int) -> some View {
+        VStack(spacing: 8) {
+            if let issue, issue.fieldID == field.id {
+                Text(issue.message)
+                    .font(.footnote.weight(.medium))
+                    .foregroundColor(palette.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            adaptiveRow {
+                TextField("字段名（如评分、时长）", text: Binding(
+                    get: { fields.first(where: { $0.id == field.id })?.displayName ?? "" },
+                    set: { value in
+                        guard let i = fields.firstIndex(where: { $0.id == field.id }) else { return }
+                        fields[i].displayName = Self.truncateScalars(value, maxCount: 60)
+                        issue = nil
+                    }
+                ))
+                .focused($fieldNameFocus, equals: field.id)
+                .accessibilityLabel("字段 \(index + 1) 名称")
+                .accessibilityIdentifier("recordType.field.\(index)")
+                .accessibilityHint(issue?.fieldID == field.id ? issue?.message ?? "" : "")
                 .font(.subheadline)
                 .padding(.horizontal, 10)
-                .frame(height: 34)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .background(palette.diarySurfaceMuted, in: RoundedRectangle(cornerRadius: 9))
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.diaryBorder, lineWidth: 1))
 
-                Button {
-                    toggleHighlight(at: index)
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: field.highlight ? "star.fill" : "star")
-                            .font(.system(size: 11))
-                        Text("重点").font(.caption.weight(field.highlight ? .semibold : .regular))
+                HStack(spacing: 4) {
+                    Button { toggleHighlight(at: index) } label: {
+                        Label("重点", systemImage: field.highlight ? "star.fill" : "star")
+                            .font(.footnote.weight(.medium))
+                            .foregroundColor(field.highlight ? accent : palette.diaryMute)
+                            .frame(minWidth: 56, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .foregroundColor(field.highlight ? accent : palette.diaryMute)
-                    .padding(.horizontal, 9)
-                    .frame(height: 30)
-                    .background(
-                        field.highlight ? accent.opacity(0.14) : palette.diarySurfaceMuted,
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("字段 \(index + 1) 设为重点")
+                    .accessibilityLabel("字段 \(index + 1) 设为重点")
+                    .accessibilityAddTraits(field.highlight ? .isSelected : [])
 
-                Button {
-                    guard index < fields.count else { return }
-                    errorText = ""
-                    fields.remove(at: index)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(palette.diaryMute)
-                        .frame(width: 30, height: 30)
+                    Menu {
+                        if index > 0 {
+                            Button { moveField(from: index, delta: -1) } label: {
+                                Label("上移", systemImage: "arrow.up")
+                            }
+                        }
+                        if index < fields.count - 1 {
+                            Button { moveField(from: index, delta: 1) } label: {
+                                Label("下移", systemImage: "arrow.down")
+                            }
+                        }
+                        Button(role: .destructive) {
+                            issue = nil
+                            fields.removeAll { $0.id == field.id }
+                        } label: {
+                            Label("移除字段", systemImage: "trash")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("字段 \(index + 1) 操作")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("移除字段 \(index + 1)")
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
 
-            Divider()
-
-            // Row 2: fixed-position type selector + fixed-position unit box (disabled on text) + optional reorder
-            HStack(spacing: 8) {
+            adaptiveRow {
                 HStack(spacing: 2) {
                     ForEach(recordFieldKindChoices, id: \.0) { kind, label in
                         let selected = field.kind == kind
                         Button {
-                            guard index < fields.count else { return }
-                            fields[index].kind = kind
-                            if kind == .text { fields[index].unit = "" }
-                            if !errorText.isEmpty { errorText = "" }
+                            guard let i = fields.firstIndex(where: { $0.id == field.id }) else { return }
+                            fields[i].kind = kind
+                            if kind == .text { fields[i].unit = "" }
+                            issue = nil
                         } label: {
                             Text(label)
-                                .font(.caption.weight(selected ? .semibold : .regular))
+                                .font(.footnote.weight(selected ? .semibold : .regular))
                                 .foregroundColor(selected ? palette.diaryInk : palette.diaryMute)
-                                .frame(maxWidth: .infinity, minHeight: 28)
-                                .background(
-                                    selected ? palette.diarySurface : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 7)
-                                )
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(selected ? palette.diarySurface : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
-                .padding(2)
-                .background(palette.diaryBorder.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
+                .padding(3)
+                .background(palette.diaryBorder.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
                 .frame(maxWidth: .infinity)
 
-                HStack(spacing: 4) {
-                    Text("单位")
-                        .font(.caption2)
-                        .foregroundColor(palette.diaryMute)
-                    TextField(
-                        isText ? "—" : "选填",
-                        text: Binding(
-                            get: { (index < fields.count && !isText) ? fields[index].unit : "" },
-                            set: { newValue in
-                                guard index < fields.count, !isText else { return }
-                                fields[index].unit = Self.truncateScalars(newValue, maxCount: 20)
-                                if !errorText.isEmpty { errorText = "" }
-                            }
-                        )
-                    )
-                    .font(.caption)
-                    .disabled(isText)
-                }
-                .padding(.horizontal, 8)
-                .frame(width: 88, height: 32)
-                .background(
-                    isText ? palette.diarySurfaceMuted : palette.diarySurface,
-                    in: RoundedRectangle(cornerRadius: 9)
-                )
-                .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.diaryBorder, lineWidth: 1))
-                .opacity(isText ? 0.58 : 1.0)
-
-                if fields.count > 1 {
-                    HStack(spacing: 0) {
-                        Button {
-                            moveField(from: index, delta: -1)
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 12))
-                                .frame(width: 28, height: 30)
+                if field.kind != .text {
+                    TextField("单位（选填）", text: Binding(
+                        get: { fields.first(where: { $0.id == field.id })?.unit ?? "" },
+                        set: { value in
+                            guard let i = fields.firstIndex(where: { $0.id == field.id }), fields[i].kind != .text else { return }
+                            fields[i].unit = Self.truncateScalars(value, maxCount: 20)
+                            issue = nil
                         }
-                        .buttonStyle(.plain)
-                        .disabled(index == 0)
-                        .foregroundColor(index == 0 ? palette.diaryBorder : palette.diaryMute)
-                        .accessibilityLabel("字段 \(index + 1) 上移")
-
-                        Divider().frame(height: 18)
-
-                        Button {
-                            moveField(from: index, delta: 1)
-                        } label: {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 12))
-                                .frame(width: 28, height: 30)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(index == fields.count - 1)
-                        .foregroundColor(index == fields.count - 1 ? palette.diaryBorder : palette.diaryMute)
-                        .accessibilityLabel("字段 \(index + 1) 下移")
-                    }
-                    .background(palette.diarySurface, in: RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(palette.diaryBorder, lineWidth: 1))
+                    ))
+                    .accessibilityLabel("字段 \(index + 1) 单位")
+                    .font(.footnote)
+                    .padding(.horizontal, 8)
+                    .frame(width: typeSize.isAccessibilitySize ? nil : 102)
+                    .frame(minHeight: 44)
+                    .background(palette.diarySurfaceMuted, in: RoundedRectangle(cornerRadius: 9))
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(palette.diarySurfaceMuted.opacity(0.65))
         }
+        .buttonStyle(.plain)
+        .padding(10)
         .background(palette.diarySurface, in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(palette.diaryBorder, lineWidth: 1))
     }
@@ -506,7 +499,7 @@ struct RecordTypeCreatorView: View {
                 .font(.caption)
                 .foregroundColor(palette.diaryMute)
                 .padding(.top, 2)
-            Text("新建保存后，iOS 端不开放对已有类型字段的修改；后续如需增改字段、停用或归档类型，请在同步后的 Windows 端管理。")
+            Text("创建后，请在 Windows 上修改字段或归档类型。")
                 .font(.caption)
                 .foregroundColor(palette.diaryMute)
                 .lineSpacing(3)
@@ -519,23 +512,22 @@ struct RecordTypeCreatorView: View {
     private func toggleHighlight(at index: Int) {
         guard index < fields.count else { return }
         if !fields[index].highlight && highlightCount >= 2 {
-            errorText = "最多只能选择 2 个重点字段。"
+            issue = ("最多只能选择 2 个重点字段。", fields[index].id)
             return
         }
-        errorText = ""
+        issue = nil
         fields[index].highlight.toggle()
     }
 
     private func moveField(from index: Int, delta: Int) {
         let target = index + delta
         guard index >= 0, index < fields.count, target >= 0, target < fields.count else { return }
-        errorText = ""
+        issue = nil
         let item = fields.remove(at: index)
         fields.insert(item, at: target)
     }
 
     private func submit(startWriting: Bool, scroll: ScrollViewProxy) {
-        dismissKeyboard()
         let cleanedName = trimmedName
         guard !cleanedName.isEmpty else {
             fail("请填写类型名称。", scroll: scroll)
@@ -552,11 +544,11 @@ struct RecordTypeCreatorView: View {
         for (idx, field) in fields.enumerated() {
             let fn = field.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !fn.isEmpty else {
-                fail("请填写第 \(idx + 1) 个字段的名称，或移除空字段。", scroll: scroll)
+                fail("请填写第 \(idx + 1) 个字段的名称，或移除空字段。", fieldID: field.id, scroll: scroll)
                 return
             }
             guard !seenFieldNames.contains(fn) else {
-                fail("字段名称「\(fn)」重复，请修改。", scroll: scroll)
+                fail("字段名称「\(fn)」重复，请修改。", fieldID: field.id, scroll: scroll)
                 return
             }
             seenFieldNames.insert(fn)
@@ -570,8 +562,9 @@ struct RecordTypeCreatorView: View {
             )
         }
 
+        dismissKeyboard()
         busy = true
-        errorText = ""
+        issue = nil
         let finalName = cleanedName
         let finalDesc = trimmedDescription
         let finalIcon = iconKey
@@ -597,8 +590,14 @@ struct RecordTypeCreatorView: View {
         }
     }
 
-    private func fail(_ message: String, scroll: ScrollViewProxy) {
-        errorText = message
-        withAnimation { scroll.scrollTo("creator-top", anchor: .top) }
+    private func fail(_ message: String, fieldID: UUID? = nil, scroll: ScrollViewProxy) {
+        issue = (message, fieldID)
+        if let fieldID {
+            fieldNameFocus = fieldID
+            scroll.scrollTo(fieldID, anchor: .center)
+        } else {
+            dismissKeyboard()
+            withAnimation { scroll.scrollTo("creator-top", anchor: .top) }
+        }
     }
 }

@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef, useCallback, useLayoutEffect, useMemo } from 'react';
 import {
+  Plus,
   ChevronLeft,
   ChevronRight,
   Calendar,
-  Smartphone,
   Monitor,
   AlertCircle,
   Clock,
@@ -20,14 +20,12 @@ import { useFollowTodayDate } from '@renderer/shared/time';
 import { Dialog } from './Dialog';
 import { TimeBlockLayer } from './TimeBlockLayer';
 import { TimeBlockModal, type TimeBlockDraftValue } from './TimeBlockModal';
+import { shiftDay } from './dashboardData';
 import {
   currentLocalClock,
-  dayClockToUtcIso,
   getRandomTimeBlockColor,
   layoutTimeBlocksForDay,
   minutesToClock,
-  utcIsoToDayClock,
-  utcIsoToDaySeconds,
 } from './timeBlockModel';
 import { lazy, Suspense } from 'react';
 import {
@@ -54,7 +52,10 @@ import {
 import { EventTooltip, ThumbnailBlock, adjustBrightness } from './Blocks';
 import { softenColor, disabledColor } from './colors';
 const Overview = lazy(() => import('./Overview').then((m) => ({ default: m.Overview })));
-type SelectedTimeRange = { startHour: number; endHour: number };
+type Inspector =
+  | { kind: 'closed' | 'empty' }
+  | { kind: 'event'; id: string }
+  | { kind: 'range'; range: { startHour: number; endHour: number } };
 /** 格式化时间（小时浮点数 → "HH:MM"） */
 const formatTime = (time: number): string => {
   const h = Math.floor(time);
@@ -77,8 +78,10 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
   const [minDurationFilter, setMinDurationFilter] = useState<number>(3);
 
   // === 选中状态 ===
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [selectedTimeRange, setSelectedTimeRange] = useState<SelectedTimeRange | null>(null);
+  // Changing the canvas mode must not dismiss the inspector or discard a draft.
+  const [inspector, setInspector] = useState<Inspector>({ kind: 'closed' });
+  const selectedEventId = inspector.kind === 'event' ? inspector.id : null;
+  const selectedTimeRange = inspector.kind === 'range' ? inspector.range : null;
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null);
   const [mousePosition, setMousePosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -126,96 +129,84 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
   const [syncStart, setSyncStart] = useState('');
   const [syncEnd, setSyncEnd] = useState('');
   const pending = activityLogs.find((e) => e.id === deleting);
-  const select = (id: string | null) => {
-    setSelectedTimeRange(null);
-    setSelectedEventId(id);
+  const select = (next: Inspector) => {
+    setInspector(next);
     setShowSaveDialog(false);
     setSyncHistory(false);
     setSyncStart('');
     setSyncEnd('');
     edit.reset();
   };
-  const handleCloseOverview = () => setSelectedTimeRange(null);
   const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.value) setCurrentDate(e.target.value);
+    if (e.target.value && e.target.value !== currentDate && canChangeSelection()) setCurrentDate(e.target.value);
   };
   const handleCalendarClick = () => dateInputRef.current?.showPicker();
   useEffect(() => {
-    setSelectedEventId(null);
-    setSelectedTimeRange(null);
+    setInspector((current) => current.kind === 'closed' ? current : { kind: 'empty' });
     setHoveredEventId(null);
-  }, [currentDate, thumbnailConfig.hourGranularity]);
-  const openCreateAtMinute = useCallback(
-    (startMin: number) => {
-      timeBlockMutation.reset();
-      const clampedStart = Math.max(0, Math.min(23 * 60 + 55, startMin));
-      const nowClock = currentLocalClock();
-      setBlockModal({
-        mode: 'create',
-        initial: {
-          content: '',
-          startClock: minutesToClock(clampedStart),
-          endClock: nowClock.clock,
-          startSeconds: 0,
-          endSeconds: nowClock.seconds,
-          color: getRandomTimeBlockColor(),
-        },
-      });
-    },
-    [timeBlockMutation],
-  );
-
+  }, [currentDate]);
   const openCreateBlockModal = useCallback(
-    (startMin: number, endMin: number) => {
+    (startMin: number, endMin?: number) => {
       timeBlockMutation.reset();
-      const clampedStart = Math.max(0, Math.min(23 * 60 + 55, startMin));
-      const rawEnd = Math.min(24 * 60, Math.max(clampedStart + 5, endMin));
-      const clampedEnd = rawEnd >= 24 * 60 ? 23 * 60 + 59 : rawEnd;
+      const start = Math.max(0, Math.min(23 * 60 + 55, startMin));
+      const now = currentLocalClock();
+      // Keep the wall clock for a point selection when it follows the chosen minute.
+      const endsNow = endMin === undefined && now.minutes > start;
+      const end = endsNow
+        ? now.minutes
+        : Math.min(1440, Math.max(start + 5, endMin ?? start + 30));
       setBlockModal({
         mode: 'create',
         initial: {
           content: '',
-          startClock: minutesToClock(clampedStart),
-          endClock: minutesToClock(clampedEnd),
+          startDay: currentDate,
+          endDay: end === 1440 ? shiftDay(currentDate, 1) : currentDate,
+          startClock: minutesToClock(start),
+          endClock: minutesToClock(end % 1440),
           startSeconds: 0,
-          endSeconds: 0,
+          endSeconds: endsNow ? now.seconds : 0,
           color: getRandomTimeBlockColor(),
-        },
-      });
-    },
-    [timeBlockMutation],
-  );
-
-  const openEditBlockModal = useCallback(
-    (block: TimeBlockDto) => {
-      timeBlockMutation.reset();
-      const endRaw = utcIsoToDayClock(block.ended_at, currentDate, true);
-      setBlockModal({
-        mode: 'edit',
-        block,
-        initial: {
-          content: block.content,
-          startClock: utcIsoToDayClock(block.started_at, currentDate, false),
-          endClock: endRaw === '24:00' ? '23:59' : endRaw,
-          startSeconds: utcIsoToDaySeconds(block.started_at, currentDate, false),
-          endSeconds: utcIsoToDaySeconds(block.ended_at, currentDate, true),
-          color: block.color,
         },
       });
     },
     [currentDate, timeBlockMutation],
   );
 
-  const handleSaveTimeBlock = (draft: TimeBlockDraftValue) => {
+  const openEditBlockModal = useCallback(
+    (block: TimeBlockDto) => {
+      timeBlockMutation.reset();
+      // Only clip to the visible day on the rail. Editing always uses the saved interval.
+      const start = new Date(block.started_at);
+      const end = new Date(block.ended_at);
+      const from = currentLocalClock(start);
+      const to = currentLocalClock(end);
+      setBlockModal({
+        mode: 'edit',
+        block,
+        initial: {
+          content: block.content,
+          startDay: formatDateToYYYYMMDD(start),
+          endDay: formatDateToYYYYMMDD(end),
+          startClock: from.clock,
+          endClock: to.clock,
+          startSeconds: from.seconds,
+          endSeconds: to.seconds,
+          originalStart: block.started_at,
+          originalEnd: block.ended_at,
+          color: block.color,
+        },
+      });
+    },
+    [timeBlockMutation],
+  );
+
+  const handleSaveTimeBlock = (draft: Pick<TimeBlockDto, 'content' | 'started_at' | 'ended_at' | 'color'>) => {
     if (!blockModal) return;
-    const started_at = dayClockToUtcIso(currentDate, draft.startClock, draft.startSeconds ?? 0);
-    const ended_at = dayClockToUtcIso(currentDate, draft.endClock, draft.endSeconds ?? 0);
-    if (!started_at || !ended_at) return;
     if (blockModal.mode === 'create') {
       timeBlockMutation.mutate(
         {
           kind: 'create',
-          data: { content: draft.content, started_at, ended_at, color: draft.color },
+          data: draft,
         },
         { onSuccess: () => setBlockModal(null) },
       );
@@ -225,10 +216,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
           kind: 'update',
           data: {
             id: blockModal.block.id,
-            content: draft.content,
-            started_at,
-            ended_at,
-            color: draft.color,
+            ...draft,
             expected_state: 'active',
             expected_sync_seq: blockModal.block.sync_seq,
             expected_instance_id: blockModal.block.instance_id,
@@ -302,13 +290,13 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
   const handlePrevDay = () => {
     const date = parseLocalDate(currentDate);
     date.setDate(date.getDate() - 1);
-    setCurrentDate(formatDateToYYYYMMDD(date));
+    if (canChangeSelection()) setCurrentDate(formatDateToYYYYMMDD(date));
   };
 
   const handleNextDay = () => {
     const date = parseLocalDate(currentDate);
     date.setDate(date.getDate() + 1);
-    setCurrentDate(formatDateToYYYYMMDD(date));
+    if (canChangeSelection()) setCurrentDate(formatDateToYYYYMMDD(date));
   };
 
   // =========================================================================
@@ -332,7 +320,23 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     (editedCategory !== (selectedEvent.category_id || null) ||
       editedSubCategory !== (selectedEvent.subcategory_id || null));
 
+  const canChangeSelection = useCallback(
+    () => !isSaving && (!hasChanges || window.confirm('放弃未保存的分类修改？')),
+    [hasChanges, isSaving],
+  );
+  useEffect(() => {
+    if (!hasChanges && !isSaving) return;
+    const guard = (event: Event) => {
+      if (!event.defaultPrevented && !canChangeSelection()) event.preventDefault();
+    };
+    window.addEventListener('lifeprism-before-navigation', guard);
+    return () => window.removeEventListener('lifeprism-before-navigation', guard);
+  }, [canChangeSelection, hasChanges, isSaving]);
+  const closeInspector = () => {
+    if (canChangeSelection()) select({ kind: 'closed' });
+  };
   const handleCategoryChange = (categoryId: string) => {
+    if (categoryId === editedCategory) return;
     setEditedCategory(categoryId);
     setEditedSubCategory(null);
   };
@@ -470,7 +474,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
     <div className="flex flex-col h-full">
       {/* Top Filter Bar */}
       <div className="flex-shrink-0 bg-white border-b border-gray-200 px-5 py-3 flex flex-wrap justify-between items-center gap-x-3 gap-y-2 z-20 sticky top-0">
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex flex-wrap items-center gap-3">
           {/* 日期导航 */}
           <div className="flex items-center gap-2 bg-gray-50 p-1 rounded-lg border border-gray-200 relative">
             <button
@@ -481,11 +485,12 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               <ChevronLeft size={16} className="text-gray-500" />
             </button>
             <div
-              className="flex items-center gap-2 px-2 relative cursor-pointer"
+              className="flex items-center gap-2 px-2 relative cursor-pointer rounded focus-within:ring-2 focus-within:ring-indigo-500"
               onClick={handleCalendarClick}
             >
               <input
                 ref={dateInputRef}
+                aria-label="时间线日期"
                 type="date"
                 value={currentDate}
                 onChange={handleDateChange}
@@ -519,32 +524,48 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
             <span className="text-[10px] text-gray-400 hidden lg:inline">Ctrl+滚轮缩放</span>
           </div>
 
-          {/* 时间过滤器 - 仅在非缩略图模式下显示 */}
-          {!thumbnailConfig.enabled && (
-            <div className="flex items-center gap-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
-              <span className="text-xs font-medium text-gray-600">过滤</span>
-              <input
-                type="number"
-                min={0}
-                value={minDurationFilter}
-                onChange={(e) => {
-                  setMinDurationFilter(Math.max(0, Number(e.target.value)));
-                  select(null);
-                }}
-                className="w-16 text-xs border rounded px-2 py-1 text-center"
-                placeholder="0"
-              />
-              <span className="text-xs text-gray-500">分钟以下</span>
-            </div>
-          )}
+          <button
+            type="button"
+            className="sr-only focus:not-sr-only focus:flex focus:items-center focus:gap-1 focus:rounded focus:bg-indigo-600 focus:p-2 focus:text-white"
+            onClick={() => {
+              const now = new Date();
+              const end = Math.max(5, now.getHours() * 60 + now.getMinutes());
+              openCreateBlockModal(Math.max(0, end - 30), end);
+            }}
+          >
+            <Plus size={16} />添加时段
+          </button>
         </div>
 
-        {/* Thumbnail Controls */}
-        <div className="flex items-center gap-3 ml-auto shrink-0 whitespace-nowrap">
-          {thumbnailConfig.enabled && (
+        <div className="ml-auto flex w-[26.5rem] max-w-full flex-wrap items-center gap-2 whitespace-nowrap">
+          <div role="group" aria-label="电脑活动显示方式" className="flex gap-0.5 rounded-lg bg-slate-100 p-1">
+            {(['缩略图', '活动明细'] as const).map((label) => {
+              const enabled = label === '缩略图';
+              const active = thumbnailConfig.enabled === enabled;
+              return (
+                <button
+                  type="button"
+                  key={label}
+                  aria-pressed={active}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md ${
+                    active ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  onClick={() => {
+                    if (active) return;
+                    setHoveredEventId(null);
+                    setThumbnailConfig((prev) => ({ ...prev, enabled }));
+                  }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {thumbnailConfig.enabled ? (
             <>
               {/* 时间粒度 */}
               <select
+                aria-label="缩略图时间间隔"
                 value={thumbnailConfig.hourGranularity}
                 onChange={(e) =>
                   setThumbnailConfig((prev) => ({
@@ -552,7 +573,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                     hourGranularity: Number(e.target.value),
                   }))
                 }
-                className="text-xs border rounded px-2 py-1 bg-white"
+                className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
               >
                 <option value={1}>1小时</option>
                 <option value={2}>2小时</option>
@@ -563,6 +584,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
 
               {/* 分类级别 */}
               <select
+                aria-label="缩略图分类层级"
                 value={thumbnailConfig.categoryLevel}
                 onChange={(e) =>
                   setThumbnailConfig((prev) => ({
@@ -570,7 +592,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                     categoryLevel: e.target.value as ThumbnailConfig['categoryLevel'],
                   }))
                 }
-                className="text-xs border rounded px-2 py-1 bg-white"
+                className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
               >
                 <option value="main">主分类</option>
                 <option value="sub">子分类</option>
@@ -578,7 +600,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
 
               {/* 显示数量 */}
               <div className="flex items-center gap-1">
-                <span className="text-[10px] text-gray-500">显示前</span>
+                <span className="text-xs text-slate-600">显示前</span>
                 <input
                   type="number"
                   min={1}
@@ -590,36 +612,29 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                       maxCategories: Math.max(1, Math.min(5, Number(e.target.value))),
                     }))
                   }
-                  className="w-12 text-xs border rounded px-1 py-1 text-center"
+                  className="w-12 text-xs border border-slate-300 rounded-md px-1 py-1.5 text-center"
                   aria-label="显示分类数量"
                 />
-                <span className="text-[10px] text-gray-500">项</span>
+                <span className="text-xs text-slate-600">项</span>
               </div>
             </>
-          )}
-
-          {/* Toggle Switch */}
-          <label className="flex items-center gap-2 cursor-pointer">
-            <span className="text-xs font-medium text-gray-700">缩略图</span>
-            <div className="relative">
+          ) : (
+            <div className="flex items-center gap-2 bg-gray-50 px-3 py-0.5 rounded-lg border border-gray-200 whitespace-nowrap">
+              <span className="text-xs font-medium text-gray-600">最短时长</span>
               <input
-                type="checkbox"
-                checked={thumbnailConfig.enabled}
+                type="number"
+                min={0}
+                aria-label="忽略短于多少分钟的活动"
+                value={minDurationFilter}
                 onChange={(e) => {
-                  // 切换模式时清除所有选中状态
-                  setSelectedEventId(null);
-                  setSelectedTimeRange(null);
-
-                  setThumbnailConfig((prev) => ({
-                    ...prev,
-                    enabled: e.target.checked,
-                  }));
+                  setMinDurationFilter(Math.max(0, Number(e.target.value)));
                 }}
-                className="sr-only peer"
+                className="w-16 text-xs border border-slate-300 rounded-md px-2 py-1.5 text-center"
+                placeholder="0"
               />
-              <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-indigo-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-500"></div>
+              <span className="text-xs text-gray-500">分钟</span>
             </div>
-          </label>
+          )}
         </div>
       </div>
 
@@ -648,7 +663,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
           className="flex-1 min-w-0 h-full overflow-y-auto relative bg-[#FAFAFA]"
         >
           {query.isPending || categoryQuery.isPending ? (
-            <div className="p-10 flex justify-center">
+            <div role="status" aria-label="加载时间线" className="p-10 flex justify-center">
               <Loader2 className="animate-spin text-indigo-500" />
             </div>
           ) : query.isError || categoryQuery.isError ? (
@@ -673,7 +688,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                     <div
                       key={t}
                       className="absolute w-full flex justify-end pr-2 text-[10px] font-mono font-medium text-gray-400"
-                      style={{ top: `${t * HOUR_HEIGHT - 6}px` }}
+                      style={{ top: `${Math.max(0, Math.min(t * HOUR_HEIGHT - 8, 24 * HOUR_HEIGHT - 17))}px` }}
                     >
                       {formatTime(t)}
                     </div>
@@ -689,7 +704,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                   positionedBlocks={positionedBlocks}
                   hourHeight={HOUR_HEIGHT}
                   isLoading={timeBlocksQuery.isPending}
-                  onCreateAtMinute={openCreateAtMinute}
+                  onCreateAtMinute={openCreateBlockModal}
                   onCreateRange={openCreateBlockModal}
                   onEditBlock={openEditBlockModal}
                 />
@@ -715,17 +730,21 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                 {/* === 条件渲染：缩略图 OR 事件详情 === */}
                 {thumbnailConfig.enabled ? (
                   /* 缩略图视图 */
-                  <div className="absolute left-36 right-0 top-0 bottom-0 z-[1]">
+                  <div className="absolute left-36 right-0 top-0 bottom-0 z-[1]" role="group" aria-label="活动时段" aria-description="使用上下方向键切换时段">
                     {thumbnailData.map((block) => (
                       <ThumbnailBlock
                         key={block.start_hour}
                         blockData={block}
+                        interval={`${formatTime(block.start_hour)} 至 ${formatTime(block.end_hour)}`}
                         height={HOUR_HEIGHT * thumbnailConfig.hourGranularity}
                         maxCategories={thumbnailConfig.maxCategories}
-                        isSelected={selectedTimeRange?.startHour === block.start_hour}
+                        isSelected={selectedTimeRange?.startHour === block.start_hour && selectedTimeRange.endHour === block.end_hour}
                         onClick={() => {
-                          setSelectedEventId(null);
-                          setSelectedTimeRange({ startHour: block.start_hour, endHour: block.end_hour });
+                          if (!canChangeSelection()) return;
+                          select({
+                            kind: 'range',
+                            range: { startHour: block.start_hour, endHour: block.end_hour },
+                          });
                         }}
                       />
                     ))}
@@ -734,7 +753,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                   /* 事件详情视图 */
                   <>
                     {!activityLogs.some((log) => log.duration >= minDurationFilter * 60) && (
-                      <div className="sticky top-1/3 text-center text-slate-400 text-sm p-5 pointer-events-none">
+                      <div className="sticky top-1/3 ml-36 text-center text-slate-600 text-sm p-5 pointer-events-none">
                         <Monitor className="mx-auto mb-2" />
                         {activityLogs.length ? '没有符合时长过滤条件的活动' : '该日期暂无活动记录'}
                       </div>
@@ -806,7 +825,10 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                                                 ? adjustBrightness(categoryColor, -15)
                                                 : '#D1D5DB',
                                         }}
-                                        onClick={() => select(log.id)}
+                                        aria-pressed={isSelected}
+                                        onClick={() => {
+                                          if (!isSelected && canChangeSelection()) select({ kind: 'event', id: log.id });
+                                        }}
                                         onMouseEnter={(e) => {
                                           setHoveredEventId(log.id);
                                           setMousePosition({ x: e.clientX, y: e.clientY });
@@ -843,19 +865,25 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
         </div>
 
         {/* Right Column: Inspector Panel */}
-        <div className="flex w-[35%] min-w-[320px] h-full bg-white border-l border-gray-200 flex-col overflow-y-auto">
+        <div
+          hidden={inspector.kind === 'closed'}
+          className="w-[35%] min-w-[320px] h-full bg-white border-l border-gray-200 overflow-y-auto"
+          role="region"
+          aria-label="所选活动详情"
+        >
           {selectedTimeRange ? (
             <div className="p-4 h-full flex flex-col animate-fade-in">
               {/* Header */}
               <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-2 text-xs font-bold text-gray-400 uppercase tracking-widest">
-                  <Clock size={14} />
-                  {formatTime(selectedTimeRange.startHour)} - {formatTime(selectedTimeRange.endHour)}
+                <div className="flex items-center gap-2 text-sm font-medium text-slate-600">
+                  <Clock size={15} />
+                  时段概览
                 </div>
                 <button
-                  onClick={handleCloseOverview}
+                  onClick={closeInspector}
                   className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors"
-                  title="关闭"
+                  title="关闭时段概览"
+                  aria-label="关闭时段概览"
                 >
                   <X size={16} className="text-gray-400" />
                 </button>
@@ -868,28 +896,38 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                   {...selectedTimeRange}
                   logs={activityLogs}
                   categories={categories}
-                  select={select}
+                  select={(id) => select({ kind: 'event', id })}
                 />
               </Suspense>
             </div>
           ) : selectedEvent ? (
-            <div className="p-5 xl:p-8 animate-fade-in [overflow-wrap:anywhere]">
-              <div className="flex items-center gap-2 mb-6 text-xs font-bold text-gray-400 uppercase tracking-widest">
-                <Clock size={14} />
-                活动详情
+            <div className="p-4 xl:p-6 animate-fade-in [overflow-wrap:anywhere]">
+              <div className="flex items-center gap-2 mb-1 text-sm font-medium text-slate-600">
+                <Monitor size={16} className="shrink-0" />
+                <span className="truncate" title={selectedEvent.app}>{selectedEvent.app || '活动详情'}</span>
+                <button
+                  type="button"
+                  aria-label="关闭活动详情"
+                  className="ml-auto p-2 rounded-lg text-slate-600 hover:bg-gray-100"
+                  onClick={closeInspector}
+                >
+                  <X size={16} />
+                </button>
               </div>
 
-              <h2 className="text-2xl font-bold text-slate-900 mb-2 line-clamp-4" title={selectedEvent.title}>
-                {selectedEvent.title || selectedEvent.app}
-              </h2>
-              <div className="flex items-center gap-2 text-slate-500 font-mono text-sm mb-8">
+              {selectedEvent.title && (
+                <h2 className="text-xl font-bold text-slate-900 mb-1 line-clamp-4" title={selectedEvent.title}>
+                  {selectedEvent.title}
+                </h2>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5 text-slate-600 font-mono text-sm mb-4">
                 <span>{clock(selectedEvent.started_at)}</span>→<span>{clock(selectedEvent.ended_at)}</span>
                 <span className="text-slate-300">|</span>
                 <span>{formatDuration(selectedEvent.duration)}</span>
               </div>
 
               {/* Category Editor */}
-              <div className="space-y-6">
+              <div className="space-y-3">
                 {/* Level 1: Category */}
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-2">主分类</label>
@@ -897,6 +935,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                     {categories.map((cat) => (
                       <button
                         key={cat.id}
+                        aria-pressed={editedCategory === cat.id}
                         onClick={() => handleCategoryChange(cat.id)}
                         className={`px-3 py-2 rounded-lg text-sm font-medium capitalize border transition-all ${
                           editedCategory === cat.id
@@ -912,14 +951,16 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
 
                 {/* Level 2: Sub-category */}
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-2">子分类</label>
+                  <label htmlFor="timeline-subcategory" className="block text-xs font-bold text-slate-700 mb-2">子分类</label>
                   <div className="relative">
                     <select
+                      disabled={!activeCategoryDef?.subcategories?.length && !editedSubCategory}
+                      id="timeline-subcategory"
                       className="w-full appearance-none bg-white border border-gray-200 text-slate-700 rounded-xl px-4 py-3 pr-8 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300 transition-shadow cursor-pointer hover:bg-gray-50"
                       value={editedSubCategory || ''}
                       onChange={(e) => setEditedSubCategory(e.target.value || null)}
                     >
-                      <option value="">选择子分类…</option>
+                      <option value="">{activeCategoryDef?.subcategories?.length ? '不选子分类' : '暂无子分类'}</option>
                       {activeCategoryDef?.subcategories?.map((sub) => (
                         <option key={sub.id} value={sub.id}>
                           {sub.name}
@@ -930,61 +971,54 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                       <Tag size={16} />
                     </div>
                   </div>
-                  <p className="text-[10px] text-slate-400 mt-2 font-medium">
-                    所属主分类：
-                    <span className="text-slate-600 font-bold">{activeCategoryDef?.name || '未选择'}</span>
-                  </p>
                 </div>
 
                 {/* Action Buttons */}
-                <div className="flex gap-2 flex-wrap">
-                  <button
-                    onClick={() => {
-                      if (selectedEvent) {
-                        setEditedCategory(selectedEvent.category_id || null);
-                        setEditedSubCategory(selectedEvent.subcategory_id || null);
-                      }
-                    }}
-                    disabled={!hasChanges || isSaving}
-                    className={`flex items-center justify-center gap-2 px-3 py-3 rounded-xl font-medium transition-all ${
-                      hasChanges
-                        ? 'bg-gray-200 text-gray-700 hover:bg-gray-300 cursor-pointer'
-                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                    }`}
-                    title="撤销修改"
-                  >
-                    <Undo2 size={16} />
-                  </button>
-                  <button
-                    onClick={() => {
-                      edit.reset();
-                      setSyncHistory(false);
-                      setSyncStart('');
-                      setSyncEnd('');
-                      setShowSaveDialog(true);
-                    }}
-                    disabled={!hasChanges || isSaving}
-                    className={`flex-1 flex items-center justify-center gap-2 px-3 py-3 rounded-xl font-medium transition-all ${
-                      hasChanges
-                        ? 'bg-blue-600 text-white hover:bg-blue-700 cursor-pointer'
-                        : 'bg-gray-100 text-gray-400 cursor-not-allowed'
-                    }`}
-                  >
-                    <Save size={16} />
-                    {hasChanges ? '保存修改' : '无修改'}
-                  </button>
-
+                <div className="sticky bottom-0 z-10 flex flex-wrap gap-2 bg-white py-2">
+                  {hasChanges && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditedCategory(selectedEvent.category_id || null);
+                          setEditedSubCategory(selectedEvent.subcategory_id || null);
+                        }}
+                        disabled={isSaving}
+                        className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-3 py-2 text-sm text-slate-700 hover:bg-slate-200 disabled:opacity-50"
+                      >
+                        <Undo2 size={16} />
+                        撤销修改
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          edit.reset();
+                          setSyncHistory(false);
+                          setSyncStart('');
+                          setSyncEnd('');
+                          setShowSaveDialog(true);
+                        }}
+                        disabled={isSaving}
+                        className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-sm text-white hover:bg-indigo-700 disabled:opacity-50"
+                      >
+                        <Save size={16} />
+                        保存修改
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
+                    title="删除活动"
+                    aria-label="删除活动"
                     disabled={isSaving}
                     onClick={() => {
                       edit.reset();
                       setDeleting(selectedEvent.id);
                     }}
-                    className="flex items-center justify-center gap-1 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 px-3 py-3 text-sm font-medium disabled:opacity-50"
+                    className="flex items-center justify-center gap-1 rounded-xl text-red-700 hover:bg-red-50 px-3 py-2 text-sm font-medium disabled:opacity-50"
                   >
                     <Trash2 size={16} />
-                    删除活动
+                    {!hasChanges && '删除活动'}
                   </button>
                 </div>
 
@@ -993,31 +1027,27 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
                     {message(edit.error)}
                   </p>
                 )}
-                {/* Description */}
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-2">应用说明</label>
-                  <div className="p-4 bg-gray-50 rounded-xl border border-gray-100 space-y-2 text-sm">
-                    <div className="flex">
-                      <span className="text-slate-500 font-mono">{selectedEvent.app}：</span>
-                      <span className="text-slate-700 ml-1">{selectedEvent.app_description || '无'}</span>
-                    </div>
-                  </div>
-                </div>
+                {selectedEvent.app_description && (
+                  <section className="text-sm text-slate-700">
+                    <h3 className="mb-1 font-semibold">应用说明</h3>
+                    <p>{selectedEvent.app_description}</p>
+                  </section>
+                )}
               </div>
             </div>
-          ) : (
-            <div className="p-8 h-full flex flex-col items-center justify-center text-center text-slate-400">
-              <div className="w-16 h-16 bg-gray-50 rounded-full flex items-center justify-center mb-4">
-                <Smartphone size={24} className="text-gray-300" />
-              </div>
-              <h3 className="text-slate-900 font-bold mb-1">尚未选择时段</h3>
-              <p className="text-sm max-w-[200px]">
-                {thumbnailConfig.enabled
-                  ? '点击左侧缩略图查看时间段概览，或切换到详情视图编辑事件。'
-                  : '点击左侧活动块查看详情或修改分类。'}
-              </p>
+          ) : inspector.kind !== 'closed' ? (
+            <div className="flex h-full flex-col p-4">
+              <button
+                type="button"
+                aria-label="关闭活动详情"
+                className="self-end rounded-lg p-2 text-slate-600 hover:bg-gray-100"
+                onClick={closeInspector}
+              >
+                <X size={16} />
+              </button>
+              <p className="m-auto text-sm text-slate-500">尚未选择{thumbnailConfig.enabled ? '时段' : '活动'}</p>
             </div>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -1108,7 +1138,7 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               {
                 onSuccess: () => {
                   setDeleting(null);
-                  select(null);
+                  select({ kind: 'empty' });
                   setHoveredEventId(null);
                 },
               },
@@ -1133,7 +1163,6 @@ const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
               : `create-${blockModal.initial.startClock}-${blockModal.initial.endClock}-${blockModal.initial.endSeconds ?? 0}`
           }
           mode={blockModal.mode}
-          day={currentDate}
           initial={blockModal.initial}
           busy={timeBlockMutation.isPending}
           error={timeBlockMutation.error ? (message(timeBlockMutation.error) ?? '保存失败') : null}

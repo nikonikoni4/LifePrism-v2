@@ -11,7 +11,7 @@ enum RecordEditorPanel: String, Identifiable {
 }
 
 enum RecordEditorAction {
-    case pickVideo, film, record, delete
+    case pickVideo, film, record
 }
 
 struct RecordEditorSheets: View {
@@ -19,7 +19,6 @@ struct RecordEditorSheets: View {
     let store: AppStore
     let workspace: RecordWorkspace
     let selectedType: CustomRecordType?
-    let canDelete: Bool
     @Binding var date: Date
     @Binding var snapshot: String
     @Binding var files: [RecordAttachment]
@@ -113,9 +112,6 @@ struct RecordEditorSheets: View {
                         Text("\(files.count)")
                     } label: { Label("整理附件", systemImage: "photo.stack") }
                 }
-            }
-            if canDelete {
-                Button(role: .destructive) { run(.delete) } label: { Label("删除记录", systemImage: "trash") }
             }
         }
         .environment(\.defaultMinListRowHeight, 50)

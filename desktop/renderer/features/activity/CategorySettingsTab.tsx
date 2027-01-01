@@ -91,7 +91,7 @@ const CategorySettingsTab = ({ categories }: { categories: TreeItem[] }) => {
       onClick={() => setColorPickerCatId(null)}
     >
       {/* Left Column: L1 Categories */}
-      <div className="w-1/3 min-w-[250px] bg-gray-50/50 flex flex-col p-6">
+      <div className="w-1/3 min-w-[226px] lg:min-w-[250px] bg-gray-50/50 flex flex-col p-3 lg:p-6">
         <h3 className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-4 px-2">主分类</h3>
 
         <div className="flex-1 space-y-2 overflow-y-auto">
@@ -169,7 +169,7 @@ const CategorySettingsTab = ({ categories }: { categories: TreeItem[] }) => {
                       </span>
                     </div>
                     <div
-                      className={`flex items-center gap-1 opacity-0 ${isSelected ? 'opacity-100' : 'group-hover:opacity-100'} transition-opacity`}
+                      className={`flex items-center gap-1 opacity-0 group-focus-within:opacity-100 ${isSelected ? 'opacity-100' : 'group-hover:opacity-100'} transition-opacity`}
                     >
                       <button
                         onClick={(e) => {
@@ -220,7 +220,7 @@ const CategorySettingsTab = ({ categories }: { categories: TreeItem[] }) => {
       </div>
 
       {/* Right Column: L2 Sub-categories */}
-      <div className="flex-1 p-8 flex flex-col bg-white min-w-0">
+      <div className="flex-1 p-4 lg:p-8 flex flex-col bg-white min-w-0">
         {activeCategory ? (
           <>
             <div className="flex justify-between items-end mb-8 border-b border-gray-100 pb-6">
@@ -269,7 +269,7 @@ const CategorySettingsTab = ({ categories }: { categories: TreeItem[] }) => {
                     ) : (
                       <>
                         <span className="flex-1 font-semibold text-slate-700">{sub.name}</span>
-                        <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                           <input
                             type="color"
                             title="子分类颜色"
@@ -313,19 +313,21 @@ const CategorySettingsTab = ({ categories }: { categories: TreeItem[] }) => {
             </div>
 
             <div className="mt-6 pt-6 border-t border-gray-100">
-              <label className="block text-xs font-bold text-slate-500 mb-2 uppercase">新建子分类</label>
+              <label htmlFor="activity-new-subcategory" className="block text-xs font-bold text-slate-500 mb-2 uppercase">新建子分类</label>
               <div className="flex gap-3">
                 <input
                   type="text"
+                  id="activity-new-subcategory"
                   value={newSubName}
                   onChange={(e) => setNewSubName(e.target.value)}
                   onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && handleAddSubCategory()}
                   placeholder={`添加到「${activeCategory.name}」…`}
-                  className="flex-1 bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300 transition-all"
+                  className="min-w-0 flex-1 bg-gray-50 border border-gray-200 rounded-xl px-3 py-3 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-300 transition-all"
                 />
                 <button
                   onClick={handleAddSubCategory}
-                  className="px-6 bg-slate-900 text-white rounded-xl font-bold text-sm hover:bg-slate-800 transition-colors shadow-lg shadow-slate-200"
+                  disabled={!newSubName.trim()}
+                  className="shrink-0 whitespace-nowrap px-4 disabled:opacity-50 bg-slate-900 text-white rounded-xl font-bold text-sm hover:bg-slate-800 transition-colors shadow-lg shadow-slate-200"
                 >
                   添加
                 </button>

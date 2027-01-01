@@ -85,13 +85,17 @@ describe('Windows habit cards', () => {
     mount();
     const card = within(await screen.findByRole('article', { name: '散步' }));
     expect(screen.getByText('先站起来')).toBeInTheDocument();
+    expect(screen.getByText('还剩 1 项')).toBeInTheDocument();
     fireEvent.click(card.getByRole('button', { name: '打卡' }));
     expect(await card.findByText('已达标')).toBeInTheDocument();
     expect(screen.getByText('100%')).toBeInTheDocument();
+    expect(screen.getByText('今日全部完成')).toBeInTheDocument();
+    expect(screen.queryByText('还剩 1 项')).not.toBeInTheDocument();
     expect(screen.queryByText('先站起来')).toBeNull();
     expect(habitsCommand.safeParse(api.mock.calls[1]?.[0]).success).toBe(true);
     fireEvent.click(card.getByRole('button', { name: '已打卡' }));
     expect(await card.findByText('12 次达标')).toBeInTheDocument();
+    expect(screen.getByText('还剩 1 项')).toBeInTheDocument();
     expect(api.mock.calls[2]?.[0]).toMatchObject({
       kind: 'write',
       data: { id, revision: 2, today: '2026-12-28', action: 'undo' },

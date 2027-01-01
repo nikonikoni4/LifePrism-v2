@@ -116,6 +116,10 @@ it('keeps active and idle time consistent across the chart and the six stacked b
 it('uses the original 30-day window, daily ranking denominator and two-hour chart intervals', () => {
   const day = '2026-12-16';
   const days = historyDays(day);
+  const recent = historyDays(day, '2026-12-18');
+  expect(recent).toHaveLength(30);
+  expect([recent[0], recent[27], recent.at(-1)]).toEqual(['2026-11-19', day, '2026-12-18']);
+  expect(historyDays(day, '2027-01-01')).toEqual(days);
   expect(days).toHaveLength(30);
   expect([days[0], days[15], days.at(-1)]).toEqual(['2026-12-01', day, '2026-12-30']);
   const row = {

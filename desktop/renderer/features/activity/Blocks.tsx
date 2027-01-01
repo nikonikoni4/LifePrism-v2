@@ -56,6 +56,7 @@ export const EventTooltip: React.FC<EventTooltipProps> = ({ event, position }) =
 
 interface ThumbnailBlockProps {
   blockData: TimelineBlockStats;
+  interval: string;
   height: number;
   maxCategories: number;
   isSelected: boolean;
@@ -85,7 +86,7 @@ const CategoryBlock: React.FC<CategoryBlockProps> = ({
   const showSimpleText = percentage > 10 && percentage <= 15;
 
   return (
-    <div
+    <span
       className="relative group/block"
       style={{
         width: `calc(${percentage}% - 2px)`, // 减去间隙
@@ -95,8 +96,8 @@ const CategoryBlock: React.FC<CategoryBlockProps> = ({
       onMouseLeave={() => setShowTooltip(false)}
     >
       {/* 色块本体 */}
-      <div
-        className="h-full rounded-md overflow-hidden transition-all duration-200
+      <span
+        className="block h-full rounded-md overflow-hidden transition-all duration-200
                            group-hover/block:scale-[1.02] group-hover/block:shadow-lg
                            group-hover/block:z-10 relative"
         style={{
@@ -105,7 +106,7 @@ const CategoryBlock: React.FC<CategoryBlockProps> = ({
         }}
       >
         {/* 玻璃质感高光层 */}
-        <div
+        <span
           className="absolute inset-0 opacity-30 pointer-events-none"
           style={{
             background: 'linear-gradient(180deg, rgba(255,255,255,0.4) 0%, transparent 50%)',
@@ -113,72 +114,72 @@ const CategoryBlock: React.FC<CategoryBlockProps> = ({
         />
 
         {/* 文字内容 */}
-        <div className="h-full flex items-center justify-center">
+        <span className="h-full flex items-center justify-center">
           {showText && (
-            <div className="px-2 text-center leading-tight text-white">
-              <div
-                className="font-bold truncate text-[10px]"
+            <span className="min-w-0 px-2 text-center leading-tight text-white">
+              <span
+                className="block font-bold truncate text-[10px]"
                 style={{
                   textShadow: '0 1px 3px rgba(0,0,0,0.5), 0 0 8px rgba(0,0,0,0.3)',
                 }}
               >
                 {name}
-              </div>
-              <div
-                className="text-[9px] opacity-90 font-medium"
+              </span>
+              <span
+                className="block text-[9px] opacity-90 font-medium"
                 style={{
                   textShadow: '0 1px 2px rgba(0,0,0,0.4)',
                 }}
               >
                 {formatDuration(duration)}
-              </div>
-              <div
-                className="text-[8px] opacity-75"
+              </span>
+              <span
+                className="block text-[8px] opacity-75"
                 style={{
                   textShadow: '0 1px 2px rgba(0,0,0,0.3)',
                 }}
               >
                 {percentage.toFixed(0)}%
-              </div>
-            </div>
+              </span>
+            </span>
           )}
           {showSimpleText && (
-            <div
+            <span
               className="text-[9px] font-bold text-white truncate px-1"
               style={{
                 textShadow: '0 1px 3px rgba(0,0,0,0.5)',
               }}
             >
               {name}
-            </div>
+            </span>
           )}
-        </div>
-      </div>
+        </span>
+      </span>
 
       {/* Tooltip */}
       {showTooltip && (
-        <div
+        <span
           className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50
                                 pointer-events-none animate-fade-in"
         >
-          <div
-            className="bg-slate-900/95 backdrop-blur-sm text-white text-xs
+          <span
+            className="block bg-slate-900/95 backdrop-blur-sm text-white text-xs
                                     rounded-lg px-3 py-2 shadow-xl whitespace-nowrap
                                     border border-white/10"
           >
-            <div className="font-bold text-sm">{name}</div>
-            <div className="text-slate-300 mt-0.5">
+            <span className="block font-bold text-sm">{name}</span>
+            <span className="block text-slate-300 mt-0.5">
               {formatDuration(duration)} · {percentage.toFixed(1)}%
-            </div>
+            </span>
             {/* 小三角 */}
-            <div
+            <span
               className="absolute top-full left-1/2 -translate-x-1/2
                                         border-4 border-transparent border-t-slate-900/95"
             />
-          </div>
-        </div>
+          </span>
+        </span>
       )}
-    </div>
+    </span>
   );
 };
 
@@ -192,6 +193,7 @@ export const adjustBrightness = (hex: string, percent: number): string => {
 };
 export const ThumbnailBlock: React.FC<ThumbnailBlockProps> = ({
   blockData,
+  interval,
   height,
   maxCategories,
   isSelected,
@@ -213,9 +215,21 @@ export const ThumbnailBlock: React.FC<ThumbnailBlockProps> = ({
     otherColor = firstOther.color;
   }
 
+  const summary = blockData.categories.map((cat) => cat.name + ' ' + formatDuration(cat.duration)).join('，');
   return (
-    <div
-      className={`relative group cursor-pointer transition-all duration-200 z-[1] ${
+    <button
+      type="button"
+      aria-label={`${interval}，${summary || '暂无电脑活动'}`}
+      aria-pressed={isSelected}
+      tabIndex={blockData.categories.length || isSelected || blockData.start_hour === 0 ? 0 : -1}
+      onKeyDown={(event) => {
+        if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+        event.preventDefault();
+        const current = event.currentTarget;
+        const next = event.key === 'ArrowDown' ? current.nextElementSibling : current.previousElementSibling;
+        if (next instanceof HTMLButtonElement) next.focus();
+      }}
+      className={`block w-full relative group cursor-pointer transition-colors z-[1] focus-visible:ring-2 focus-visible:ring-blue-700 focus-visible:ring-inset ${
         isSelected
           ? 'ring-2 ring-indigo-500 ring-inset bg-indigo-50/50 shadow-inner'
           : 'hover:bg-white/30 hover:shadow-sm'
@@ -228,10 +242,10 @@ export const ThumbnailBlock: React.FC<ThumbnailBlockProps> = ({
       onClick={onClick}
     >
       {/* 底部分隔线 */}
-      <div className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-gray-200 to-transparent" />
+      <span className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-gray-200 to-transparent" />
 
       {/* 横向堆叠条容器 */}
-      <div className="absolute inset-2 flex items-stretch">
+      <span className="absolute inset-2 flex items-stretch">
         {/* Top N 分类 */}
         {topCategories.map((cat, index) => (
           <CategoryBlock
@@ -260,7 +274,7 @@ export const ThumbnailBlock: React.FC<ThumbnailBlockProps> = ({
 
         {/* 空白时间 */}
         {blockData.empty_percentage > 0 && (
-          <div
+          <span
             className="rounded-md transition-all duration-200"
             style={{
               width: `calc(${blockData.empty_percentage}% - 2px)`,
@@ -269,7 +283,7 @@ export const ThumbnailBlock: React.FC<ThumbnailBlockProps> = ({
             }}
           />
         )}
-      </div>
-    </div>
+      </span>
+    </button>
   );
 };

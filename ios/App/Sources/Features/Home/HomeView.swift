@@ -35,6 +35,17 @@ struct HomeView: View {
                         warningBanner(warning)
                     }
 
+                    if vm.loadError != nil && !vm.isLoading {
+                        Button {
+                            Task { await vm.load(store: store) }
+                        } label: {
+                            Label("首页更新失败，轻点重试", systemImage: "arrow.clockwise")
+                                .font(.subheadline.weight(.medium))
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(palette.card, in: RoundedRectangle(cornerRadius: 14))
+                        }
+                        .foregroundColor(palette.ink)
+                    }
                     if let snap = vm.snapshot {
                         widgetGrid(snapshot: snap)
                     } else if vm.isLoading {
@@ -66,7 +77,7 @@ struct HomeView: View {
                     showingEditSheet = false
                 }
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
         }
         .sheet(item: $reconfiguringWidget) { target in
             HomeRecordWidgetConfigSheet(
@@ -82,13 +93,13 @@ struct HomeView: View {
                     reconfiguringWidget = nil
                 }
             )
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.large])
         }
         .sheet(isPresented: $showingAddSheet) {
             HomeQuickAddSheet(store: store) {
                 showingAddSheet = false
             }
-            .presentationDetents([.medium])
+            .presentationDetents([.medium, .large])
         }
     }
 
@@ -117,7 +128,7 @@ struct HomeView: View {
                     Text(info.weekday)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(palette.ink)
-                    Text("\(info.year) 年")
+                    Text("\(String(info.year)) 年")
                         .font(.system(size: 12))
                         .foregroundColor(palette.ink.opacity(0.78))
                 }
@@ -133,7 +144,7 @@ struct HomeView: View {
                     ZStack {
                         Circle()
                             .fill(palette.card.opacity(0.88))
-                            .frame(width: 42, height: 42)
+                            .frame(width: 44, height: 44)
                             .shadow(color: palette.cardShadow, radius: 5, x: 0, y: 2)
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 17, weight: .medium))
@@ -141,6 +152,7 @@ struct HomeView: View {
                     }
                 }
                 .buttonStyle(.plain)
+                .disabled(vm.snapshot == nil)
                 .accessibilityLabel("编辑首页")
 
                 Button {
@@ -171,8 +183,9 @@ struct HomeView: View {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundColor(palette.danger)
-                Text("有 \(store.unresolvedConflictCount) 条日记并发冲突副本待查看")
-                    .font(.system(size: 13.5, weight: .medium))
+                Text("有 \(store.unresolvedConflictCount) 篇日记需要核对版本")
+                    .font(.subheadline.weight(.medium))
+                    .multilineTextAlignment(.leading)
                     .foregroundColor(palette.ink)
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -180,7 +193,8 @@ struct HomeView: View {
                     .foregroundColor(palette.mute)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 10)
+            .frame(minHeight: 44)
             .background(
                 RoundedRectangle(cornerRadius: 15, style: .continuous)
                     .fill(palette.card)

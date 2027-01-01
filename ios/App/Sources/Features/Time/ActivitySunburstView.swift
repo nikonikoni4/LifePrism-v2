@@ -22,9 +22,9 @@ enum SunburstNodeLevel: String, Sendable, Equatable {
 
     var drillButtonLabel: String {
         switch self {
-        case .category: return "下钻查看此分类"
-        case .subcategory: return "下钻查看此子项"
-        default: return "下钻查看"
+        case .category: return "查看分类明细"
+        case .subcategory: return "查看子分类明细"
+        default: return "查看明细"
         }
     }
 }
@@ -432,17 +432,6 @@ private enum SunburstMath {
         return yiq >= 152.0 ? Color(lpHex: "#1e293b") : .white
     }
 
-    static func centerDurationParts(_ seconds: Double) -> (number: String, unit: String) {
-        if seconds < 60 {
-            return ("\(Int(seconds.rounded()))", "秒")
-        }
-        if seconds < 3600 {
-            return ("\(Int(floor(seconds / 60.0)))", "分钟")
-        }
-        let hrs = (seconds / 3600.0 * 10.0).rounded() / 10.0
-        let num = hrs.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int(hrs))" : String(format: "%.1f", hrs)
-        return (num, "小时")
-    }
 }
 
 // MARK: - Interactive Native Canvas Multi-Layer Sunburst View
@@ -467,7 +456,7 @@ struct ActivitySunburstView: View {
     var body: some View {
         let ancestors = selectedAncestors
         let hasSelection = !ancestors.isEmpty
-        let parts = SunburstMath.centerDurationParts(totalSeconds)
+        let duration = TimeFormatting.durationChinese(totalSeconds)
         let separatorWidth: CGFloat = compact ? 1.25 : 2.0
         let selectedStrokeWidth: CGFloat = compact ? 1.8 : 2.4
         let maxCornerRadius: CGFloat = compact ? 2.5 : 4.0
@@ -580,15 +569,13 @@ struct ActivitySunburstView: View {
                             .contentShape(Circle())
                     } else {
                         VStack(spacing: compact ? 0 : 1) {
-                            Text(parts.number)
+                            Text(duration)
                                 .font(.system(size: max(11, side * (compact ? 0.105 : 0.068)), weight: .bold, design: .monospaced))
                                 .foregroundColor(palette.ink)
                                 .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.75)
-                            Text(parts.unit)
-                                .font(.system(size: compact ? 9 : 10.5, weight: .semibold))
-                                .foregroundColor(palette.mute)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.center)
+                                .minimumScaleFactor(0.7)
                             if isDrilled && !compact {
                                 Text("点此返回")
                                     .font(.system(size: 9.2, weight: .semibold))
@@ -601,7 +588,7 @@ struct ActivitySunburstView: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(isDrilled ? "返回上一级" : "当前总时长 \(parts.number)\(parts.unit)")
+                .accessibilityLabel(isDrilled ? "返回上一级" : "当前总时长 \(duration)")
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -666,7 +653,7 @@ struct SunburstNodeDetailSheet: View {
         ScrollView(showsIndicators: false) {
             VStack(alignment: .leading, spacing: 14) {
                 // Header: swatch + full title + level badge + close button
-                HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
                     HStack(alignment: .center, spacing: 8) {
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(Color(lpHex: node.colorHex))
@@ -690,16 +677,19 @@ struct SunburstNodeDetailSheet: View {
                             .foregroundColor(palette.mute)
                             .frame(width: 28, height: 28)
                             .background(Circle().fill(palette.base))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("关闭详情")
                 }
 
-                // Breadcrumb path
-                Text(node.path.joined(separator: " › "))
-                    .font(.system(size: 12))
-                    .foregroundColor(palette.mute)
-                    .padding(.top, -6)
+                if node.path.count > 1 {
+                    Text(node.path.dropLast().joined(separator: " › "))
+                        .font(.footnote)
+                        .foregroundColor(palette.text)
+                        .padding(.top, -8)
+                }
 
                 // 3-column metrics
                 HStack(spacing: 8) {
@@ -721,14 +711,14 @@ struct SunburstNodeDetailSheet: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Divider().background(palette.line)
                         Text(previewTitle)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(palette.mute)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(palette.text)
 
                         ForEach(previewRows) { row in
                             let ratio = node.seconds > 0 ? max(0.04, min(1.0, row.seconds / node.seconds)) : 0.0
                             HStack(spacing: 8) {
                                 Text(row.name)
-                                    .font(.system(size: 12.5))
+                                    .font(.footnote)
                                     .foregroundColor(palette.ink)
                                     .lineLimit(1)
                                     .frame(width: 84, alignment: .leading)
@@ -744,64 +734,24 @@ struct SunburstNodeDetailSheet: View {
                                 .frame(height: 6)
 
                                 Text(TimeFormatting.durationChinese(row.seconds))
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(palette.mute)
-                                    .monospacedDigit()
-                                    .frame(width: 62, alignment: .trailing)
+                                    .font(.footnote.monospacedDigit())
+                                    .foregroundColor(palette.text)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                     }
                 }
 
-                // Actions
-                HStack(spacing: 10) {
-                    Button(action: onDismiss) {
-                        Text("知道了")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(palette.ink)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.base)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                            .stroke(palette.line, lineWidth: 0.8)
-                                    )
-                            )
-                    }
-                    .buttonStyle(.plain)
-
-                    if canDrill {
-                        Button {
-                            onDrill(node)
-                        } label: {
-                            Text(node.level.drillButtonLabel)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(palette.onBrand)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.brand)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Button(action: onJumpToBars) {
-                            Text(leafActionLabel)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(palette.onBrand)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 44)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(palette.brand)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
+                Button {
+                    if canDrill { onDrill(node) } else { onJumpToBars() }
+                } label: {
+                    Text(canDrill ? node.level.drillButtonLabel : leafActionLabel)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(palette.onBrand)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(palette.brand, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+                .buttonStyle(.plain)
                 .padding(.top, 4)
             }
             .padding(.horizontal, 18)
@@ -814,8 +764,8 @@ struct SunburstNodeDetailSheet: View {
     private func metricCell(title: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title)
-                .font(.system(size: 10.5))
-                .foregroundColor(palette.mute)
+                .font(.caption)
+                .foregroundColor(palette.text)
             Text(value)
                 .font(.system(size: 14, weight: .bold))
                 .foregroundColor(palette.ink)

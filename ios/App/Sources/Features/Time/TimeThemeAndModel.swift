@@ -116,10 +116,15 @@ struct TimeCategoryLookup: Sendable {
         return byId[id]
     }
 
+    // A single foreground for timeline and Home. The daytime fills are deliberately pastel.
+    static func thumbText(isDark: Bool) -> Color {
+        Color(lpHex: isDark ? "#F8FAFC" : "#17233A")
+    }
+
     static func thumbGlassGradient(softHex: String, isDark: Bool) -> LinearGradient {
         if isDark {
-            let top = ActivityColorTransform.adjustBrightness(softHex, delta: -42)
-            let bottom = ActivityColorTransform.adjustBrightness(softHex, delta: -66)
+            let top = ActivityColorTransform.adjustBrightness(softHex, delta: -132)
+            let bottom = ActivityColorTransform.adjustBrightness(softHex, delta: -148)
             return LinearGradient(
                 colors: [Color(lpHex: top).opacity(0.84), Color(lpHex: bottom).opacity(0.9)],
                 startPoint: .topLeading,
@@ -248,6 +253,11 @@ enum TimeTimelineMath {
         return (2.0, 1.0)
     }
 
+    static func categoryKey(for event: DayActivityEvent, level: TimelineCategoryLevel) -> String {
+        if level == .sub, let child = event.subcategoryId { return child }
+        return event.categoryId ?? "__uncat__"
+    }
+
     static func computeThumbBlocks(
         events: [DayActivityEvent],
         lookup: TimeCategoryLookup,
@@ -269,12 +279,7 @@ enum TimeTimelineMath {
             for ev in events {
                 let mins = overlapMinutes(ev.startMin, ev.endMin, sMin, eMin)
                 guard mins > 0 else { continue }
-                let key: String
-                if level == .sub, let subId = ev.subcategoryId {
-                    key = subId
-                } else {
-                    key = ev.categoryId ?? ""
-                }
+                let key = categoryKey(for: ev, level: level)
                 totals[key, default: 0] += mins * 60.0
             }
 
@@ -283,11 +288,11 @@ enum TimeTimelineMath {
             let capacity = max(used, spanSec, 1.0)
 
             let cats = totals.map { key, sec -> ThumbCategorySlice in
-                let info = key.isEmpty ? nil : lookup.info(for: key)
+                let info = lookup.info(for: key)
                 let rawColor = info?.color ?? "#9CA3AF"
                 let softColor = ActivityColorTransform.softenColor(rawColor, mode: .thumbnail)
                 return ThumbCategorySlice(
-                    id: key.isEmpty ? "__uncat__" : key,
+                    id: key,
                     name: info?.name ?? "未分类",
                     rawColor: rawColor,
                     softColor: softColor,
@@ -295,7 +300,10 @@ enum TimeTimelineMath {
                     pct: (100.0 * sec) / capacity
                 )
             }
-            .sorted { $0.durationSec > $1.durationSec }
+            .sorted {
+                if $0.durationSec != $1.durationSec { return $0.durationSec > $1.durationSec }
+                return $0.id < $1.id
+            }
 
             out.append(
                 ThumbSlotBlock(
@@ -315,6 +323,10 @@ enum TimeTimelineMath {
 // MARK: - Formatting & Date Conversion Helpers
 
 enum TimeFormatting {
+    static func zoomPercent(_ height: CGFloat) -> Int {
+        Int((height / 72 * 100).rounded())
+    }
+
     static func durationChinese(_ seconds: Double) -> String {
         let s = max(0, Int(seconds.rounded()))
         let h = s / 3600
@@ -341,6 +353,14 @@ enum TimeFormatting {
     static func clockHHMM(minutes: Double) -> String {
         let clamped = max(0, min(24 * 60, Int(minutes.rounded())))
         return String(format: "%02d:%02d", clamped / 60, clamped % 60)
+    }
+
+    // Layout scales each day to 24 hours. Labels use local wall time, just like the editor.
+    static func blockClock(fromUtcIso iso: String, clippedHour: Double) -> String {
+        guard clippedHour > 0, clippedHour < 24, let date = DateFormatters.utcMicrosToLocalDate(iso) else {
+            return clockHHMM(minutes: clippedHour * 60)
+        }
+        return clockHHMM(minutes: Double(minutesOfDay(from: date)))
     }
 
     static func clockHHMMSS(fromUtcIso iso: String) -> String {

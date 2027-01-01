@@ -159,12 +159,13 @@ export const AppShell: React.FC = () => {
       {status.state !== 'ready' && (
         <div
           data-testid="backend-status-banner"
+          role={status.state === 'error' ? 'alert' : 'status'}
           className="relative z-30 px-4 py-2 text-xs flex items-center justify-between gap-3 bg-[#EFE7D8] border-b border-[#DDD1BC] text-[#5A4C3C]"
         >
           <span>
             {status.state === 'starting' || status.state === 'restarting'
-              ? '正在连接本地 Python 后端服务…'
-              : `本地后端不可用（${status.errorCode ?? status.state}）：${status.errorDetail ?? '请重试'}`}
+              ? '正在连接本地服务…'
+              : `本地服务暂不可用：${status.errorDetail ?? '请重试'}`}
           </span>
           {status.state === 'error' && (
             <button
@@ -172,7 +173,7 @@ export const AppShell: React.FC = () => {
               onClick={() => void backendAdapter.restart()}
               className="px-2.5 py-1 rounded bg-[#8A6734] text-[#FAF8F3] hover:bg-[#755526] cursor-pointer"
             >
-              重试启动
+              重试
             </button>
           )}
         </div>
@@ -183,7 +184,7 @@ export const AppShell: React.FC = () => {
         <ErrorBoundary key={activeVisit.visitId} scopeLabel={targetDecl?.title}>
           <Suspense
             fallback={
-              <div className="h-full w-full flex items-center justify-center text-xs text-[#786F62] bg-[#F5F2EA]">
+              <div role="status" className="h-full w-full flex items-center justify-center text-sm text-[#60584e] bg-[#F5F2EA]">
                 正在载入{targetDecl?.title ?? '页面'}…
               </div>
             }

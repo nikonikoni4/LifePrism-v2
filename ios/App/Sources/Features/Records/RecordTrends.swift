@@ -42,18 +42,17 @@ struct RecordTrends: View {
                 let fields = type.fields.filter { $0.kind != .text }
                 if let field = fields.first(where: { $0.id == key }) ?? fields.first {
                     VStack(spacing: 18) {
-                        HStack(spacing: 4) {
-                            Picker("统计类型", selection: Binding(get: { type.id }, set: { typeID = $0; key = "" })) {
-                                ForEach(choices) { Text($0.name).tag($0.id) }
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 10) {
+                                selectors(choices, type, fields, field)
                             }
-                            Picker("统计字段", selection: Binding(get: { field.id }, set: { key = $0 })) {
-                                ForEach(fields) { Text($0.displayName + " " + $0.unit).tag($0.id) }
+                            .fixedSize(horizontal: true, vertical: false)
+                            VStack(alignment: .leading, spacing: 4) {
+                                selectors(choices, type, fields, field)
                             }
-                            Picker("聚合方式", selection: $mode) {
-                                ForEach(RecordAggregation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .pickerStyle(.menu).font(.subheadline).lineLimit(1).minimumScaleFactor(0.7)
+                        .pickerStyle(.menu).font(.subheadline)
                         let points = series(type, field)
                         if points.isEmpty {
                             Text("当前筛选范围内没有这个字段的数值。").foregroundColor(.secondary).padding(.vertical, 44)
@@ -66,9 +65,36 @@ struct RecordTrends: View {
                     .padding(.vertical, 16)
                 }
             } else {
-                Label("此类型没有数值字段，可切换类型或在 Windows 上配置。", systemImage: "chart.xyaxis.line")
+                Label("当前没有数值字段。选择带数值的记录类型即可查看趋势。", systemImage: "chart.xyaxis.line")
                     .foregroundColor(.secondary).padding(.top, 64)
             }
+        }
+    }
+
+    @ViewBuilder private func selectors(
+        _ types: [CustomRecordType], _ type: CustomRecordType,
+        _ fields: [RecordField], _ field: RecordField
+    ) -> some View {
+        if types.count == 1 && fields.count == 1 {
+            Text("\(type.name) · \(field.displayName)").fontWeight(.medium)
+        } else {
+            if types.count > 1 {
+                Picker("统计类型", selection: Binding(get: { type.id }, set: { typeID = $0; key = "" })) {
+                    ForEach(types) { Text($0.name).tag($0.id) }
+                }
+            } else {
+                Text(type.name).fontWeight(.medium)
+            }
+            if fields.count > 1 {
+                Picker("统计字段", selection: Binding(get: { field.id }, set: { key = $0 })) {
+                    ForEach(fields) { Text($0.displayName + " " + $0.unit).tag($0.id) }
+                }
+            } else {
+                Text(field.displayName)
+            }
+        }
+        Picker("聚合方式", selection: $mode) {
+            ForEach(RecordAggregation.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
     }
 
@@ -98,11 +124,20 @@ private struct TrendPlot: View {
         let high = values.max() ?? 0
         let selected = min(index ?? (points.count - 1), points.count - 1)
         let point = points[selected]
+        let date = point.date.formatted(date: .numeric, time: showTime ? .shortened : .omitted)
+        let suffix = unit.isEmpty ? "" : " \(unit)"
+        let value = format(point.value) + suffix
         VStack(spacing: 14) {
-            HStack {
-                Text(point.date.formatted(date: .numeric, time: showTime ? .shortened : .omitted))
-                Spacer()
-                Text(format(point.value) + " " + unit).font(.title3).foregroundColor(color)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(date).fixedSize()
+                    Spacer()
+                    Text(value).font(.title3.bold()).foregroundColor(.primary).fixedSize()
+                }
+                VStack(alignment: .leading) {
+                    Text(date)
+                    Text(value).font(.title3.bold()).foregroundColor(.primary)
+                }
             }
             HStack(spacing: 6) {
                 VStack(alignment: .trailing) {
@@ -128,14 +163,27 @@ private struct TrendPlot: View {
                         index = Int((max(0, min(1, x)) * CGFloat(points.count - 1)).rounded())
                     })
                 }
-            }.frame(height: 196).lineLimit(1).minimumScaleFactor(0.65)
-            HStack {
-                Text(points[0].date.formatted(date: .numeric, time: .omitted))
-                Spacer()
-                if points.count > 1 { Text(points[points.count - 1].date.formatted(date: .numeric, time: .omitted)) }
             }
-            Divider()
-            Text("\(points.count) 个数据点 · 最低 \(format(low)) \(unit) · 最高 \(format(high)) \(unit)")
+            .frame(height: 196).lineLimit(1).minimumScaleFactor(0.65)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("记录趋势")
+            .accessibilityValue("\(date)，\(value)，第 \(selected + 1) 项，共 \(points.count) 项")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: index = min(selected + 1, points.count - 1)
+                case .decrement: index = max(selected - 1, 0)
+                @unknown default: break
+                }
+            }
+            if points.count > 1 {
+                HStack {
+                    Text(points[0].date.formatted(date: .numeric, time: .omitted))
+                    Spacer()
+                    Text(points[points.count - 1].date.formatted(date: .numeric, time: .omitted))
+                }
+                Divider()
+                Text("\(points.count) 个数据点 · 最低 \(format(low))\(suffix) · 最高 \(format(high))\(suffix)")
+            }
         }.font(.caption).foregroundColor(.secondary)
     }
 }

@@ -63,7 +63,7 @@ export default function DistributionCard(props: CardProps) {
     [level, paths, setPath, up],
   );
 
-  if (!total || result.error || result.pending) return props.frame({ children: <Empty result={result} /> });
+  if (!total || result.error || result.pending) return props.frame({ children: <Empty result={result} label="暂无可统计的活动时长" /> });
 
   const coreTime =
     current.seconds < 60

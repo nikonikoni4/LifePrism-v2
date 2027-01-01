@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Plus, Smile } from 'lucide-react';
 import { useMoodEntries } from './api';
-import { getMoodStyleByScore } from './moodColor';
+import { getMoodEntryLabel, getMoodStyleByScore } from './moodColor';
 import { isoToLocalDateKey } from './moodStats';
 
 export interface DiaryMoodBarProps {
@@ -38,8 +38,7 @@ export const DiaryMoodBar: React.FC<DiaryMoodBarProps> = ({ dateKey, onOpenMood 
           minute: '2-digit',
           hour12: false,
         });
-        const label =
-          entry.mood_words.length > 0 ? entry.mood_words.slice(0, 2).join(' · ') : style.label;
+        const label = getMoodEntryLabel(entry.score, entry.mood_words.slice(0, 2));
         return (
           <button
             key={entry.id}

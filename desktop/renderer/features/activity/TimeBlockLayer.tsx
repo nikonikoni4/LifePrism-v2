@@ -156,6 +156,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
       {/* 左侧标签列 (left-16 w-20, z-[3]) */}
       <div
         data-testid="time-blocks-label-area"
+        title="点击添加时段，或拖动选择时间范围"
         className="absolute left-16 top-0 bottom-0 w-20 z-[3] select-none"
         onMouseMove={handleLabelAreaMouseMove}
         onMouseLeave={handleLabelAreaMouseLeave}

@@ -107,15 +107,22 @@ struct ChatView: View {
                     Text("返回")
                 }.frame(height: 44)
             }.frame(width: 88, alignment: .leading)
-            Button { typing = false; modelsOpen = true } label: {
-                VStack(spacing: 2) {
-                    Text(store.activeChatSessionName).font(.headline).foregroundColor(palette.ink)
-                    HStack(spacing: 4) {
-                        Text(current?.selectedModel ?? "选择聊天模型").truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }.font(.caption).foregroundColor(palette.mute)
-                }.lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
-            }.accessibilityHint("切换模型")
+            if store.models.isEmpty {
+                Text(store.activeChatSessionName)
+                    .font(.headline)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            } else {
+                Button { typing = false; modelsOpen = true } label: {
+                    VStack(spacing: 2) {
+                        Text(store.activeChatSessionName).font(.headline).foregroundColor(palette.ink)
+                        HStack(spacing: 4) {
+                            Text(current?.selectedModel ?? "选择聊天模型").truncationMode(.middle)
+                            Image(systemName: "chevron.down").font(.caption2)
+                        }.font(.caption).foregroundColor(palette.mute)
+                    }.lineLimit(1).frame(maxWidth: .infinity, minHeight: 44)
+                }.accessibilityHint("切换模型")
+            }
             HStack(spacing: 0) {
                 Button {
                     typing = false
@@ -145,8 +152,11 @@ struct ChatView: View {
                             VStack(spacing: 12) {
                                 ChatAvatar(size: 64)
                                 Text("和小屿聊聊").font(.title3.bold())
-                                Text(composer.voiceMode ? "按住下方语音键说话" : "写点什么，或点声波键切换语音")
-                                    .font(.subheadline).foregroundColor(palette.mute)
+                                if current?.hasKey != true {
+                                    Text("可以先写草稿，设置模型后再发送")
+                                        .font(.subheadline).foregroundColor(palette.mute)
+                                        .multilineTextAlignment(.center)
+                                }
                             }.frame(minHeight: bounds.size.height * 0.82)
                         } else {
                             ForEach(history) { turn in
@@ -268,8 +278,13 @@ struct ChatView: View {
 
         return VStack(spacing: 6) {
             if current?.hasKey != true {
-                Button(current == nil ? "选择聊天模型后即可发送 ›" : "补充 API Key 后即可发送 ›") { modelsOpen = true }
-                    .font(.subheadline)
+                Button {
+                    typing = false
+                    modelsOpen = true
+                } label: {
+                    Label(current == nil ? "设置聊天模型" : "补充 API 密钥", systemImage: "slider.horizontal.3")
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44)
+                }
             }
             if !photos.isEmpty {
                 ChatPhotoStrip(store: store, session: id, ids: [], draft: photos, remove: { key in
@@ -291,6 +306,7 @@ struct ChatView: View {
 
                 ZStack {
                     TextField("和小屿聊聊…", text: draft, axis: .vertical)
+                        .accessibilityIdentifier("chat.input")
                         .lineLimit(1...5)
                         .focused($typing)
                         .padding(.vertical, 10)
@@ -330,11 +346,12 @@ struct ChatView: View {
                         Image(systemName: composer.running ? "stop.fill" : "arrow.up")
                             .font(.system(size: 18, weight: .semibold))
                             .foregroundColor(palette.onBrand)
-                            .frame(width: 38, height: 38).background(palette.brand, in: Circle())
+                            .frame(width: 38, height: 38).background(composer.running || enabled ? palette.brand : palette.mute.opacity(0.35), in: Circle())
                             .frame(width: 44, height: 44)
                     }
                     .disabled(!composer.running && !enabled)
                     .accessibilityLabel(composer.running ? "停止回复" : "发送消息")
+                    .accessibilityHint(!composer.running && current?.hasKey != true ? "请先设置聊天模型" : "")
                     .transition(.identity)
                 }
             }
@@ -407,6 +424,7 @@ struct ChatView: View {
 private struct ChatModelsView: View {
     @ObservedObject var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @State private var detent: PresentationDetent = .medium
 
     var body: some View {
         NavigationStack {
@@ -431,13 +449,19 @@ private struct ChatModelsView: View {
                     }
                 }
                 Section {
-                    NavigationLink("聊天模型设置") { LlmSettingsView(store: store) }
-                    NavigationLink("从已配对电脑导入") { SyncAndPairingView(store: store) }
-                    NavigationLink("语音转文字") { VoiceSettingsView() }
+                    NavigationLink("聊天模型设置") {
+                        LlmSettingsView(store: store).onAppear { detent = .large }
+                    }
+                    NavigationLink(store.pairedCredential == nil ? "配对电脑并导入" : "从已配对电脑导入") {
+                        SyncAndPairingView(store: store).onAppear { detent = .large }
+                    }
+                    NavigationLink("语音转文字") {
+                        VoiceSettingsView().onAppear { detent = .large }
+                    }
                 } footer: { Text("在此 iPhone 上选择，电脑端的默认模型不变。") }
             }
             .navigationTitle("聊天模型").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-        }.presentationDetents([.medium, .large]).tint(store.palette.brand)
+        }.presentationDetents([.medium, .large], selection: $detent).tint(store.palette.brand)
     }
 }

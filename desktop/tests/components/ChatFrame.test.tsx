@@ -257,6 +257,21 @@ describe('Window-wide chat', () => {
     expect(screen.queryByText('旧分支')).toBeNull();
   });
 
+  it('offers model setup from an unsent chat and keeps the draft', async () => {
+    vi.mocked(chatAdapter.history).mockResolvedValue({
+      turns: [], has_more: false, instance_id: 'test', revision: 1,
+      session_generation: 0, bot_name: '小屿', target: null,
+    });
+    const { visit } = mount(720);
+    click('打开全屏聊天');
+    type('待发送的消息');
+    expect(screen.getByRole('button', { name: '发送消息' })).toBeDisabled();
+    fireEvent.click(await screen.findByRole('button', { name: '设置默认模型' }));
+    expect(visit).toHaveBeenCalledWith({ targetId: 'settings.home', params: { tab: 'providers' } });
+    click('打开全屏聊天');
+    expect(input()).toHaveValue('待发送的消息');
+  });
+
   it('keeps the Dock inside full chat and leaves only after successful navigation', async () => {
     const { select } = mount();
     click('打开全屏聊天');
@@ -265,6 +280,7 @@ describe('Window-wide chat', () => {
     expect(dock.closest('[inert]')).toBeNull();
     expect(screen.getByRole('dialog')).toContainElement(dock);
     expect(screen.getByTestId('dock-item-chat')).toHaveAttribute('aria-current', 'page');
+    expect(dock).toHaveClass('pointer-events-none');
     fireEvent.focus(screen.getByRole('button', { name: '展开顶部导航 Dock' }));
     expect(dock).toHaveClass('pointer-events-auto');
     select.mockReturnValueOnce(false);
@@ -282,9 +298,17 @@ describe('Window-wide chat', () => {
 
   it('shares one draft across both entry points and page changes without pushing a navigation visit', () => {
     const { select, changePage } = mount();
+    const dock = screen.getByTestId('module-dock');
+    expect(dock).toHaveClass('pointer-events-none');
+    expect(dock).not.toContainElement(screen.getByLabelText('打开聊天侧栏'));
+    expect(screen.getByLabelText('打开聊天侧栏')).toHaveClass('chat-launcher');
+    expect(screen.getByLabelText('打开聊天侧栏')).toHaveAttribute('aria-keyshortcuts', 'Control+J');
     const diary = screen.getByLabelText('日记正文');
+    const page = diary.closest('[data-chat-launcher]');
+    expect(page).toHaveAttribute('data-chat-launcher', 'visible');
     fireEvent.change(diary, { target: { value: '日记未完成' } });
     click('打开聊天侧栏');
+    expect(page).not.toHaveAttribute('data-chat-launcher');
     expect(input()).toHaveFocus();
     type('聊到一半');
     click('全屏聊天');
@@ -295,6 +319,7 @@ describe('Window-wide chat', () => {
     expect(screen.getByLabelText('日记正文')).toBe(diary);
     expect(diary).toHaveValue('日记未完成');
     click('收起聊天');
+    expect(page).toHaveAttribute('data-chat-launcher', 'visible');
     click('打开全屏聊天');
     expect(input()).toHaveValue('聊到一半');
     click('切换到聊天侧栏');

@@ -13,7 +13,7 @@ const navItems = [
   { id: 'timeline', label: '时间线', icon: Clock },
   { id: 'settings', label: '分类设置', icon: Tag },
   { id: 'review', label: '数据审核', icon: ListChecks },
-  { id: 'mapCache', label: '映射缓存', icon: Database },
+  { id: 'mapCache', label: '分类映射', icon: Database },
 ] as const;
 type Page = (typeof navItems)[number]['id'];
 
@@ -23,13 +23,23 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
   const onToggle = () => setCollapsed(!isCollapsed);
   const ready = useBackendStatusStore((s) => s.status.state === 'ready');
   const { action, notice } = useClassification(nav);
+  const canLeave = () => window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }));
+  const captureAction = (
+    <button
+      type="button"
+      className="mt-2 px-3 py-2 rounded-lg text-sm font-medium text-blue-700 hover:bg-blue-50"
+      onClick={() => nav.pushTarget({ targetId: 'settings.home', params: { activitySettings: true } })}
+    >
+      活动采集设置
+    </button>
+  );
   return (
     <div className="activity-space flex w-full h-full bg-[#F3F4F6] text-slate-800">
       <div
-        className={`shrink-0 h-full w-20 ${isCollapsed ? 'md:w-20' : 'lg:w-64'} bg-white border-r border-gray-100 flex flex-col justify-between py-6 z-10 transition-all duration-300`}
+        className={`shrink-0 h-full w-20 ${isCollapsed ? 'md:w-20' : 'lg:w-64'} bg-white border-r border-gray-100 flex flex-col justify-between overflow-y-auto py-4 lg:py-6 z-10 transition-all duration-300`}
       >
         {/* Logo Area */}
-        <div className={`px-4 ${isCollapsed ? 'lg:px-4' : 'lg:px-6'} mb-10`}>
+        <div className={`px-4 ${isCollapsed ? 'lg:px-4' : 'lg:px-6'} mb-5 lg:mb-10`}>
           <div
             className={`flex items-center ${isCollapsed ? 'flex-col gap-4 justify-center' : 'justify-between'}`}
           >
@@ -50,7 +60,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
               title={isCollapsed ? '展开侧栏' : '收起侧栏'}
               aria-expanded={!isCollapsed}
               onClick={onToggle}
-              className={`text-slate-400 hover:text-slate-600 p-1.5 rounded-lg hover:bg-slate-50 transition-colors ${isCollapsed ? '' : 'hidden lg:block'}`}
+              className="hidden lg:block text-slate-500 hover:text-slate-700 p-1.5 rounded-lg hover:bg-slate-50 transition-colors"
             >
               <PanelLeft size={20} />
             </button>
@@ -67,7 +77,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
               className="flex w-full items-center justify-center gap-3 py-3 rounded-2xl text-slate-500 hover:bg-gray-50"
               title={'返回' + nav.backLabel}
               aria-label={'返回' + nav.backLabel}
-              onClick={nav.goBack}
+              onClick={() => { if (canLeave()) nav.goBack(); }}
             >
               <ArrowLeft size={21} />
               {!isCollapsed && <span className="hidden lg:block">返回{nav.backLabel}</span>}
@@ -81,8 +91,8 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
                 title={item.label}
                 aria-label={item.label}
                 aria-current={isActive ? 'page' : undefined}
-                onClick={() => setPage(item.id)}
-                className={`w-full flex items-center ${isCollapsed ? 'justify-center px-2' : 'justify-center lg:justify-start lg:gap-3 px-2 lg:px-4'} py-3.5 rounded-2xl transition-all duration-200 group ${
+                onClick={() => { if (!isActive && canLeave()) setPage(item.id); }}
+                className={`w-full flex items-center flex-col gap-1 py-2 ${isCollapsed ? 'justify-center' : 'justify-center lg:flex-row lg:justify-start lg:gap-3 lg:px-4 lg:py-3.5'} rounded-2xl transition-all duration-200 group ${
                   isActive
                     ? 'bg-blue-50 text-blue-600 shadow-sm ring-1 ring-blue-100'
                     : 'text-slate-500 hover:bg-gray-50 hover:text-slate-800'
@@ -94,7 +104,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
                   className={`transition-colors shrink-0 ${isActive ? 'text-blue-600' : 'text-slate-400 group-hover:text-slate-600'}`}
                 />
                 <span
-                  className={`hidden ${isCollapsed ? '' : 'lg:block'} font-medium ${isActive ? 'font-semibold' : ''}`}
+                  className={`text-xs ${isCollapsed ? '' : 'lg:text-base'} ${isActive ? 'font-semibold' : 'font-medium'}`}
                 >
                   {item.label}
                 </span>
@@ -108,7 +118,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
         {!ready ? null : currentPage === 'timeline' ? (
           <Timeline initialDay={params.day} />
         ) : currentPage === 'overview' ? (
-          <Dashboard classification={action} />
+          <Dashboard classification={action} captureAction={captureAction} />
         ) : (
           <CategoryPage key={currentPage} activeTab={currentPage} review={params.review} />
         )}

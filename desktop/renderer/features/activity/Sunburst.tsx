@@ -62,12 +62,13 @@ export function Sunburst({
         {
           type: 'sunburst',
           data: groups.map(toSlice),
-          radius: compact ? ['17%', '98%'] : ['15%', '90%'],
+          // Leave space for both hours and minutes even in the 320px timeline drawer.
+          radius: compact ? ['17%', '98%'] : [36, '90%'],
           nodeClick: false,
           label: {
-            rotate: 'radial',
-            minAngle: 10,
-            fontSize: 10,
+            rotate: compact ? 'radial' : 'tangential',
+            minAngle: compact ? 10 : 30,
+            fontSize: compact ? 10 : 12,
             formatter: ({ name }: { name: string }) => (name.length > 5 ? name.slice(0, 5) + '...' : name),
           },
           itemStyle: { borderRadius: 4, borderWidth: 2, borderColor },

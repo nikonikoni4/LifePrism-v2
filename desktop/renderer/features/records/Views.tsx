@@ -1,10 +1,10 @@
 import { Sparkline } from './Sparkline';
-import { useState } from 'react';
+import { useMemo, useState, type CSSProperties } from 'react';
 import {
   BookOpen,
   Camera,
   Coffee,
-  Ellipsis,
+  ChevronRight,
   Footprints,
   Heart,
   Leaf,
@@ -36,6 +36,7 @@ export function Badge({ type }: { type: RecordTypeDto }) {
     <span className="cr-badge" style={{ color: type.color }}>
       <Icon size={18} />
       <span>{type.name}</span>
+      {type.source_kind === 'external' && <small>外部导入 · 只读</small>}
     </span>
   );
 }
@@ -115,7 +116,7 @@ function Card({
         <Badge type={type} />
         <time>{localTime(new Date(entry.occurred_at)).slice(11)}</time>
         <button aria-label={'打开' + type.name + '记录'} onClick={() => open(item)}>
-          <Ellipsis size={20} />
+          <ChevronRight size={18} />
         </button>
       </div>
       {strip(visual)}
@@ -239,7 +240,7 @@ export function RecordsTable({ items, open, selected }: ViewProps & { selected?:
   );
   return (
     <div className="cr-table lp-scrollbar-x">
-      <table>
+      <table className={fields ? undefined : 'cr-table-summary'}>
         <thead>
           <tr>
             <th>发生时间</th>
@@ -262,7 +263,12 @@ export function RecordsTable({ items, open, selected }: ViewProps & { selected?:
             return (
               <tr key={entry.id} onClick={() => open(item)}>
                 <td>
-                  <button>{localTime(new Date(entry.occurred_at)).replace('T', ' ')}</button>
+                  <button
+                    type="button"
+                    aria-label={`打开${type.name}记录，${localTime(new Date(entry.occurred_at)).replace('T', ' ')}`}
+                  >
+                    {localTime(new Date(entry.occurred_at)).replace('T', ' ')}
+                  </button>
                 </td>
                 <td>
                   <Badge type={type} />
@@ -295,55 +301,144 @@ export function RecordsTable({ items, open, selected }: ViewProps & { selected?:
   );
 }
 
-export function Trends({ items, types }: { items: Item[]; types: RecordTypeDto[] }) {
+const metric = (value: number) => value.toLocaleString('zh-CN', { maximumFractionDigits: 4 });
+
+function TrendPlot({
+  points, name, unit, color,
+}: {
+  points: ReturnType<typeof series>;
+  name: string;
+  unit: string;
+  color: string;
+}) {
+  const [cursor, setCursor] = useState<number>();
+  const last = points.length - 1;
+  const index = Math.min(cursor ?? last, last);
+  const point = points[index]!;
+  const value = (metric(point.value) + ' ' + unit).trim();
+  const { coords, line, ticks, min, max } = useMemo(() => {
+    const min = points.reduce((n, p) => Math.min(n, p.value), Infinity);
+    const max = points.reduce((n, p) => Math.max(n, p.value), -Infinity);
+    const coords = points.map((p, i) => ({
+      x: (100 * i) / (last || 1),
+      y: min === max ? 50 : (100 * (max - p.value)) / (max - min),
+    }));
+    const ticks = (min === max ? [50] : [0, 25, 50, 75, 100]).map((y) => {
+      const n = max - ((max - min) * y) / 100;
+      const text = metric(n);
+      return { y, label: text.length <= 8 ? text : n.toExponential(2) };
+    });
+    return { min, max, coords, ticks, line: coords.map(({ x, y }) => x + ',' + y).join(' ') };
+  }, [last, points]);
+
+  return (
+    <figure className="cr-plot-body" aria-label={name + '趋势图'}>
+      <figcaption>
+        <strong>{value}</strong>
+        <time>{point.time}</time>
+      </figcaption>
+      {last > 0 && (
+        <>
+          <div className="cr-graph">
+            <div className="cr-ticks" aria-hidden="true">
+              {ticks.map((tick) => <span key={tick.y}>{tick.label}</span>)}
+            </div>
+            <div className="cr-curve" style={{ '--series-color': color } as CSSProperties}>
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                {ticks.map(({ y }) => (
+                  <line key={y} x1={0} y1={y} x2={100} y2={y} stroke="#e4e4de" vectorEffect="non-scaling-stroke" />
+                ))}
+                <polyline points={line} stroke="currentColor" strokeWidth={2.25} fill="none" vectorEffect="non-scaling-stroke" />
+              </svg>
+              {last < 40 && coords.map((p, i) => (
+                <i key={i} style={{ left: p.x + '%', top: p.y + '%' }} />
+              ))}
+              <i className="cr-current" style={{ left: coords[index]!.x + '%', top: coords[index]!.y + '%' }} />
+              <input
+                type="range"
+                min={1}
+                max={points.length}
+                value={index + 1}
+                aria-label={'查看' + name + '数据点'}
+                aria-valuetext={point.time + ' · ' + value}
+                onChange={(e) => setCursor(e.currentTarget.valueAsNumber - 1)}
+                onMouseMove={(e) => {
+                  const box = e.currentTarget.getBoundingClientRect();
+                  const ratio = (e.clientX - box.left - 8) / Math.max(1, box.width - 16);
+                  setCursor(Math.round(Math.max(0, Math.min(1, ratio)) * last));
+                }}
+              />
+            </div>
+            <div className="cr-ends">
+              <span>{points[0]!.time}</span>
+              <span>{points[last]!.time}</span>
+            </div>
+          </div>
+          <p>
+            {points.length} 个数据点
+            {min !== max && <> · 最低 {metric(min)} {unit} · 最高 {metric(max)} {unit}</>}
+          </p>
+        </>
+      )}
+    </figure>
+  );
+}
+
+export function Trends({ items, types, external }: { items: Item[]; types: RecordTypeDto[]; external: boolean }) {
   const [typeId, pick] = useState('');
   const [key, setKey] = useState('');
   const [mode, aggregate] = useState<Aggregation>('points');
   const numeric = types.filter((t) => t.fields.some((f) => f.kind !== 'text'));
-  const type = numeric.find((t) => t.id === typeId) ?? numeric[0];
-  if (!type) return <div className="cr-empty">添加整数或浮点数字段后，即可查看趋势。</div>;
+  // Prefer a populated series on first visit. An explicit choice always wins, even when empty.
+  const populated = new Map<string, Set<string>>();
+  for (const { entry, type } of items) {
+    const keys = populated.get(type.id) ?? new Set<string>();
+    for (const [id, value] of Object.entries(entry.fields)) {
+      if (typeof value === 'number') keys.add(id);
+    }
+    populated.set(type.id, keys);
+  }
+  const type = numeric.find((t) => t.id === typeId)
+    ?? numeric.find((t) => t.fields.some((f) => f.kind !== 'text' && populated.get(t.id)?.has(f.field_key)))
+    ?? numeric[0];
+  if (!type) return (
+    <div className="cr-empty">
+      {external ? '外部记录中暂无可绘制趋势的数值' : '在「管理类型」添加数字字段后可查看趋势'}
+    </div>
+  );
   const fields = type.fields.filter((f) => f.kind !== 'text');
-  const field = fields.find((f) => f.field_key === key) ?? fields[0]!;
+  const field = fields.find((f) => f.field_key === key)
+    ?? fields.find((f) => populated.get(type.id)?.has(f.field_key))
+    ?? fields[0]!;
   const points = series(
     items.filter((item) => item.type.id === type.id),
     field.field_key,
     mode,
   );
-  const min = points.reduce((n, p) => Math.min(n, p.value), Infinity);
-  const max = points.reduce((n, p) => Math.max(n, p.value), -Infinity);
-  const coords = points.map((p, i) => ({
-    x: points.length === 1 ? 400 : 65 + (i * 700) / (points.length - 1),
-    y: min === max ? 146 : 258 - (220 * (p.value - min)) / (max - min),
-  }));
-  const fmt = (v: number) => v.toLocaleString('zh-CN', { maximumFractionDigits: 4 });
   return (
     <div className="cr-plot">
-      <div className="cr-row">
-        <select
-          aria-label="统计类型"
-          value={type.id}
-          onChange={(e) => {
-            pick(e.target.value);
-            setKey('');
-          }}
-        >
-          {numeric.map((t) => (
-            <option value={t.id} key={t.id}>
-              {t.name}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="统计字段"
-          value={field.field_key}
-          onChange={(e) => setKey(e.target.value)}
-        >
-          {fields.map((f) => (
-            <option key={f.field_key} value={f.field_key}>
-              {f.display_name} {f.unit}
-            </option>
-          ))}
-        </select>
+      <div className="cr-plot-options">
+        {numeric.length === 1 ? <strong>{type.name}</strong> : (
+          <select
+            aria-label="统计类型"
+            value={type.id}
+            onChange={(e) => {
+              pick(e.target.value);
+              setKey('');
+            }}
+          >
+            {numeric.map((t) => <option value={t.id} key={t.id}>{t.name}</option>)}
+          </select>
+        )}
+        {fields.length === 1 ? <span>{field.display_name}</span> : (
+          <select aria-label="统计字段" value={field.field_key} onChange={(e) => setKey(e.target.value)}>
+            {fields.map((f) => (
+              <option key={f.field_key} value={f.field_key}>
+                {f.display_name}{f.unit && '（' + f.unit + '）'}
+              </option>
+            ))}
+          </select>
+        )}
         <select
           aria-label="聚合方式"
           value={mode}
@@ -357,44 +452,13 @@ export function Trends({ items, types }: { items: Item[]; types: RecordTypeDto[]
       {points.length === 0 ? (
         <div className="cr-empty">当前筛选范围内没有这个字段的数值。</div>
       ) : (
-        <>
-          <svg viewBox="0 0 800 310" role="img" aria-label={field.display_name + '趋势图'}>
-            {[0, 1, 2, 3, 4].map((i) => (
-              <g key={i}>
-                <path d={'M65 ' + (38 + i * 55) + 'h700'} stroke="#e4e4de" />
-                {(min !== max || i === 2) && (
-                  <text x="58" textAnchor="end" y={43 + i * 55}>
-                    {fmt(max - (i * (max - min)) / 4)}
-                  </text>
-                )}
-              </g>
-            ))}
-            <polyline
-              points={coords.map((p) => p.x + ',' + p.y).join(' ')}
-              stroke={type.color}
-              strokeWidth="2.5"
-              fill="none"
-            />
-            {coords.map((p, i) => (
-              <circle key={i} cx={p.x} cy={p.y} r="4" fill={type.color}>
-                <title>
-                  {points[i]!.time} · {fmt(points[i]!.value)} {field.unit}
-                </title>
-              </circle>
-            ))}
-            <text x="65" y="289">
-              {points[0]!.time}
-            </text>
-            {points.length > 1 && (
-              <text x="765" textAnchor="end" y="289">
-                {points.at(-1)!.time}
-              </text>
-            )}
-          </svg>
-          <p>
-            {points.length} 个数据点 · 最低 {fmt(min)} {field.unit} · 最高 {fmt(max)} {field.unit}
-          </p>
-        </>
+        <TrendPlot
+          key={JSON.stringify([type.id, field.field_key, mode, points[0]!.time, points.length])}
+          points={points}
+          name={field.display_name}
+          unit={field.unit}
+          color={type.color}
+        />
       )}
     </div>
   );

@@ -179,6 +179,13 @@ private struct InteractivePopGestureEnabler: UIViewControllerRepresentable {
 }
 
 extension View {
+    func confirmDiscard(_ presented: Binding<Bool>, discard: @escaping () -> Void) -> some View {
+        alert("放弃未保存的修改？", isPresented: presented) {
+            Button("继续编辑", role: .cancel) {}
+            Button("放弃修改", role: .destructive, action: discard)
+        }
+    }
+
     /// A pushed page with a custom header always gets a back policy along with it.
     func customBackNavigation(_ policy: BackSwipePolicy = .pop) -> some View {
         self.toolbar(.hidden, for: .navigationBar)

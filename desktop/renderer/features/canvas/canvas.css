@@ -102,6 +102,12 @@
   margin: auto;
   padding: 0 clamp(18px, 3.65cqi, 56px) 3.1cqi;
 }
+/* The floating launcher can be dragged to any row. Wider canvases already have a gutter. */
+@container prism (width < 1280px) {
+  [data-chat-launcher='visible'] .lp-home .lp-wrap:has(.lp-grid .lp-editbar) {
+    padding-right: 66px;
+  }
+}
 .lp-home .lp-actions,
 .lp-home .lp-line {
   display: flex;

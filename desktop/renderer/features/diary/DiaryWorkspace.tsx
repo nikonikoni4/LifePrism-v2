@@ -346,7 +346,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
       {sessionState?.pendingRecoveryDraft && (
         <div className="px-6 py-2.5 bg-[#EAE3D3] border-b border-[#DCD1BC] flex items-center justify-between gap-4 text-xs text-[#4F463B]">
           <span>
-            发现 {dateKey} 有一份上次未提交的本地加密草稿（修订 #{sessionState.pendingRecoveryDraft.revision}，原基线 sync_seq={sessionState.pendingRecoveryDraft.baseSyncSeq}），是否恢复？
+            {dateKey} 有一份未保存的加密草稿，是否恢复？
           </span>
           <div className="flex items-center gap-3 shrink-0">
             <button
@@ -388,14 +388,14 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
         </div>
       ) : mode === 'read' && !hasContent ? (
         /* Serene Empty Date State */
-        <div className="flex-1 overflow-y-auto flex items-center justify-center p-8">
-          <div className="relative max-w-lg w-full">
+        <div className="flex-1 overflow-y-auto flex p-6">
+          <div className="relative max-w-lg w-full m-auto">
             <MediaStrip ownerType="diary" ownerId={dateKey} editable={false} />
             <div className="text-center py-8">
               <svg
                 aria-hidden="true"
                 viewBox="0 0 260 260"
-                className="w-48 h-48 mx-auto mb-3 pointer-events-none"
+                className="w-36 h-36 mx-auto mb-3 pointer-events-none"
               >
                 <circle
                   cx="130"
@@ -409,7 +409,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
                 <circle cx="130" cy="130" r="112" fill="none" stroke="#ECE4D4" strokeWidth="0.6" />
                 <text
                   x="130"
-                  y="124"
+                  y="116"
                   textAnchor="middle"
                   fill="#826130"
                   fontSize="11"
@@ -419,24 +419,23 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
                 </text>
                 <text
                   x="130"
-                  y="148"
+                  y="155"
                   textAnchor="middle"
                   fill="#6E5838"
-                  fontSize="16"
-                  letterSpacing="3"
+                  fontSize="36"
                 >
-                  未记录
+                  {dateKey.slice(-2)}
                 </text>
               </svg>
 
-              <h2 className="font-editorial text-2xl text-[#2E2923] font-medium">
-                {dateInfo.fullLabel}
+              <h2 className="font-editorial text-xl text-[#2E2923] font-medium">
+                {sessionState?.baseState === 'deleted' ? '这篇日记已删除' : '这一天还没有日记'}
               </h2>
-              <p className="font-editorial text-sm text-[#665D53] mt-3 leading-relaxed">
-                {sessionState?.baseState === 'deleted'
-                  ? '该日日记此前已删除。若重新编写，将以明确确认后的新版本记录这一天。'
-                  : '这一天还没有写日记。写下今天的见闻或想法，点亮你的热力图与连续记录。'}
-              </p>
+              {sessionState?.baseState === 'deleted' && (
+                <p className="font-editorial text-sm text-[#665D53] mt-3 leading-relaxed">
+                  重新写入前会请你确认。
+                </p>
+              )}
               <button
                 type="button"
                 onClick={handleStartWriting}
@@ -555,7 +554,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
             </div>
 
             <div className="flex items-center gap-3 text-xs text-[#6D6458]">
-              <span>纯 Markdown · 同步镜像至本地 .md</span>
+              <span>Markdown</span>
               <button
                 type="button"
                 disabled={editorDisabled}
@@ -600,8 +599,8 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
                   }}
                   placeholder={
                     editorDisabled
-                      ? '正在连接并绑定当日编辑会话…'
-                      : `写下 ${dateInfo.shortLabel} 的日记…\n\n支持轻量 Markdown（# 标题、> 引用、**加粗**、- 列表）。\n顶部可直接添加图片、视频与音频附件。`
+                      ? '正在打开日记…'
+                      : `写下 ${dateInfo.shortLabel} 的日记…`
                   }
                   className="w-full flex-1 min-h-[400px] bg-transparent font-editorial text-[16.5px] leading-[1.95] text-[#332E28] placeholder:text-[#8A8072] resize-none focus:outline-none disabled:opacity-60"
                 />
@@ -614,7 +613,7 @@ export const DiaryWorkspace: React.FC<DiaryWorkspaceProps> = ({
                 <div className="max-w-xl mx-auto">
                   <div className="text-xs text-[#6D6458] mb-4">实时预览</div>
                   <SafeMarkdown
-                    content={content || '*在左侧输入 Markdown 内容，此处实时呈现排版效果…*'}
+                    content={content || '*正文预览*'}
                     onOpenLink={onOpenExternalLink}
                   />
                 </div>
