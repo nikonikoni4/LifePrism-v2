@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activityCommand, type ActivityCommand } from '@bridge/activity';
 import { createAppQueryClient } from '@renderer/app/queryClient';
 import { ActivityPage } from '@renderer/features/activity/ActivityPage';
@@ -48,22 +48,6 @@ const show = (pushTarget = vi.fn()) =>
   );
 
 describe('Computer activity', () => {
-  // jsdom does not implement the browser's native dialog top layer.
-  beforeEach(() => {
-    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    });
-    Object.defineProperty(HTMLDialogElement.prototype, 'close', {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    });
-  });
-
   it('opens a valid time range without hovering and guards unsaved text', async () => {
     ready();
     vi.mocked(requestActivity).mockImplementation(async (cmd) =>
@@ -422,6 +406,62 @@ describe('Computer activity', () => {
         sync: { start: null, end: null },
       },
     });
+  });
+
+  it.each([
+    ['arrives from yesterday', new Date(2026, 11, 20, 23, 45, 0, 123), new Date(2026, 11, 21, 9, 30, 0, 123)],
+    ['ends at midnight', new Date(2026, 11, 21, 21, 15, 0, 123), new Date(2026, 11, 22, 0, 0, 0, 0)],
+    ['continues tomorrow', new Date(2026, 11, 21, 23, 45, 0, 123), new Date(2026, 11, 22, 1, 30, 0, 123)],
+  ] as const)('keeps exact endpoints for a color-only change when a block %s', async (_, start, end) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 21, 14, 23, 47));
+    ready();
+    vi.mocked(requestActivity).mockImplementation(async (cmd) =>
+      cmd.kind === 'categories' ? [] : { items: [], total: 0 },
+    );
+    const row: TimeBlockDto = {
+      id: 'crossing', content: '夜车',
+      started_at: start.toISOString().replace('.123Z', '.123456Z'),
+      ended_at: end.toISOString().replace('.123Z', '.123456Z'),
+      color: '#bfdbfe', sync_seq: 7, instance_id: 'win#test',
+      created_at: start.toISOString(), updated_at: start.toISOString(),
+    };
+    const updates: TimeBlocksCommand[] = [];
+    vi.mocked(requestTimeBlocks).mockImplementation(async (cmd) => {
+      if (cmd.kind === 'list') return { items: [row], total: 1 };
+      if (cmd.kind === 'update') updates.push(cmd);
+      return row;
+    });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: '时段记录 夜车' }));
+    const form = within(await screen.findByRole('dialog', { name: '编辑时段记录' }));
+    fireEvent.click(form.getByRole('button', { name: '颜色 薄荷绿' }));
+    fireEvent.click(form.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(updates).toHaveLength(1));
+    expect(updates[0]).toMatchObject({
+      kind: 'update',
+      data: {
+        id: row.id, started_at: row.started_at, ended_at: row.ended_at,
+        expected_sync_seq: 7, expected_instance_id: row.instance_id,
+      },
+    });
+  });
+
+  it('proposes a valid end when the selected time is later than the current clock', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 21, 12, 33, 0));
+    ready();
+    vi.mocked(requestActivity).mockImplementation(async (cmd) =>
+      cmd.kind === 'categories' ? [] : { items: [], total: 0 },
+    );
+    show();
+    fireEvent.click(await screen.findByLabelText('前一天'));
+    const rail = await screen.findByTestId('time-blocks-label-area');
+    fireEvent.mouseMove(rail, { clientX: 70, clientY: 1500 });
+    fireEvent.click(await screen.findByRole('button', { name: '在 15:00 添加时段记录' }));
+    const dialog = within(screen.getByRole('dialog', { name: '新建时段记录' }));
+    expect(dialog.getByLabelText('开始时间')).toHaveValue('15:00');
+    expect(dialog.getByLabelText('结束时间')).toHaveValue('15:30');
   });
 
   it('uses 时间 as space heading and supports creating, editing, and deleting 时段记录 on the timeline', async () => {

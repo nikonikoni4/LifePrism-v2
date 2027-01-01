@@ -1,9 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, FileText, Save, Trash2, X } from 'lucide-react';
-import { TIME_BLOCK_PALETTE, clockToSeconds } from './timeBlockModel';
+import type { TimeBlockDto } from '@bridge/timeBlocks';
+import { TIME_BLOCK_PALETTE, dayClockToUtcIso } from './timeBlockModel';
 
 export interface TimeBlockDraftValue {
   content: string;
+  startDay: string;
+  endDay: string;
+  originalStart?: string;
+  originalEnd?: string;
   startClock: string;
   endClock: string;
   startSeconds?: number;
@@ -13,18 +18,16 @@ export interface TimeBlockDraftValue {
 
 interface TimeBlockModalProps {
   mode: 'create' | 'edit';
-  day: string;
   initial: TimeBlockDraftValue;
   busy: boolean;
   error: string | null;
   onCancel: () => void;
-  onSubmit: (value: TimeBlockDraftValue) => void;
+  onSubmit: (value: Pick<TimeBlockDto, 'content' | 'started_at' | 'ended_at' | 'color'>) => void;
   onDelete?: () => void;
 }
 
 export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
   mode,
-  day,
   initial,
   busy,
   error,
@@ -33,6 +36,9 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
   onDelete,
 }) => {
   const [content, setContent] = useState(initial.content);
+  const showDates = initial.startDay !== initial.endDay;
+  const [startDay, setStartDay] = useState(initial.startDay);
+  const [endDay, setEndDay] = useState(initial.endDay);
   const [startClock, setStartClock] = useState(initial.startClock);
   const [endClock, setEndClock] = useState(initial.endClock);
   const [startSeconds, setStartSeconds] = useState(initial.startSeconds ?? 0);
@@ -41,9 +47,11 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
   const [localError, setLocalError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
-  const dirty = content !== initial.content || startClock !== initial.startClock ||
-    endClock !== initial.endClock || color !== initial.color ||
-    startSeconds !== (initial.startSeconds ?? 0) || endSeconds !== (initial.endSeconds ?? 0);
+  const startChanged = startDay !== initial.startDay || startClock !== initial.startClock ||
+    startSeconds !== (initial.startSeconds ?? 0);
+  const endChanged = endDay !== initial.endDay || endClock !== initial.endClock ||
+    endSeconds !== (initial.endSeconds ?? 0);
+  const dirty = startChanged || endChanged || content !== initial.content || color !== initial.color;
   const canClose = useCallback(
     () => !busy && (!dirty || window.confirm('放弃未保存的时段修改？')),
     [busy, dirty],
@@ -88,8 +96,6 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [busy, confirmDelete, requestClose]);
 
-  const startSec = clockToSeconds(startClock, startSeconds);
-  const endSec = clockToSeconds(endClock, endSeconds);
   const displayError = localError ?? error;
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -104,19 +110,20 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
       setLocalError('内容不能超过 200 个字符');
       return;
     }
-    if (startSec === null || endSec === null || endSec <= startSec) {
+    if (!startDay || !endDay || !startClock || !endClock) {
+      setLocalError('请填写完整的起止时间');
+      return;
+    }
+    // Preserve exact source timestamps, including microseconds and repeated local hours.
+    const start = !startChanged && initial.originalStart
+      ? initial.originalStart : dayClockToUtcIso(startDay, startClock, startSeconds);
+    const end = !endChanged && initial.originalEnd
+      ? initial.originalEnd : dayClockToUtcIso(endDay, endClock, endSeconds);
+    if (!start || !end || ((mode === 'create' || startChanged || endChanged) && Date.parse(end) <= Date.parse(start))) {
       setLocalError('结束时间必须晚于开始时间');
       return;
     }
-    setLocalError(null);
-    onSubmit({
-      content: trimmed,
-      startClock,
-      endClock,
-      startSeconds,
-      endSeconds,
-      color: color.toLowerCase(),
-    });
+    onSubmit({ content: trimmed, started_at: start, ended_at: end, color: color.toLowerCase() });
   };
 
   return (
@@ -187,9 +194,28 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
                   <Clock size={12} />
                   时间
                 </label>
-                <span className="text-[11px] font-mono text-gray-400">{day}</span>
+                {!showDates && <span className="text-xs tabular-nums text-gray-500">{startDay}</span>}
               </div>
-              <div className="flex items-center gap-2">
+              {showDates && (
+                <div className="mb-2 grid grid-cols-[1fr_1rem_1fr] items-center gap-2">
+                  <input
+                    aria-label="开始日期"
+                    type="date"
+                    value={startDay}
+                    onChange={(e) => { setStartDay(e.target.value); setLocalError(null); }}
+                    className="min-w-0 rounded-lg border border-gray-200 px-2 py-2 text-sm focus:ring-2 focus:ring-indigo-200"
+                  />
+                  <span aria-hidden="true" />
+                  <input
+                    aria-label="结束日期"
+                    type="date"
+                    value={endDay}
+                    onChange={(e) => { setEndDay(e.target.value); setLocalError(null); }}
+                    className="min-w-0 rounded-lg border border-gray-200 px-2 py-2 text-sm focus:ring-2 focus:ring-indigo-200"
+                  />
+                </div>
+              )}
+              <div className="grid grid-cols-[1fr_1rem_1fr] items-center gap-2">
                 <input
                   type="time"
                   aria-label="开始时间"
@@ -199,7 +225,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
                     setStartSeconds(0);
                     setLocalError(null);
                   }}
-                  className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300"
+                  className="min-w-0 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300"
                 />
                 <span className="text-gray-400">→</span>
                 <input
@@ -211,7 +237,7 @@ export const TimeBlockModal: React.FC<TimeBlockModalProps> = ({
                     setEndSeconds(0);
                     setLocalError(null);
                   }}
-                  className="flex-1 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300"
+                  className="min-w-0 px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-300"
                 />
               </div>
             </div>

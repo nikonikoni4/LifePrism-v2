@@ -20,14 +20,12 @@ import { useFollowTodayDate } from '@renderer/shared/time';
 import { Dialog } from './Dialog';
 import { TimeBlockLayer } from './TimeBlockLayer';
 import { TimeBlockModal, type TimeBlockDraftValue } from './TimeBlockModal';
+import { shiftDay } from './dashboardData';
 import {
   currentLocalClock,
-  dayClockToUtcIso,
   getRandomTimeBlockColor,
   layoutTimeBlocksForDay,
   minutesToClock,
-  utcIsoToDayClock,
-  utcIsoToDaySeconds,
 } from './timeBlockModel';
 import { lazy, Suspense } from 'react';
 import {
@@ -149,77 +147,68 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
     setSelectedTimeRange(null);
     setHoveredEventId(null);
   }, [currentDate, thumbnailConfig.hourGranularity]);
-  const openCreateAtMinute = useCallback(
-    (startMin: number) => {
-      timeBlockMutation.reset();
-      const clampedStart = Math.max(0, Math.min(23 * 60 + 55, startMin));
-      const nowClock = currentLocalClock();
-      setBlockModal({
-        mode: 'create',
-        initial: {
-          content: '',
-          startClock: minutesToClock(clampedStart),
-          endClock: nowClock.clock,
-          startSeconds: 0,
-          endSeconds: nowClock.seconds,
-          color: getRandomTimeBlockColor(),
-        },
-      });
-    },
-    [timeBlockMutation],
-  );
-
   const openCreateBlockModal = useCallback(
-    (startMin: number, endMin: number) => {
+    (startMin: number, endMin?: number) => {
       timeBlockMutation.reset();
-      const clampedStart = Math.max(0, Math.min(23 * 60 + 55, startMin));
-      const rawEnd = Math.min(24 * 60, Math.max(clampedStart + 5, endMin));
-      const clampedEnd = rawEnd >= 24 * 60 ? 23 * 60 + 59 : rawEnd;
+      const start = Math.max(0, Math.min(23 * 60 + 55, startMin));
+      const now = currentLocalClock();
+      // Keep the wall clock for a point selection when it follows the chosen minute.
+      const endsNow = endMin === undefined && now.minutes > start;
+      const end = endsNow
+        ? now.minutes
+        : Math.min(1440, Math.max(start + 5, endMin ?? start + 30));
       setBlockModal({
         mode: 'create',
         initial: {
           content: '',
-          startClock: minutesToClock(clampedStart),
-          endClock: minutesToClock(clampedEnd),
+          startDay: currentDate,
+          endDay: end === 1440 ? shiftDay(currentDate, 1) : currentDate,
+          startClock: minutesToClock(start),
+          endClock: minutesToClock(end % 1440),
           startSeconds: 0,
-          endSeconds: 0,
+          endSeconds: endsNow ? now.seconds : 0,
           color: getRandomTimeBlockColor(),
-        },
-      });
-    },
-    [timeBlockMutation],
-  );
-
-  const openEditBlockModal = useCallback(
-    (block: TimeBlockDto) => {
-      timeBlockMutation.reset();
-      const endRaw = utcIsoToDayClock(block.ended_at, currentDate, true);
-      setBlockModal({
-        mode: 'edit',
-        block,
-        initial: {
-          content: block.content,
-          startClock: utcIsoToDayClock(block.started_at, currentDate, false),
-          endClock: endRaw === '24:00' ? '23:59' : endRaw,
-          startSeconds: utcIsoToDaySeconds(block.started_at, currentDate, false),
-          endSeconds: utcIsoToDaySeconds(block.ended_at, currentDate, true),
-          color: block.color,
         },
       });
     },
     [currentDate, timeBlockMutation],
   );
 
-  const handleSaveTimeBlock = (draft: TimeBlockDraftValue) => {
+  const openEditBlockModal = useCallback(
+    (block: TimeBlockDto) => {
+      timeBlockMutation.reset();
+      // Only clip to the visible day on the rail. Editing always uses the saved interval.
+      const start = new Date(block.started_at);
+      const end = new Date(block.ended_at);
+      const from = currentLocalClock(start);
+      const to = currentLocalClock(end);
+      setBlockModal({
+        mode: 'edit',
+        block,
+        initial: {
+          content: block.content,
+          startDay: formatDateToYYYYMMDD(start),
+          endDay: formatDateToYYYYMMDD(end),
+          startClock: from.clock,
+          endClock: to.clock,
+          startSeconds: from.seconds,
+          endSeconds: to.seconds,
+          originalStart: block.started_at,
+          originalEnd: block.ended_at,
+          color: block.color,
+        },
+      });
+    },
+    [timeBlockMutation],
+  );
+
+  const handleSaveTimeBlock = (draft: Pick<TimeBlockDto, 'content' | 'started_at' | 'ended_at' | 'color'>) => {
     if (!blockModal) return;
-    const started_at = dayClockToUtcIso(currentDate, draft.startClock, draft.startSeconds ?? 0);
-    const ended_at = dayClockToUtcIso(currentDate, draft.endClock, draft.endSeconds ?? 0);
-    if (!started_at || !ended_at) return;
     if (blockModal.mode === 'create') {
       timeBlockMutation.mutate(
         {
           kind: 'create',
-          data: { content: draft.content, started_at, ended_at, color: draft.color },
+          data: draft,
         },
         { onSuccess: () => setBlockModal(null) },
       );
@@ -229,10 +218,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
           kind: 'update',
           data: {
             id: blockModal.block.id,
-            content: draft.content,
-            started_at,
-            ended_at,
-            color: draft.color,
+            ...draft,
             expected_state: 'active',
             expected_sync_seq: blockModal.block.sync_seq,
             expected_instance_id: blockModal.block.instance_id,
@@ -737,7 +723,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   positionedBlocks={positionedBlocks}
                   hourHeight={HOUR_HEIGHT}
                   fullWidth={!hasActivity}
-                  onCreateAtMinute={openCreateAtMinute}
+                  onCreateAtMinute={openCreateBlockModal}
                   onCreateRange={openCreateBlockModal}
                   onEditBlock={openEditBlockModal}
                 />
@@ -1181,7 +1167,6 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
               : `create-${blockModal.initial.startClock}-${blockModal.initial.endClock}-${blockModal.initial.endSeconds ?? 0}`
           }
           mode={blockModal.mode}
-          day={currentDate}
           initial={blockModal.initial}
           busy={timeBlockMutation.isPending}
           error={timeBlockMutation.error ? (message(timeBlockMutation.error) ?? '保存失败') : null}
