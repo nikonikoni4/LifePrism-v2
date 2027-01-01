@@ -76,11 +76,17 @@ final class SyncSettingsTests: XCTestCase {
 
     func testEmptySettingsAndManualPairingAreSeparate() {
         openSettings()
-        XCTAssertFalse(app.textFields.firstMatch.exists)
-        XCTAssertFalse(app.secureTextFields.firstMatch.exists)
+        // Browse and Chat keep their text fields in the accessibility tree on other tabs.
+        let pairingFields: Set<String> = ["电脑地址（必填）", "TLS 证书指纹（必填）", "一次性配对码（必填）"]
+        func visibleFields() -> Set<String> {
+            let fields = app.textFields.allElementsBoundByIndex + app.secureTextFields.allElementsBoundByIndex
+            return Set(fields.filter { $0.isHittable }.compactMap { $0.placeholderValue })
+        }
+        XCTAssertTrue(pairingFields.isDisjoint(with: visibleFields()))
         XCTAssertFalse(app.buttons["立即同步"].exists)
         app.buttons["手动配对"].tap()
         XCTAssertTrue(app.navigationBars["手动配对"].waitForExistence(timeout: 5))
+        XCTAssertTrue(pairingFields.isSubset(of: visibleFields()))
         XCTAssertFalse(app.buttons["发起配对"].isEnabled)
         back()
         XCTAssertTrue(app.navigationBars["设备与同步"].waitForExistence(timeout: 5))
