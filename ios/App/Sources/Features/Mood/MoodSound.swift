@@ -5,28 +5,56 @@ import SwiftUI
 /// Short, local sine envelopes matching the canvas glide and seal sounds.
 @MainActor
 final class MoodSound: ObservableObject {
-    private var players: [AVAudioPlayer] = []
+    private static let audioQueue = DispatchQueue(label: "com.lifeprism.mood.audio", qos: .userInitiated)
+    private let playback = MoodPlayback()
+    private var pending: DispatchWorkItem?
     private var lastGlide = -Double.infinity
 
     func glide(score: Double) {
         let now = ProcessInfo.processInfo.systemUptime
         guard now - lastGlide >= 0.15 else { return }
         lastGlide = now
-        play(hz: 196 * pow(2.67, score / 100), duration: 0.45, volume: 0.025)
+        enqueue { $0.play(hz: 196 * pow(2.67, score / 100), duration: 0.45, volume: 0.025) }
     }
 
     func seal(score: Double) {
         let root = 220 * pow(2.2, score / 100)
-        play(hz: root, duration: 1.5, volume: 0.045)
-        play(hz: root * 1.5, duration: 1.5, volume: 0.036, delay: 0.08)
+        enqueue { output in
+            output.play(hz: root, duration: 1.5, volume: 0.045)
+            output.play(hz: root * 1.5, duration: 1.5, volume: 0.036, delay: 0.08)
+        }
     }
+
+    func stop() {
+        pending?.cancel()
+        pending = nil
+        Self.audioQueue.async { [playback] in playback.stop() }
+    }
+
+    // Starting a device route can wait indefinitely. Never make saving or
+    // navigating wait for it, or replay a backlog of glides after it recovers.
+    private func enqueue(_ action: @escaping @Sendable (MoodPlayback) -> Void) {
+        pending?.cancel()
+        let issued = ProcessInfo.processInfo.systemUptime
+        let work = DispatchWorkItem { [playback] in
+            guard ProcessInfo.processInfo.systemUptime - issued < 0.3 else { return }
+            action(playback)
+        }
+        pending = work
+        Self.audioQueue.async(execute: work)
+    }
+}
+
+// The players and every AVAudioSession call are confined to MoodSound.audioQueue.
+private final class MoodPlayback: @unchecked Sendable {
+    private var players: [AVAudioPlayer] = []
 
     func stop() {
         players.forEach { $0.stop() }
         players.removeAll()
     }
 
-    private func play(hz: Double, duration: Double, volume: Double, delay: Double = 0) {
+    func play(hz: Double, duration: Double, volume: Double, delay: Double = 0) {
         let session = AVAudioSession.sharedInstance()
         guard session.category != .record else { return }
         do {

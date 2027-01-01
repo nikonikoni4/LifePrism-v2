@@ -98,6 +98,17 @@ final class NavigationTests: XCTestCase {
     func testDiary() { checkRoundTrip("diary", marker: "编辑") }
     func testMood() { checkRoundTrip("mood", marker: "心情记录") }
 
+    func testQuickMoodSaveKeepsTheCanvasResponsiveAndMatchesHistory() {
+        open("mood")
+        button("直接保存").tap()
+        // Sound feedback can stall when the audio route has no output.
+        // Saving must still leave the history button interactive.
+        button("心情记录").tap()
+        XCTAssertTrue(button("再记一笔").isHittable)
+        XCTAssertTrue(app.staticTexts["64"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["舒朗"].firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testMoodInternalBackDoesNotPopTheWholeModule() {
         open("mood")
         button("心情记录").tap()
