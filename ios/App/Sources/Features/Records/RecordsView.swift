@@ -242,7 +242,8 @@ struct RecordsView: View {
                 }.accessibilityLabel("日期范围")
                 if canCreate {
                     Button { sheet = .createType } label: {
-                        Image(systemName: "plus").foregroundColor(.white).frame(width: 32, height: 32)
+                        Image(systemName: "plus").foregroundColor(palette.phase.isDark ? palette.diaryCanvas : .white)
+                            .frame(width: 32, height: 32)
                             .background(accent, in: Circle()).frame(width: 44, height: 44)
                     }.accessibilityLabel("新建记录")
                 .disabled(workspace == nil)
