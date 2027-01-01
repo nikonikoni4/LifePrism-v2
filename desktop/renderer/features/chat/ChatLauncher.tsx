@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type Ref } from 'react';
+import { useId, useRef, useState, type ButtonHTMLAttributes, type ReactNode, type Ref } from 'react';
 import { MessageCircleMore } from 'lucide-react';
 import { useDayPhase } from '@renderer/shared/ui/dayPhase';
 
@@ -40,44 +40,65 @@ interface LauncherProps {
   hidden: boolean;
   botName?: string;
   onOpen: () => void;
+  companion?: { label: string; icon: ReactNode; onOpen: () => void };
   ref: Ref<HTMLButtonElement>;
 }
 
-export function ChatLauncher({ hidden, botName = '小屿', onOpen, ref }: LauncherProps) {
+export function ChatLauncher({ hidden, botName = '小屿', onOpen, ref, companion }: LauncherProps) {
   const phase = useDayPhase();
   const [top, setTop] = useState(61);
   const drag = useRef<{ start: number; id: number; moved: boolean } | null>(null);
-  return (
+  const gap = companion ? 60 : 0;
+  const anchor = `clamp(${72 + gap}px, ${top}%, 100% - 36px)`;
+
+  // Both buttons share the same anchor, including after dragging and resizing.
+  function button(open: () => void, offset = 0): ButtonHTMLAttributes<HTMLButtonElement> {
+    return {
+      type: 'button',
+      hidden,
+      style: { top: `calc(${anchor} - ${offset}px)` },
+      onPointerDown(e) {
+        if (!e.isPrimary || e.button !== 0) return;
+        drag.current = { start: e.clientY, id: e.pointerId, moved: false };
+        e.currentTarget.setPointerCapture(e.pointerId);
+      },
+      onPointerMove(e) {
+        const move = drag.current;
+        if (!move || move.id !== e.pointerId || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        if (!move.moved && Math.abs(e.clientY - move.start) < 5) return;
+        move.moved = true;
+        setTop(Math.min(100, Math.max(0, (e.clientY + offset) / window.innerHeight * 100)));
+      },
+      onPointerCancel() { drag.current = null; },
+      onClick(e) {
+        if (!drag.current?.moved || e.detail === 0) open();
+        drag.current = null;
+      },
+    };
+  }
+
+  return <>
+    {companion && <button
+      {...button(companion.onOpen, gap)}
+      className="chat-launcher chat-companion"
+      data-phase={phase}
+      aria-label={companion.label}
+      aria-haspopup="dialog"
+      title={companion.label + ' · 可上下拖动'}
+    >
+      {companion.icon}
+    </button>}
     <button
+      {...button(onOpen)}
       ref={ref}
-      type="button"
-      hidden={hidden}
       className="chat-launcher"
       data-phase={phase}
       aria-label="打开聊天侧栏"
       aria-keyshortcuts="Control+J"
       title={`和${botName}聊聊（Ctrl + J）· 可上下拖动`}
-      style={{ top: 'clamp(72px, ' + top + '%, 100% - 36px)' }}
-      onPointerDown={(e) => {
-        if (!e.isPrimary || e.button !== 0) return;
-        drag.current = { start: e.clientY, id: e.pointerId, moved: false };
-        e.currentTarget.setPointerCapture(e.pointerId);
-      }}
-      onPointerMove={(e) => {
-        const move = drag.current;
-        if (!move || move.id !== e.pointerId || !e.currentTarget.hasPointerCapture(e.pointerId)) return;
-        if (!move.moved && Math.abs(e.clientY - move.start) < 5) return;
-        move.moved = true;
-        setTop(Math.min(100, Math.max(0, e.clientY / window.innerHeight * 100)));
-      }}
-      onPointerCancel={() => { drag.current = null; }}
-      onClick={(e) => {
-        if (!drag.current?.moved || e.detail === 0) onOpen();
-        drag.current = null;
-      }}
     >
       <ChatAvatar size={42} />
       <span><MessageCircleMore size={13} /></span>
     </button>
-  );
+  </>;
 }

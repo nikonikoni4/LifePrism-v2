@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRightLeft, Clock, Copy, Download, FileText, Folder, Image, Monitor, Send, Smartphone, X } from 'lucide-react';
+import { Clock, Copy, Download, FileText, Folder, Image, Monitor, Send, Smartphone, X } from 'lucide-react';
 import './transfer.css';
 
 export interface TransferItem {
@@ -124,17 +124,61 @@ function Attachment({ item, port, onError }: {
   </div>;
 }
 
-export function TransferPanel({ port }: { port: TransferPort }) {
+type PanelProps = { port?: TransferPort; onClose?: () => void };
+
+export function TransferDialog({ port, onClose }: { port?: TransferPort; onClose: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const node = dialog.current!;
+    node.showModal();
+    return () => node.close();
+  }, []);
+  return <dialog
+    ref={dialog}
+    className="tp-dialog"
+    aria-label="文件传输助手"
+    onKeyDown={e => e.stopPropagation()}
+    onClose={e => { if (!e.currentTarget.open) onClose(); }}
+    onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}
+  >
+    <TransferPanel port={port} onClose={() => dialog.current?.close()} />
+  </dialog>;
+}
+
+export function TransferPanel({ port, onClose }: PanelProps) {
   // A different paired device must never inherit the previous device's rows or drafts.
   const [session, setSession] = useState({ port, key: 0 });
   if (session.port !== port) {
     setSession({ port, key: session.key + 1 });
     return null;
   }
-  return <TransferSession key={session.key} port={port} />;
+  const header = <header>
+    <span><Send size={22} /></span>
+    <div><strong>文件传输助手</strong><small>{port ? '此电脑 · 我的 iPhone' : '本机预览'}</small></div>
+    {port && <small><Clock size={15} />7 天后自动清理</small>}
+    {onClose && <button type="button" aria-label="关闭文件传输助手" title="关闭" onClick={onClose}><X size={20} /></button>}
+  </header>;
+
+  // No port means no file pickers, reads, background polling or simulated receipts.
+  if (!port) return <section className="tp-panel" aria-label="文件传输助手" data-media-paste-ignore="true">
+    {header}
+    <div className="tp-empty">
+      <Send size={40} strokeWidth={1.5} />
+      <strong>传输通道尚未接入</strong>
+      <p>当前版本暂不能收发文字、图片或文件。</p>
+    </div>
+    <footer>
+      <div>
+        <button type="button" disabled aria-label="添加图片"><Image size={21}/></button>
+        <button type="button" disabled aria-label="添加文件"><Folder size={21}/></button>
+        <button type="button" className="tp-send" disabled>发送 <Send size={16}/></button>
+      </div>
+    </footer>
+  </section>;
+  return <TransferSession key={session.key} port={port} header={header} />;
 }
 
-function TransferSession({ port }: { port: TransferPort }) {
+function TransferSession({ port, header }: { port: TransferPort; header: React.ReactNode }) {
   const mounted = useMounted();
   const [revision, refresh] = useState(0);
   const { items, unavailable } = useMessages(port, revision);
@@ -207,11 +251,7 @@ function TransferSession({ port }: { port: TransferPort }) {
     onPaste={e => {
       if (e.clipboardData.files.length) { e.preventDefault(); e.stopPropagation(); add(e.clipboardData.files); }
     }}>
-    <header>
-      <span><ArrowRightLeft size={24} /></span>
-      <div><strong>文件传输助手</strong><small>此电脑 · 我的 iPhone</small></div>
-      <small><Clock size={15} />7 天后自动清理</small>
-    </header>
+    {header}
     {(error || unavailable) && <div role="alert">{error || '暂时无法更新，正在重试。'}</div>}
     <div className="tp-stream" ref={stream} role="log" aria-label="互传消息">
       {!items.length && !unavailable && <p>在这里发送文字、图片或文件</p>}

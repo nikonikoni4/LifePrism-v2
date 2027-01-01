@@ -7,7 +7,6 @@ import type { Results } from '@bridge/settings';
 
 export function useSettings<
   K extends
-    | 'shell'
     | 'storage'
     | 'capture'
     | 'device'
@@ -21,7 +20,7 @@ export function useSettings<
   return useQuery<Results[K]>({
     queryKey: ['settings', kind, status.connectionGen],
     queryFn: () => requestSettings({ kind }) as Promise<Results[K]>,
-    enabled: kind === 'shell' || status.state === 'ready',
+    enabled: status.state === 'ready',
     retry: false,
     gcTime: kind === 'models' ? 0 : undefined,
     refetchInterval: interval,

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var store: AppStore
+    @AppStorage(TransferPreference.enabledKey, store: TransferPreference.store) private var transferEnabled = false
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -47,6 +48,25 @@ struct SettingsView: View {
                         subtitle: store.pairedCredential.map { _ in "已配对 Windows 电脑" } ?? "尚未配对 Windows 电脑",
                         destination: .settingsSync
                     )
+                    Divider().padding(.leading, 56)
+                    Toggle(isOn: $transferEnabled) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "paperplane")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundColor(palette.brand)
+                                .frame(width: 34, height: 34)
+                                .background(palette.soft, in: RoundedRectangle(cornerRadius: 10))
+                            Text("启用文件传输")
+                                .font(.system(size: 15.5, weight: .medium))
+                                .foregroundColor(palette.ink)
+                        }
+                    }
+                    .tint(palette.brand)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .accessibilityLabel("启用文件传输")
+                    .accessibilityHint("在首页显示文件传输助手")
+                    .accessibilityIdentifier("settings.transfer.enabled")
                     Divider().padding(.leading, 56)
                     settingsRow(
                         icon: "internaldrive",

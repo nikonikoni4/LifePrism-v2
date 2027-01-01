@@ -244,6 +244,10 @@
     min-width: 0;
     padding: 0 clamp(30px, 3.5vw, 68px) 32px;
   }
+  /* Keep every switch accessible at any vertical position of the floating buttons. */
+  main[data-tab='general'] {
+    padding-right: 70px;
+  }
   .page {
     container: settings / inline-size;
     max-width: 1080px;

@@ -2,6 +2,7 @@ import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { backendAdapter } from '@renderer/platform/backendAdapter';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
+import { useShellOptions } from '@renderer/platform/useShellOptions';
 import {
   registerQuitFlushHandler,
   runAllQuitFlushHandlers,
@@ -24,6 +25,7 @@ const useWindowNavStore = createNavStore(appCatalog, 'home');
 
 export const AppShell: React.FC = () => {
   const queryClient = useQueryClient();
+  const shell = useShellOptions();
   const status = useBackendStatusStore((s) => s.status);
   const setStatus = useBackendStatusStore((s) => s.setStatus);
   useIncomingSync(status);
@@ -138,6 +140,7 @@ export const AppShell: React.FC = () => {
 
   return (
     <ChatFrame
+      transferEnabled={!shell.error && shell.data?.transfer === true}
       chatInstance={chatInstance}
       onVisit={(target) => {
         const allowed = window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }));

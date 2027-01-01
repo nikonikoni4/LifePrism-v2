@@ -13,6 +13,7 @@ export type MonitorPage = Api['MonitorPage'];
 export type SyncRequestStatus = Api['SyncRequestStatus'];
 export type ShellOptions = {
   developer: boolean;
+  transfer: boolean;
   tray: boolean;
   sync: boolean;
   mirror: boolean;
@@ -96,7 +97,7 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   }),
   z.strictObject({
     kind: z.literal('setShell'),
-    key: z.enum(['sync', 'mirror', 'tray', 'autostart', 'developer']),
+    key: z.enum(['sync', 'mirror', 'tray', 'autostart', 'developer', 'transfer']),
     enabled: z.boolean(),
   }),
   z.strictObject({
@@ -201,6 +202,7 @@ export const settingsCommand = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('cancelSyncRequest') }),
 ]);
 export type SettingsCommand = z.infer<typeof settingsCommand>;
+export type ShellKey = Extract<SettingsCommand, { kind: 'setShell' }>['key'];
 export type Results = {
   models: ModelSnapshot;
   save: ModelSnapshot;

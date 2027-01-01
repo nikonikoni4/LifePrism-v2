@@ -2,38 +2,6 @@
 import QuickLook
 import SwiftUI
 
-/// Prototype only. The isolated navigation-test app never loads paired devices or real storage.
-struct TransferPreviewEntry: View {
-    static let enabled = ProcessInfo.processInfo.arguments.contains("-LifePrismNavigationTest")
-        && ProcessInfo.processInfo.environment["LP_TRANSFER_PREVIEW"] != nil
-    let palette: LifePrismPalette
-    @State private var isOpen = false
-    @StateObject private var thread = TransferPreviewThread.example()
-
-    var body: some View {
-        Button { thread.refresh(); isOpen = true } label: {
-            Image(systemName: "paperplane")
-                .font(.system(size: 18, weight: .medium))
-                .frame(width: 44, height: 44)
-                .foregroundStyle(palette.ink)
-                .background(palette.card.opacity(0.88), in: Circle())
-                .shadow(color: palette.cardShadow, radius: 5, y: 2)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("文件传输助手")
-        .task {
-            while !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { break }
-                thread.refresh()
-            }
-        }
-        .fullScreenCover(isPresented: $isOpen) {
-            TransferPreview(thread: thread)
-                .preferredColorScheme(thread.isNight ? .dark : .light)
-        }
-    }
-}
-
 private extension TransferSample {
     // Both files are generated examples copied only into the preview simulator bundle.
     var url: URL? { Bundle.main.url(forResource: rawValue, withExtension: nil) }
@@ -41,7 +9,7 @@ private extension TransferSample {
 }
 
 @MainActor
-private final class TransferPreviewThread: ObservableObject {
+final class TransferPreviewThread: ObservableObject {
     @Published private var session: PersonalTransferSession
     @Published var draft = ""
     @Published var attachment: TransferSample?
@@ -56,8 +24,9 @@ private final class TransferPreviewThread: ObservableObject {
         self.clock = clock
     }
 
-    static func example() -> TransferPreviewThread {
-        let scene = ProcessInfo.processInfo.environment["LP_TRANSFER_PREVIEW"]
+    static func isolatedExample() -> TransferPreviewThread? {
+        guard ProcessInfo.processInfo.arguments.contains("-LifePrismNavigationTest"),
+              let scene = ProcessInfo.processInfo.environment["LP_TRANSFER_PREVIEW"] else { return nil }
         let peer = MemoryTransferPeer()
         var session = PersonalTransferSession(port: peer)
         let now = Date()
@@ -104,9 +73,10 @@ private final class TransferPreviewThread: ObservableObject {
     func deliver(_ id: UUID) { session.retry(id, at: clock()) }
 }
 
-private struct TransferPreview: View {
+struct TransferPreview: View {
     @ObservedObject var thread: TransferPreviewThread
-    @Environment(\.dismiss) private var dismiss
+    @AppStorage(TransferPreference.enabledKey, store: TransferPreference.store) private var enabled = false
+    @Environment(\.scenePhase) private var phase
     @FocusState private var typing: Bool
     @State private var preview: URL?
     @State private var copied: UUID?
@@ -118,7 +88,7 @@ private struct TransferPreview: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            TransferHeader(palette: colors, subtitle: "7 天后自动清理")
             if let failed = thread.messages.first(where: { $0.delivery == .failed }) {
                 HStack {
                     Label("未能确认送达", systemImage: "exclamationmark.circle")
@@ -135,6 +105,13 @@ private struct TransferPreview: View {
         .background(background.ignoresSafeArea())
         .tint(accent)
         .foregroundStyle(colors.text)
+        .disabled(!enabled)
+        .task(id: enabled && phase == .active) {
+            while enabled && phase == .active && !Task.isCancelled {
+                thread.refresh()
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { break }
+            }
+        }
         .quickLookPreview($preview)
         .alert(thread.issue ?? "", isPresented: Binding(
             get: { thread.issue != nil },
@@ -142,24 +119,6 @@ private struct TransferPreview: View {
         )) {
             Button("知道了", role: .cancel) {}
         }
-    }
-
-    private var header: some View {
-        ZStack(alignment: .leading) {
-            VStack(spacing: 3) {
-                Text("文件传输助手").font(.headline)
-                Text("7 天后自动清理").font(.caption).foregroundStyle(colors.mute)
-            }
-            .frame(maxWidth: .infinity)
-            Button { dismiss() } label: {
-                Image(systemName: "chevron.down").font(.system(size: 18, weight: .medium))
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.plain).accessibilityLabel("关闭传输助手")
-        }
-        .padding(.horizontal, 8).padding(.vertical, 7)
-        .background(colors.nav.ignoresSafeArea(edges: .top))
-        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var timeline: some View {

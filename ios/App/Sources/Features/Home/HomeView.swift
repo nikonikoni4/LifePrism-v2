@@ -126,11 +126,7 @@ struct HomeView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                #if targetEnvironment(simulator)
-                if TransferPreviewEntry.enabled {
-                    TransferPreviewEntry(palette: palette)
-                }
-                #endif
+                TransferEntry(palette: palette)
                 Button {
                     showingEditSheet = true
                 } label: {

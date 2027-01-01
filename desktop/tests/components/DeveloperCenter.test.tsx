@@ -40,6 +40,7 @@ it('developer mode controls visibility only, and evaluation has no actions or re
     }
     return {
       developer,
+      transfer: false,
       tray: true,
       autostart: false,
       sync: false,

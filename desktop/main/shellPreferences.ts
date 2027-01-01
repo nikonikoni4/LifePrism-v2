@@ -3,7 +3,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync, mkdirSync } from '
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import type { ShellOptions } from '@bridge/settings';
+import type { ShellKey, ShellOptions } from '@bridge/settings';
 import type { BackendProcessManager } from './backendProcess';
 
 const options = z.strictObject({
@@ -11,11 +11,12 @@ const options = z.strictObject({
   sync: z.boolean(),
   mirror: z.boolean(),
   developer: z.boolean().default(false),
+  transfer: z.boolean().default(false),
 });
 
 export class ShellPreferences {
   private readonly file: string;
-  private values = { tray: true, sync: false, mirror: true, developer: false };
+  private values = options.parse({ tray: true, sync: false, mirror: true });
   private pending = false;
 
   constructor(
@@ -63,7 +64,7 @@ export class ShellPreferences {
   }
 
   async update(
-    key: 'sync' | 'mirror' | 'tray' | 'autostart' | 'developer',
+    key: ShellKey,
     enabled: boolean,
     backend: BackendProcessManager,
   ): Promise<ShellOptions> {

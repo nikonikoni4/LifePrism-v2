@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { renameSync } from 'node:fs';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
@@ -12,6 +12,30 @@ vi.mock('electron', () => ({ app: {} }));
 vi.mock('node:fs', async (load) => {
   const fs = await load<typeof import('node:fs')>();
   return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
+
+it('keeps personal transfer opt-in across restarts without restarting sync or removing history', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lifeprism-transfer-prefs-'));
+  assertNotRealUserDataPath(dir, 'transfer preferences test');
+  const backend = { reconfigure: vi.fn() } as unknown as BackendProcessManager;
+  try {
+    expect(new ShellPreferences(dir, false).read().transfer).toBe(false);
+    const old = { tray: false, sync: true, mirror: false, developer: true };
+    await writeFile(join(dir, 'shell-preferences.json'), JSON.stringify(old));
+    const history = join(dir, 'transfer-history');
+    await writeFile(history, 'synthetic');
+    const prefs = new ShellPreferences(dir, false);
+    expect(prefs.flags).toEqual({ ...old, transfer: false });
+    await prefs.update('transfer', true, backend);
+    const restarted = new ShellPreferences(dir, false);
+    expect(restarted.flags).toEqual({ ...old, transfer: true });
+    await restarted.update('transfer', false, backend);
+    expect(new ShellPreferences(dir, false).flags).toEqual({ ...old, transfer: false });
+    expect(backend.reconfigure).not.toHaveBeenCalled();
+    expect(await readFile(history, 'utf8')).toBe('synthetic');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 it('handles a transient Windows lock while saving developer mode and preserves prior settings on failure', async () => {
@@ -65,6 +89,7 @@ it('persists tray locally and restores previous settings on failed service resta
       [false, true],
     ]);
     expect(new ShellPreferences(dir, false).flags).toEqual({
+      transfer: false,
       tray: false,
       sync: false,
       mirror: true,
