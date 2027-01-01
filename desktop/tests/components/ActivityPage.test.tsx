@@ -219,6 +219,46 @@ describe('Computer activity', () => {
     expect(screen.getByText('时间概览')).toBeTruthy();
   });
 
+  it('keeps hours and minutes in the chart, with a way back only after drilling in', async () => {
+    ready();
+    const at = (hour: number, minute: number) => {
+      const date = new Date();
+      date.setHours(hour, minute, 0, 0);
+      return date.toISOString();
+    };
+    const entry = {
+      id: 'reading',
+      app: 'Reader',
+      title: 'Reading',
+      category_id: 'study',
+      subcategory_id: null,
+      app_description: null,
+      started_at: at(8, 0),
+      ended_at: at(9, 10),
+    };
+    const items = [
+      entry,
+      { ...entry, id: 'other', category_id: null, started_at: at(9, 10), ended_at: at(9, 35) },
+    ];
+    vi.mocked(requestActivity).mockImplementation(async (cmd) =>
+      cmd.kind === 'categories'
+        ? [{ id: 'study', name: '学习', parent_id: null, color: '#246abb', enabled: true }]
+        : { items, total: items.length },
+    );
+    show();
+    fireEvent.click(screen.getByTitle('概览'));
+    await screen.findByText('时间概览', {}, { timeout: 4000 });
+    const root = () => screen.getByRole('img', { name: '时间概览 · 1小时35分' });
+    expect(root()).toHaveTextContent('1小时35分');
+    expect(screen.queryByTitle('返回概览')).not.toBeInTheDocument();
+    const study = screen.getByRole('button', { name: '学习' });
+    expect(study).toHaveAccessibleDescription('1小时10分');
+    fireEvent.click(study);
+    expect(screen.getByRole('img', { name: '学习 · 1小时10分' })).toHaveTextContent('1小时10分');
+    fireEvent.click(screen.getByRole('button', { name: '返回概览' }));
+    expect(root()).toBeInTheDocument();
+  });
+
   it('splits trend totals at local midnight and reads additional pages without caching titles', async () => {
     const entry = {
       id: 'cross',
