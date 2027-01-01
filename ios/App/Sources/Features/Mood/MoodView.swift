@@ -146,6 +146,7 @@ struct MoodView: View {
         }
         .background(wash.top.ignoresSafeArea())
         .accessibilityIdentifier("mood.present")
+        .preference(key: TopToastPlacement.self, value: true)
     }
 
     // Draw edge to edge, but never start a score gesture in either toolbar.

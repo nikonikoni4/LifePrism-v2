@@ -66,7 +66,7 @@ struct RecordTypeCreatorView: View {
     @State private var fields: [DraftRecordField] = []
     @FocusState private var fieldNameFocus: UUID?
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var errorText = ""
+    @State private var issue: (message: String, fieldID: UUID?)?
     @State private var busy = false
     @State private var confirmClose = false
     @State private var returnToPicker = false
@@ -113,8 +113,8 @@ struct RecordTypeCreatorView: View {
                     VStack(alignment: .leading, spacing: 16) {
                         Color.clear.frame(height: 0).id("creator-top")
                         previewCard
-                        if !errorText.isEmpty {
-                            Text(errorText)
+                        if let issue, issue.fieldID == nil {
+                            Text(issue.message)
                                 .font(.footnote)
                                 .foregroundColor(palette.danger)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -251,7 +251,7 @@ struct RecordTypeCreatorView: View {
                 .onChange(of: name) { value in
                     let clamped = Self.truncateScalars(value, maxCount: 60)
                     if clamped != value { name = clamped }
-                    if !errorText.isEmpty { errorText = "" }
+                    issue = nil
                 }
         }
     }
@@ -341,23 +341,23 @@ struct RecordTypeCreatorView: View {
                 .onChange(of: description) { value in
                     let clamped = Self.truncateScalars(value, maxCount: 500)
                     if clamped != value { description = clamped }
-                    if !errorText.isEmpty { errorText = "" }
+                    issue = nil
                 }
         }
     }
 
     private var fieldsSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+            adaptiveRow {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("自定义字段").font(.footnote.weight(.medium)).foregroundColor(palette.diaryMute)
                     Text(fields.isEmpty ? "可选" : "\(fields.count) 个 · 重点 \(highlightCount)/2")
                         .font(.caption)
                         .foregroundColor(palette.diaryMute)
                 }
-                Spacer()
+                if !typeSize.isAccessibilitySize { Spacer() }
                 Button {
-                    errorText = ""
+                    issue = nil
                     let field = DraftRecordField()
                     fields.append(field)
                     fieldNameFocus = field.id
@@ -384,18 +384,25 @@ struct RecordTypeCreatorView: View {
 
     private func fieldCard(_ field: DraftRecordField, at index: Int) -> some View {
         VStack(spacing: 8) {
+            if let issue, issue.fieldID == field.id {
+                Text(issue.message)
+                    .font(.footnote.weight(.medium))
+                    .foregroundColor(palette.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             adaptiveRow {
                 TextField("字段名（如评分、时长）", text: Binding(
                     get: { fields.first(where: { $0.id == field.id })?.displayName ?? "" },
                     set: { value in
                         guard let i = fields.firstIndex(where: { $0.id == field.id }) else { return }
                         fields[i].displayName = Self.truncateScalars(value, maxCount: 60)
-                        errorText = ""
+                        issue = nil
                     }
                 ))
                 .focused($fieldNameFocus, equals: field.id)
                 .accessibilityLabel("字段 \(index + 1) 名称")
                 .accessibilityIdentifier("recordType.field.\(index)")
+                .accessibilityHint(issue?.fieldID == field.id ? issue?.message ?? "" : "")
                 .font(.subheadline)
                 .padding(.horizontal, 10)
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -424,7 +431,7 @@ struct RecordTypeCreatorView: View {
                             }
                         }
                         Button(role: .destructive) {
-                            errorText = ""
+                            issue = nil
                             fields.removeAll { $0.id == field.id }
                         } label: {
                             Label("移除字段", systemImage: "trash")
@@ -446,7 +453,7 @@ struct RecordTypeCreatorView: View {
                             guard let i = fields.firstIndex(where: { $0.id == field.id }) else { return }
                             fields[i].kind = kind
                             if kind == .text { fields[i].unit = "" }
-                            errorText = ""
+                            issue = nil
                         } label: {
                             Text(label)
                                 .font(.footnote.weight(selected ? .semibold : .regular))
@@ -468,7 +475,7 @@ struct RecordTypeCreatorView: View {
                         set: { value in
                             guard let i = fields.firstIndex(where: { $0.id == field.id }), fields[i].kind != .text else { return }
                             fields[i].unit = Self.truncateScalars(value, maxCount: 20)
-                            errorText = ""
+                            issue = nil
                         }
                     ))
                     .accessibilityLabel("字段 \(index + 1) 单位")
@@ -505,23 +512,22 @@ struct RecordTypeCreatorView: View {
     private func toggleHighlight(at index: Int) {
         guard index < fields.count else { return }
         if !fields[index].highlight && highlightCount >= 2 {
-            errorText = "最多只能选择 2 个重点字段。"
+            issue = ("最多只能选择 2 个重点字段。", fields[index].id)
             return
         }
-        errorText = ""
+        issue = nil
         fields[index].highlight.toggle()
     }
 
     private func moveField(from index: Int, delta: Int) {
         let target = index + delta
         guard index >= 0, index < fields.count, target >= 0, target < fields.count else { return }
-        errorText = ""
+        issue = nil
         let item = fields.remove(at: index)
         fields.insert(item, at: target)
     }
 
     private func submit(startWriting: Bool, scroll: ScrollViewProxy) {
-        dismissKeyboard()
         let cleanedName = trimmedName
         guard !cleanedName.isEmpty else {
             fail("请填写类型名称。", scroll: scroll)
@@ -538,11 +544,11 @@ struct RecordTypeCreatorView: View {
         for (idx, field) in fields.enumerated() {
             let fn = field.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !fn.isEmpty else {
-                fail("请填写第 \(idx + 1) 个字段的名称，或移除空字段。", scroll: scroll)
+                fail("请填写第 \(idx + 1) 个字段的名称，或移除空字段。", fieldID: field.id, scroll: scroll)
                 return
             }
             guard !seenFieldNames.contains(fn) else {
-                fail("字段名称「\(fn)」重复，请修改。", scroll: scroll)
+                fail("字段名称「\(fn)」重复，请修改。", fieldID: field.id, scroll: scroll)
                 return
             }
             seenFieldNames.insert(fn)
@@ -556,8 +562,9 @@ struct RecordTypeCreatorView: View {
             )
         }
 
+        dismissKeyboard()
         busy = true
-        errorText = ""
+        issue = nil
         let finalName = cleanedName
         let finalDesc = trimmedDescription
         let finalIcon = iconKey
@@ -583,8 +590,14 @@ struct RecordTypeCreatorView: View {
         }
     }
 
-    private func fail(_ message: String, scroll: ScrollViewProxy) {
-        errorText = message
-        withAnimation { scroll.scrollTo("creator-top", anchor: .top) }
+    private func fail(_ message: String, fieldID: UUID? = nil, scroll: ScrollViewProxy) {
+        issue = (message, fieldID)
+        if let fieldID {
+            fieldNameFocus = fieldID
+            scroll.scrollTo(fieldID, anchor: .center)
+        } else {
+            dismissKeyboard()
+            withAnimation { scroll.scrollTo("creator-top", anchor: .top) }
+        }
     }
 }

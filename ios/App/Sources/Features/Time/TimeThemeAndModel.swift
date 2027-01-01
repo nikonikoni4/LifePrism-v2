@@ -355,6 +355,14 @@ enum TimeFormatting {
         return String(format: "%02d:%02d", clamped / 60, clamped % 60)
     }
 
+    // Layout scales each day to 24 hours. Labels use local wall time, just like the editor.
+    static func blockClock(fromUtcIso iso: String, clippedHour: Double) -> String {
+        guard clippedHour > 0, clippedHour < 24, let date = DateFormatters.utcMicrosToLocalDate(iso) else {
+            return clockHHMM(minutes: clippedHour * 60)
+        }
+        return clockHHMM(minutes: Double(minutesOfDay(from: date)))
+    }
+
     static func clockHHMMSS(fromUtcIso iso: String) -> String {
         guard let date = DateFormatters.utcMicrosToLocalDate(iso) else { return "" }
         var cal = Calendar(identifier: .gregorian)

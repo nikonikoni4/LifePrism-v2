@@ -9,12 +9,22 @@ struct PageColorScheme: PreferenceKey {
     }
 }
 
+/// Reserve the bottom of the active page for persistent controls.
+struct TopToastPlacement: PreferenceKey {
+    static let defaultValue = false
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 struct RootTabView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var voice: VoiceOverlayController
     @Environment(\.scenePhase) private var scenePhase
     @State private var isKeyboardVisible = false
     @State private var pageScheme: ColorScheme?
+    @State private var prefersTopToast = false
 
     private var palette: LifePrismPalette { store.palette }
 
@@ -27,6 +37,7 @@ struct RootTabView: View {
             }
         }
         .onPreferenceChange(PageColorScheme.self) { pageScheme = $0 }
+        .onPreferenceChange(TopToastPlacement.self) { prefersTopToast = $0 }
         .preferredColorScheme(pageScheme ?? palette.colorScheme)
         .onChange(of: scenePhase) { newPhase in
             if newPhase == .active {
@@ -95,10 +106,11 @@ struct RootTabView: View {
             .background(palette.base.ignoresSafeArea())
 
             if let toast = store.toastMessage, !toast.isEmpty {
+                let atTop = store.isChatRoot || prefersTopToast
                 toastBanner(toast)
-                    .padding(.bottom, store.isChatRoot ? 0 : isKeyboardVisible ? 16 : 64)
-                    .padding(.top, store.isChatRoot ? 64 : 0)
-                    .frame(maxHeight: .infinity, alignment: store.isChatRoot ? .top : .bottom)
+                    .padding(.bottom, atTop ? 0 : isKeyboardVisible ? 16 : 64)
+                    .padding(.top, atTop ? 64 : 0)
+                    .frame(maxHeight: .infinity, alignment: atTop ? .top : .bottom)
                     .allowsHitTesting(false)
                     .transition(.opacity)
                     .zIndex(9)
@@ -135,6 +147,7 @@ struct RootTabView: View {
                 }
         }
         .transformPreference(PageColorScheme.self) { if !isActive { $0 = nil } }
+        .transformPreference(TopToastPlacement.self) { if !isActive { $0 = false } }
         .opacity(isActive ? 1 : 0)
         .allowsHitTesting(isActive)
         .accessibilityHidden(!isActive)

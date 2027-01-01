@@ -580,6 +580,8 @@ struct TimeTimelineView: View {
         let x = areaLeft + CGFloat(pos.lane) * laneW
         let cardW = max(28, laneW - 4)
         let compact = height < 42
+        let startClock = TimeFormatting.blockClock(fromUtcIso: pos.block.startedAt, clippedHour: pos.startHour)
+        let endClock = TimeFormatting.blockClock(fromUtcIso: pos.block.endedAt, clippedHour: pos.endHour)
 
         return Button {
             editorMode = .edit(dateString: selectedDate, block: pos.block)
@@ -608,7 +610,7 @@ struct TimeTimelineView: View {
                         .multilineTextAlignment(.leading)
 
                     if !compact {
-                        Text("\(TimeFormatting.clockHHMM(minutes: pos.startHour * 60))–\(TimeFormatting.clockHHMM(minutes: pos.endHour * 60))")
+                        Text("\(startClock)–\(endClock)")
                             .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                             .foregroundColor(swatch.subColor(isDark: isDark))
                             .lineLimit(1)
@@ -626,7 +628,7 @@ struct TimeTimelineView: View {
         .frame(width: cardW, height: height)
         .offset(x: x, y: top)
         .accessibilityLabel("编辑时段记录 \(pos.block.content)")
-        .accessibilityValue("\(TimeFormatting.clockHHMM(minutes: pos.startHour * 60)) 至 \(TimeFormatting.clockHHMM(minutes: pos.endHour * 60))")
+        .accessibilityValue("\(startClock) 至 \(endClock)")
     }
 
     // MARK: - Computer Activity Layer (Thumbnail & Detail)

@@ -156,10 +156,10 @@ struct SyncAndPairingView: View {
                         if store.isPairing { ProgressView().tint(palette.onBrand) }
                         Text(store.isPairing ? "正在配对…" : "扫码配对")
                     }
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.headline)
                     .foregroundStyle(palette.onBrand)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 50)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.brand))
                 }
                 .buttonStyle(.plain)
@@ -179,7 +179,7 @@ struct SyncAndPairingView: View {
                     .fill(statusDotColor)
                     .frame(width: 8, height: 8)
                 Text(statusTitle)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(statusTextColor)
                 Spacer(minLength: 8)
                 if let lastAt = store.lastSyncAt {
@@ -201,10 +201,10 @@ struct SyncAndPairingView: View {
                         if store.isSyncing { ProgressView().tint(palette.onBrand) }
                         Text(store.isSyncing ? "正在同步…" : "立即同步")
                     }
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.headline)
                     .foregroundStyle(palette.onBrand)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, minHeight: 50)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.brand))
                 }
                 .buttonStyle(.plain)
@@ -215,10 +215,11 @@ struct SyncAndPairingView: View {
                         store.cancelActiveSync()
                     } label: {
                         Text("取消同步")
-                            .font(.system(size: 14.5, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.danger)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 44)
+                            .padding(.vertical, 6)
+                            .frame(minHeight: 44)
                             .background(
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                                     .fill(palette.danger.opacity(0.1))
@@ -391,7 +392,7 @@ struct SyncAndPairingView: View {
                         }
                     } label: {
                         Text("从剪贴板粘贴配对信息")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.brand)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 11)
@@ -459,12 +460,13 @@ struct SyncAndPairingView: View {
                                 ProgressView().tint(palette.onBrand)
                             } else {
                                 Text("发起配对")
-                                    .font(.system(size: 14.5, weight: .semibold))
+                                    .font(.subheadline.weight(.semibold))
                             }
                             Spacer()
                         }
                         .foregroundStyle(palette.onBrand)
-                        .frame(height: 44)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 44)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.brand))
                     }
                     .buttonStyle(.plain)
@@ -473,7 +475,7 @@ struct SyncAndPairingView: View {
                 .padding(.top, 12)
             }
         }
-        .font(.system(size: 14, weight: .medium))
+        .font(.subheadline.weight(.medium))
         .foregroundStyle(palette.mute)
         .padding(16)
         .background(
@@ -543,7 +545,7 @@ struct SyncAndPairingView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.footnote.weight(.medium))
                     .foregroundStyle(palette.mute)
                 Spacer()
                 if let badgeText {
@@ -593,7 +595,7 @@ struct SyncAndPairingView: View {
             HStack(spacing: 12) {
                 iconBadge(symbol, tint: tint, background: tint == palette.danger ? palette.danger.opacity(0.1) : palette.soft)
                 Text(title)
-                    .font(.system(size: 15.5, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(titleColor ?? palette.ink)
                 Spacer()
                 Image(systemName: "chevron.right")

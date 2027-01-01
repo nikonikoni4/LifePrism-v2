@@ -181,6 +181,48 @@ final class NavigationTests: XCTestCase {
         expectProtectedDraft(app.textViews.firstMatch, close: "取消")
     }
 
+    func testSavedBlockUsesEditorMinutesInTheTimeline() {
+        open("time-timeline")
+        button("新建时段记录").tap()
+        func minute(_ prefix: String) -> String {
+            let slot = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+            XCTAssertTrue(slot.waitForExistence(timeout: 5))
+            return String(slot.label.suffix(5))
+        }
+        let range = "\(minute("开始")) 至 \(minute("结束"))"
+        let input = app.textViews.firstMatch
+        input.tap()
+        input.typeText("987")
+        button("保存").tap()
+        let saved = button("编辑时段记录 987")
+        XCTAssertEqual(saved.value as? String, range)
+    }
+
+    func testRecordFieldErrorKeepsTheInputReachable() {
+        open("records-all")
+        button("新建记录").tap()
+        let create = app.buttons["records.createType"]
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        create.tap()
+        let name = app.textFields["recordType.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.tap()
+        name.typeText("606")
+        let add = button("添加字段")
+        if !add.isHittable { app.swipeUp() }
+        add.tap()
+        button("仅创建").tap()
+        let error = app.staticTexts["请填写第 1 个字段的名称，或移除空字段。"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5) && error.isHittable)
+        let field = app.textFields["recordType.field.0"]
+        XCTAssertTrue(field.isHittable)
+        field.tap()
+        field.typeText("22")
+        XCTAssertTrue(error.waitForNonExistence(timeout: 4))
+        XCTAssertEqual(field.value as? String, "22")
+        XCTAssertEqual(name.value as? String, "606")
+    }
+
     func testTypeDraftCanResumeOrDiscard() {
         open("records-all")
         button("新建记录").tap()
