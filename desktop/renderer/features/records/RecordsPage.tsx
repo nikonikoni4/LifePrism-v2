@@ -199,13 +199,15 @@ function Workspace({
   const ownerIds = useMemo(() => (data?.entries ?? []).map((entry) => entry.id), [data?.entries]);
   const attachments = useOwnerTypeMedia('custom_record', { ownerIds, enabled: !!data });
 
-  const { types, items, counts } = useMemo(() => {
+  const { types, activeTypes, items, counts } = useMemo(() => {
     const counts = new Map<string, number>();
     const items = filterItems(displayItems(data, attachments.data), query, from, to);
     for (const { type } of items) {
       counts.set(type.id, (counts.get(type.id) ?? 0) + 1);
     }
-    return { types: data?.types.filter((t) => t.source_kind === 'manual') ?? [], items, counts };
+    // History, direct links and the manager still need the complete manual schemas.
+    const types = data?.types.filter((t) => t.source_kind === 'manual') ?? [];
+    return { types, activeTypes: types.filter((t) => !t.archived), items, counts };
   }, [data, attachments.data, query, from, to]);
 
   const [requestedId, setRequestedId] = useState(params.entryId);
@@ -244,14 +246,17 @@ function Workspace({
       connectionGen: generation,
       expectedInstanceId: instance,
     });
-    if (command.action === 'delete' && command.collection === 'types' && id === scope) setScope('');
+    if (id === scope && (
+      (command.action === 'delete' && command.collection === 'types') ||
+      (command.action === 'type' && command.data.archived && !selected?.archived)
+    )) setScope('');
     await Promise.all([
       client.invalidateQueries({ queryKey: ['records', instance] }),
       client.invalidateQueries({ queryKey: mediaKeys.ownerType(instance, 'custom_record') }),
     ]);
   };
   const create = () => {
-    const initial = selected ?? types.find((t) => !t.archived);
+    const initial = selected ?? activeTypes[0];
     edit(initial ? { mode: 'entry', initial } : { mode: 'type' });
   };
   const open = (item: Item) => setRequestedId(item.entry.id);
@@ -312,12 +317,12 @@ function Workspace({
         </button>
         <div className="cr-group">
           记录类型
-          <button aria-label="新建类型" onClick={() => edit({ mode: 'type' })}>
+          <button aria-label="新建类型" disabled={!data} onClick={() => edit({ mode: 'type' })}>
             <Plus size={18} />
           </button>
         </div>
         <div className="cr-types">
-          {types.map((t) => (
+          {activeTypes.map((t) => (
             <button
               key={t.id}
               className="cr-item"
@@ -326,14 +331,14 @@ function Workspace({
               onClick={() => setScope(t.id)}
             >
               <Badge type={t} />
-              {t.archived && <small>已归档</small>}
               <small>{counts.get(t.id) ?? 0}</small>
             </button>
           ))}
         </div>
         <button
           className="cr-item cr-manage"
-          onClick={() => edit({ mode: 'type', initial: selected ?? types[0] })}
+          disabled={!data}
+          onClick={() => edit({ mode: 'type', initial: selected ?? activeTypes[0] ?? types[0] })}
         >
           <Settings2 size={18} />
           管理类型
@@ -351,6 +356,7 @@ function Workspace({
               <PanelLeft size={18} />
             </button>
             <h1>{external ? '外部导入 · 只读' : (selected?.name ?? (manual ? '手动记录' : '全部记录'))}</h1>
+            {selected?.archived && <small>已归档</small>}
             <small>{filtered.length} 条</small>
             <label className="cr-tool cr-search">
               <Search size={17} />
@@ -391,14 +397,15 @@ function Workspace({
                 />
               )}
             </div>
-            {!external && (
-              <button
-                className="cr-tool cr-primary"
-                onClick={create}
-                disabled={!data || selected?.archived}
-              >
+            {selected?.archived ? (
+              <button className="cr-tool" onClick={() => setScope('')}>
+                <Layers size={17} />
+                返回全部记录
+              </button>
+            ) : !external && (
+              <button className="cr-tool cr-primary" onClick={create} disabled={!data}>
                 <Plus size={19} />
-                {types.some((t) => !t.archived) ? '新建记录' : '新建类型'}
+                {activeTypes.length ? '新建记录' : '新建类型'}
               </button>
             )}
           </header>
@@ -486,7 +493,16 @@ function Workspace({
         </div>
       </main>
       {editor?.mode === 'type' && (
-        <TypeManager types={types} change={change} close={close} initial={editor.initial} />
+        <TypeManager
+          types={types}
+          change={change}
+          close={close}
+          initial={editor.initial}
+          viewRecords={(id) => {
+            setScope(id);
+            close();
+          }}
+        />
       )}
       {editor?.mode === 'entry' && (
         <EntryEditor

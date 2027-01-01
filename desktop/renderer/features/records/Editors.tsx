@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, ArrowDown, ClipboardPaste, Paperclip, Plus, X, Trash2 } from 'lucide-react';
+import {
+  Archive, ArchiveRestore, ArrowUp, ArrowDown, ArrowUpRight, ClipboardPaste, Paperclip, X, Trash2,
+} from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import type { RecordTypeDto, RecordFieldDto, MediaAttachmentDto } from '@bridge/types';
+import type { RecordTypeDto, MediaAttachmentDto } from '@bridge/types';
 import {
   MediaDropOverlay,
   MediaStrip,
@@ -13,11 +15,12 @@ import { valuesApi } from '@renderer/features/values';
 import { commitmentsApi } from '@renderer/features/commitments';
 import { dateTimeLocalInputToIso } from '@renderer/shared/time';
 import { RecordText } from './RecordText';
-import { icons } from './Views';
+import { MoreActions, TypeAppearance, TypeFields, TypeList } from './TypeControls';
 import { errorText, localTime, type Change, type Item } from './model';
 
 function Dialog({
   title,
+  className = '',
   close,
   busy,
   error,
@@ -27,6 +30,7 @@ function Dialog({
   children,
 }: {
   title: string;
+  className?: string;
   close: () => void;
   busy: boolean;
   error: string;
@@ -45,7 +49,7 @@ function Dialog({
   return (
     <dialog
       ref={ref}
-      className="cr-dialog"
+      className={`cr-dialog ${className}`}
       aria-label={title}
       onCancel={(e) => {
         e.preventDefault();
@@ -95,7 +99,8 @@ export function TypeManager({
   change,
   close,
   initial,
-}: Props & { initial?: RecordTypeDto }) {
+  viewRecords,
+}: Props & { initial?: RecordTypeDto; viewRecords: (id: string) => void }) {
   const [draft, setDraft] = useState(() => initial ?? newType(types.length));
   const [error, fail] = useState('');
   const [busy, wait] = useState(false);
@@ -105,23 +110,30 @@ export function TypeManager({
     setDraft({ ...draft, ...changes });
     mark(true);
   };
-  function setField(i: number, changes: Partial<RecordFieldDto>) {
-    patch({ fields: draft.fields.map((f, n) => (n === i ? { ...f, ...changes } : f)) });
-  }
-  function move(i: number, delta: number) {
-    const fields = [...draft.fields];
-    fields.splice(i + delta, 0, ...fields.splice(i, 1));
-    patch({ fields });
-  }
   const discard = () => !dirty || window.confirm('放弃未保存的类型修改？');
-  async function save(remove: boolean) {
-    if (remove && !window.confirm('删除「' + draft.name + '」？有历史记录的类型请改用归档。'))
-      return;
+  const cancel = () => {
+    if (discard()) close();
+  };
+  function selectType(next?: RecordTypeDto) {
+    if ((next?.id ?? '') === (previous?.id ?? '') || !discard()) return;
+    setDraft(next ?? newType(types.length));
+    mark(false);
+    fail('');
+  }
+  async function save(action: 'save' | 'archive' | 'restore' | 'delete') {
+    const remove = action === 'delete';
+    if (remove && !window.confirm(`删除「${previous?.name}」？有历史记录的类型请改用归档。`)) return;
+    if (action === 'archive' || (action === 'restore' && dirty)) {
+      const verb = action === 'archive' ? '归档' : '恢复';
+      const prompt = `${dirty ? '保存修改并' : ''}${verb}「${draft.name}」？`;
+      if (!window.confirm(prompt + (action === 'archive' ? '\n归档后，侧栏将隐藏该类型，历史记录仍可查看。' : ''))) return;
+    }
     wait(true);
     fail('');
     try {
       const { id, sync_seq, source_kind: _source, ...data } = draft;
       if (!remove) {
+        if (action === 'archive' || action === 'restore') data.archived = action === 'archive';
         const used = new Set(previous?.fields.map((f) => f.field_key));
         data.fields = data.fields.map((f) => {
           if (previous?.fields.some((p) => p.field_key === f.field_key)) return f;
@@ -163,194 +175,71 @@ export function TypeManager({
   }
   return (
     <Dialog
+      className="cr-type-dialog"
       title={draft.sync_seq ? '管理类型' : '新建类型'}
       busy={busy}
       error={error}
-      close={() => {
-        if (discard()) close();
-      }}
+      close={cancel}
     >
-      <div className="cr-row">
-        <select
-          aria-label="选择要管理的类型"
-          value={draft.sync_seq ? draft.id : ''}
-          onChange={(e) => {
-            if (discard()) {
-              setDraft(types.find((t) => t.id === e.target.value) ?? newType(types.length));
-              mark(false);
-              fail('');
-            }
-          }}
-        >
-          <option value="">＋ 新建类型</option>
-          {types.map((t) => (
-            <option key={t.id} value={t.id}>
-              {t.name}
-              {t.archived ? '（已归档）' : ''}
-            </option>
-          ))}
-        </select>
-        <label className="cr-check">
+      <div className="cr-type-workspace">
+        <TypeList types={types} current={previous} select={selectType} />
+        <div className="cr-type-form" key={draft.id}>
+          <div className="cr-type-name">
+            <label htmlFor="cr-type-name">类型名称</label>
+            {draft.archived && (
+              <>
+                <small>已归档，历史记录已保留</small>
+                <button onClick={() => { if (discard()) viewRecords(draft.id); }}>
+                  查看记录 <ArrowUpRight size={16} />
+                </button>
+              </>
+            )}
+          </div>
           <input
-            type="checkbox"
-            checked={draft.archived}
-            onChange={(e) => patch({ archived: e.target.checked })}
-          />
-          归档
-        </label>
-      </div>
-      <div className="cr-row">
-        <label>
-          类型名称
-          <input
+            id="cr-type-name"
+            autoFocus={!draft.sync_seq}
             placeholder="例如 阅读"
             maxLength={60}
             value={draft.name}
             onChange={(e) => patch({ name: e.target.value })}
           />
-        </label>
-        <label style={{ maxWidth: 110 }}>
-          排序
           <input
-            type="number"
-            min="0"
-            step="1"
-            value={draft.sort_order}
-            onChange={(e) => patch({ sort_order: Number(e.target.value) })}
+            aria-label="简短说明"
+            placeholder="简短说明（可选）"
+            maxLength={500}
+            value={draft.description}
+            onChange={(e) => patch({ description: e.target.value })}
           />
-        </label>
-        <label style={{ maxWidth: 72 }}>
-          强调色
-          <input
-            type="color"
-            value={draft.color}
-            onChange={(e) => patch({ color: e.target.value })}
+          <TypeFields
+            fields={draft.fields}
+            saved={previous?.fields ?? []}
+            change={(fields) => patch({ fields })}
           />
-        </label>
+          <TypeAppearance draft={draft} patch={patch} />
+        </div>
       </div>
-      <div className="cr-row cr-icons">
-        {Object.entries(icons).map(([name, Icon]) => (
-          <button
-            key={name}
-            aria-label={name}
-            aria-pressed={draft.icon === name}
-            onClick={() => patch({ icon: name })}
-            style={{ color: draft.color }}
-          >
-            <Icon size={20} />
-          </button>
-        ))}
-      </div>
-      <input
-        placeholder="简短说明（可选）"
-        maxLength={500}
-        value={draft.description}
-        onChange={(e) => patch({ description: e.target.value })}
-      />
-      <div className="cr-row">
-        <h3>自定义字段</h3>
-        <button
-          className="cr-tool"
-          onClick={() =>
-            patch({
-              fields: [
-                ...draft.fields,
-                {
-                  field_key: 'field_' + crypto.randomUUID().replaceAll('-', ''),
-                  display_name: '',
-                  kind: 'text',
-                  unit: '',
-                  active: true,
-                  highlight: false,
-                },
-              ],
-            })
-          }
-        >
-          <Plus size={16} />
-          添加字段
-        </button>
-      </div>
-      {draft.fields.map((field, i) => {
-        const locked = previous?.fields.find((f) => f.field_key === field.field_key);
-        return (
-          <div className="cr-row cr-field" key={field.field_key}>
-            <input
-              aria-label="字段名称"
-              placeholder="字段名称"
-              value={field.display_name}
-              maxLength={60}
-              disabled={!field.active}
-              onChange={(e) => setField(i, { display_name: e.target.value })}
-            />
-            <select
-              aria-label="字段类型"
-              value={field.kind}
-              disabled={!!locked}
-              onChange={(e) =>
-                setField(i, { kind: e.target.value as RecordFieldDto['kind'], unit: '' })
-              }
-            >
-              <option value="text">文本</option>
-              <option value="integer">整数</option>
-              <option value="float">浮点数</option>
-            </select>
-            <input
-              placeholder="单位"
-              aria-label="单位"
-              disabled={field.kind === 'text' || !field.active}
-              maxLength={20}
-              value={field.unit}
-              onChange={(e) => setField(i, { unit: e.target.value })}
-            />
-            <label className="cr-check">
-              <input
-                type="checkbox"
-                disabled={!field.active}
-                checked={field.highlight}
-                onChange={(e) => setField(i, { highlight: e.target.checked })}
-              />
-              重点
-            </label>
-            <button disabled={!i} onClick={() => move(i, -1)} title="上移">
-              <ArrowUp size={16} />
-            </button>
+      <footer className="cr-type-footer">
+        {previous && (
+          <>
             <button
-              disabled={i === draft.fields.length - 1}
-              onClick={() => move(i, 1)}
-              title="下移"
+              className="cr-type-status"
+              onClick={() => void save(draft.archived ? 'restore' : 'archive')}
             >
-              <ArrowDown size={16} />
+              {draft.archived ? <ArchiveRestore size={17} /> : <Archive size={17} />}
+              {draft.archived ? '恢复类型' : '归档类型'}
             </button>
-            {locked ? (
-              <button
-                disabled={!locked.active}
-                onClick={() => setField(i, { active: !field.active, highlight: false })}
-              >
-                {!locked.active ? '已停用' : field.active ? '停用' : '撤销'}
+            <MoreActions label="更多" showLabel>
+              <button className="cr-danger" onClick={() => void save('delete')}>
+                <Trash2 size={16} /> 删除类型
               </button>
-            ) : (
-              <button
-                title="移除字段"
-                onClick={() => patch({ fields: draft.fields.filter((f) => f !== field) })}
-              >
-                <X size={16} />
-              </button>
-            )}
-          </div>
-        );
-      })}
-      <small>可留空。最多高亮两个字段。保存后字段类型固定，停用后历史值仍可查看。</small>
-      <div className="cr-actions">
-        {!!draft.sync_seq && (
-          <button className="cr-danger" onClick={() => void save(true)}>
-            删除类型
-          </button>
+            </MoreActions>
+          </>
         )}
-        <button className="cr-tool cr-primary" onClick={() => void save(false)}>
-          保存类型
+        <button className="cr-tool cr-type-cancel" onClick={cancel}>取消</button>
+        <button className="cr-tool cr-primary" onClick={() => void save('save')}>
+          {busy ? '保存中…' : '保存'}
         </button>
-      </div>
+      </footer>
     </Dialog>
   );
 }

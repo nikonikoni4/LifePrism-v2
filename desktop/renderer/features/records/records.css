@@ -95,8 +95,7 @@
   background: #eae0d9;
   font-weight: 600;
 }
-.cr-item:hover,
-.cr-icons button:hover {
+.cr-item:hover {
   background: #252a2310;
 }
 .cr-item small:last-child,
@@ -497,9 +496,6 @@
   padding-bottom: 20px;
   margin-bottom: -20px;
 }
-.cr-dialog .cr-field button {
-  min-height: 24px;
-}
 .cr-table {
   container-type: inline-size;
   max-height: calc(100vh - 235px);
@@ -888,16 +884,6 @@
   font-size: 14px;
   color: #60625d;
 }
-.cr-dialog .cr-check {
-  flex: none;
-  display: flex;
-  align-items: center;
-  flex-direction: row;
-  white-space: nowrap;
-}
-.cr-dialog input[type='checkbox'] {
-  accent-color: var(--accent);
-}
 .cr-root :is(.cr-popup, .cr-dialog, .cr-plot) :is(input:not([type='checkbox'], [type='range']), select, .cr-text > textarea) {
   min-width: 0;
   width: 100%;
@@ -908,39 +894,9 @@
   color: var(--ink);
   font-size: 14px;
 }
-.cr-dialog input[type='color'] {
-  height: 41px;
-}
 .cr-dialog textarea {
   line-height: 1.8;
   resize: vertical;
-}
-.cr-icons {
-  justify-content: flex-start;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.cr-icons button {
-  padding: 9px;
-  border: 1px solid transparent;
-  border-radius: 10px;
-}
-.cr-icons [aria-pressed='true'] {
-  border-color: currentColor;
-  background: white;
-}
-.cr-field {
-  gap: 10px;
-  font-size: 13px;
-}
-.cr-field button {
-  flex: none;
-}
-.cr-field input:nth-child(3) {
-  max-width: 82px;
-}
-.cr-field select {
-  max-width: 98px;
 }
 @media (max-width: 1160px) {
   .cr-sidebar {
@@ -999,7 +955,6 @@
     font-size: 16px;
     margin: 24px 0;
   }
-  .cr-field,
   .cr-row,
   .cr-tabs {
     flex-wrap: wrap;

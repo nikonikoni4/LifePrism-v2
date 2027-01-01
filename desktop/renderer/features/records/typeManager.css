@@ -1,0 +1,382 @@
+.cr-dialog.cr-type-dialog {
+  --panel-x: clamp(18px, 2.5vw, 32px);
+  --panel-y: clamp(14px, 2.8vh, 24px);
+  --green: #356653;
+  width: min(1000px, 95vw);
+  height: min(626px, 92vh);
+  max-height: 92vh;
+  padding: 0;
+  overflow: hidden;
+  flex-direction: column;
+}
+.cr-type-dialog[open] {
+  display: flex;
+}
+.cr-type-dialog .cr-heading {
+  position: static;
+  border-bottom: 1px solid var(--line);
+  padding: 0 var(--panel-x);
+  min-height: clamp(56px, 10vh, 78px);
+}
+.cr-type-dialog .cr-heading button,
+.cr-type-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-width: 32px;
+  min-height: 32px;
+  border-radius: 7px;
+}
+.cr-type-dialog .cr-error {
+  position: static;
+  margin: 0;
+  padding-inline: var(--panel-x);
+  border-radius: 0;
+  max-height: 20vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.cr-dialog.cr-type-dialog > fieldset {
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+.cr-type-workspace {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 26% minmax(0, 1fr);
+}
+.cr-type-list,
+.cr-type-form {
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--panel-y) var(--panel-x);
+}
+.cr-type-list {
+  display: flex;
+  flex-direction: column;
+  background: #f0f0eb;
+  padding-inline: clamp(12px, 1.8vw, 22px);
+  border-right: 1px solid var(--line);
+}
+.cr-type-list button {
+  flex: none;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+  padding: 0 12px;
+  min-height: 42px;
+  border-radius: 9px;
+}
+.cr-type-list .cr-tool {
+  justify-content: flex-start;
+  border-color: #d6d6ce;
+  color: var(--ink);
+}
+.cr-type-list h3,
+.cr-type-list > small {
+  display: block;
+  padding-left: 10px;
+  color: #64665f;
+  font-size: 14px;
+  margin: 20px 0 7px;
+}
+.cr-type-options {
+  min-height: 45px;
+  overflow-y: auto;
+}
+.cr-type-list .cr-type-option:focus-visible {
+  outline-offset: -2px;
+}
+.cr-type-list > small {
+  font-size: 13px;
+  margin-top: 10px;
+}
+.cr-type-option {
+  margin-top: 3px;
+  color: #52564f;
+}
+.cr-type-option .cr-badge {
+  gap: 12px;
+  font: inherit;
+}
+.cr-type-option .cr-badge span {
+  color: var(--ink);
+}
+.cr-type-option > span:not(.cr-badge) {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.cr-type-list button[aria-pressed='true'] {
+  background: #e9dcd3;
+  font-weight: 600;
+  color: var(--ink);
+}
+.cr-type-list .cr-type-archive {
+  margin-top: 17px;
+  min-height: 51px;
+  padding-top: 9px;
+  border-top: 1px solid #dcded5;
+  border-radius: 0;
+  font-size: 14px;
+  color: #61645d;
+  gap: 8px;
+  padding-left: 7px;
+}
+.cr-type-dialog button:not(.cr-tool, :disabled, [aria-pressed='true']):hover,
+.cr-type-more:has(+ :popover-open) {
+  background: #252a230d;
+}
+.cr-type-name,
+.cr-type-name button,
+.cr-type-footer,
+.cr-type-status,
+.cr-type-appearance summary,
+.cr-type-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.cr-type-form {
+  padding-top: 0;
+}
+.cr-type-name {
+  padding-top: var(--panel-y);
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.cr-type-dialog .cr-type-name label {
+  flex: 1 0 auto;
+  color: var(--ink);
+  font-weight: 500;
+  font-size: 15px;
+}
+.cr-type-name button {
+  gap: 2px;
+  color: var(--green);
+  font-size: 14px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+.cr-type-form #cr-type-name {
+  font-size: 16px;
+  margin-bottom: 16px;
+}
+.cr-type-fields {
+  margin: var(--panel-y) 0;
+}
+.cr-type-fields h3 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.cr-type-fields .cr-tool {
+  height: 35px;
+  padding-inline: 12px;
+  gap: 6px;
+  border-radius: 8px;
+}
+.cr-type-fields p {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 12px;
+  line-height: 1.6;
+}
+.cr-type-fields table {
+  margin-top: 12px;
+  width: 100%;
+  table-layout: fixed;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: clip;
+  background: #fffefa;
+  text-align: left;
+  font-size: 14px;
+}
+.cr-type-fields th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  height: 37px;
+  padding: 0 14px;
+  background: #efefea;
+  font-weight: 400;
+  color: #62655e;
+}
+.cr-type-fields th:nth-child(2) { width: 20%; }
+.cr-type-fields th:nth-child(3) { width: 23%; }
+.cr-type-fields th:nth-child(4) { width: 66px; }
+.cr-type-fields th:last-child { width: 48px; }
+.cr-type-fields td {
+  padding: 5px;
+  height: 46px;
+  border-top: 1px solid var(--line);
+}
+.cr-type-fields td :is(input, button, select) {
+  scroll-margin-top: 41px;
+}
+.cr-type-fields :is(th, td):nth-child(4),
+.cr-type-fields td:last-child {
+  text-align: center;
+}
+.cr-type-fields td > span {
+  margin-left: 9px;
+  color: var(--muted);
+}
+.cr-root .cr-type-fields td :is(input:not([type='checkbox']), select) {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  text-overflow: ellipsis;
+}
+.cr-root .cr-type-fields td input:not([type='checkbox']):enabled:is(:hover, :focus),
+.cr-root .cr-type-fields td:first-child input:placeholder-shown,
+.cr-root .cr-type-fields td select:enabled {
+  border-color: var(--line);
+  background: white;
+}
+.cr-root .cr-type-fields td select:disabled {
+  appearance: none;
+  opacity: 1;
+}
+.cr-type-fields input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+.cr-field-inactive {
+  background: #f2f2ed;
+}
+.cr-field-undo {
+  font-size: 13px;
+  color: var(--accent);
+}
+.cr-type-menu {
+  position: fixed;
+  inset: auto;
+  position-area: top span-left;
+  position-try-fallbacks: flip-block;
+  margin: 5px 0;
+  border-radius: 10px;
+  padding: 5px;
+  min-width: 126px;
+  border: 1px solid var(--line);
+  background: #fffefa;
+  color: var(--ink);
+  box-shadow: 0 6px 24px #29241c21;
+}
+.cr-type-menu button {
+  font-size: 14px;
+  width: 100%;
+  padding: 8px 11px;
+  border-radius: 6px;
+}
+.cr-type-appearance {
+  border-top: 1px solid var(--line);
+  scroll-margin-bottom: var(--panel-y);
+}
+.cr-type-appearance summary {
+  font-weight: 500;
+  padding: 17px 0;
+  cursor: pointer;
+  list-style: none;
+}
+.cr-type-appearance[open] summary svg {
+  transform: rotate(90deg);
+}
+.cr-type-style {
+  display: grid;
+  grid-template-columns: 1fr 72px 98px;
+  font-size: 14px;
+  gap: 14px;
+  color: #60625d;
+}
+.cr-type-style input {
+  height: 41px;
+}
+.cr-type-style .cr-icons {
+  justify-content: flex-start;
+  gap: 4px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.cr-icons button {
+  padding: 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+}
+.cr-icons [aria-pressed='true'] {
+  border-color: currentColor;
+  background: white;
+}
+.cr-type-footer {
+  border-top: 1px solid var(--line);
+  min-height: clamp(62px, 10.5vh, 78px);
+  padding: 0 var(--panel-x);
+  gap: 14px;
+  color: #52564e;
+  font-size: 14px;
+}
+.cr-type-status {
+  padding: 7px 4px;
+  border-radius: 7px;
+}
+.cr-type-footer .cr-type-more {
+  padding: 0 10px;
+}
+.cr-type-footer .cr-type-more::before {
+  content: '';
+  width: 1px;
+  height: 18px;
+  background: var(--line);
+  margin: 0 11px 0 -11px;
+}
+.cr-type-footer .cr-type-menu {
+  position-area: top span-right;
+}
+.cr-type-footer .cr-type-cancel {
+  margin-left: auto;
+  min-width: 84px;
+}
+.cr-type-footer .cr-primary {
+  min-width: 108px;
+}
+@media (max-width: 850px) {
+  .cr-type-list button {
+    padding-inline: 8px;
+    gap: 8px;
+  }
+  .cr-type-fields th:nth-child(2) { width: 90px; }
+  .cr-type-fields th:nth-child(4) { padding: 0; width: 54px; }
+  .cr-type-fields th:last-child { width: 42px; }
+  .cr-type-style { grid-template-columns: 80px 108px minmax(0, 1fr); }
+  .cr-type-style > div { grid-column: 1 / -1; }
+}
+@media (max-height: 630px) {
+  .cr-dialog.cr-type-dialog { --panel-y: 11px; }
+  .cr-type-form #cr-type-name { margin-bottom: 10px; }
+  .cr-type-fields table { margin-top: 8px; }
+  .cr-type-fields th { height: 33px; }
+  .cr-type-fields td { height: 42px; padding-block: 3px; }
+  .cr-type-appearance summary { padding: 10px 0; }
+}
+@media (max-height: 540px) {
+  .cr-dialog.cr-type-dialog {
+    --panel-y: 9px;
+    height: calc(100vh - 20px);
+    max-height: none;
+  }
+  .cr-type-dialog .cr-heading { min-height: 48px; }
+  .cr-type-footer { min-height: 54px; }
+  .cr-type-list h3 { margin-block: 10px 4px; }
+  .cr-type-list .cr-type-archive { margin-top: 10px; }
+}
