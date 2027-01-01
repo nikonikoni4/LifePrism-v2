@@ -63,6 +63,13 @@ final class NavigationTests: XCTestCase {
         button("新建会话").tap()
         XCTAssertTrue(app.staticTexts["新对话 1"].waitForExistence(timeout: 6))
         button("会话记录").tap()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6) && search.isHittable)
+        search.tap()
+        search.typeText("999")
+        XCTAssertTrue(app.staticTexts["没有匹配的会话"].waitForExistence(timeout: 4))
+        button("清除搜索").tap()
+        search.typeText("12345")
         let first = app.buttons["chat.session.default"]
         XCTAssertTrue(first.waitForExistence(timeout: 6))
         first.tap()

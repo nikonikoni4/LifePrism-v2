@@ -134,7 +134,11 @@ struct ChatSessionsView: View {
                 }
             }
         }
-        .searchable(text: $query, prompt: "搜索会话、草稿或最近的问题")
+        .searchable(
+            text: $query,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "搜索会话、草稿或最近的问题"
+        )
         .navigationTitle("会话记录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
