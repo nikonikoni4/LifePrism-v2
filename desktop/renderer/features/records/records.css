@@ -511,9 +511,6 @@
 .cr-table td {
   overflow-wrap: anywhere;
 }
-.cr-plot svg text {
-  font-variant-numeric: tabular-nums;
-}
 .cr-prose {
   line-height: 1.85;
   color: #4d504a;
@@ -677,15 +674,136 @@
   background: var(--paper);
 }
 .cr-plot {
-  padding: 24px;
-  color: var(--muted);
+  padding: 22px;
   font-size: 14px;
+  color: #555d55;
 }
-.cr-plot svg {
-  width: 100%;
-  margin: 16px 0;
-  fill: var(--muted);
+.cr-plot-options,
+.cr-plot-body figcaption,
+.cr-ends {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.cr-plot-options {
+  color: var(--ink);
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.cr-plot-options select {
+  flex: 1 1 116px;
+}
+.cr-plot-options select:last-child {
+  margin-left: auto;
+  flex: 0 0 130px;
+}
+.cr-plot-body {
+  margin: 16px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.cr-plot-body figcaption {
+  justify-content: space-between;
+}
+.cr-plot-body strong {
+  font-size: 23px;
+  line-height: 1.3;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.cr-plot-body time {
+  color: #555d55;
+}
+.cr-graph {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 14px;
+  margin: 25px 9px 12px 0;
   font-size: 12px;
+  line-height: 18px;
+}
+.cr-ticks {
+  margin: -9px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: space-between;
+}
+.cr-ticks span:only-child {
+  margin: auto 0;
+}
+.cr-curve {
+  position: relative;
+  height: clamp(130px, 23vh, 248px);
+  color: color-mix(in srgb, var(--series-color) 80%, #162d26);
+}
+.cr-curve svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.cr-curve i {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: currentColor;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.cr-curve .cr-current {
+  width: 13px;
+  height: 13px;
+  border: 2px solid white;
+  outline: 2px solid currentColor;
+}
+/* The visible marker and the native range share the same horizontal travel. */
+.cr-curve input[type='range'] {
+  position: absolute;
+  inset: -8px;
+  width: calc(100% + 16px);
+  height: calc(100% + 16px);
+  margin: 0;
+  border: 0;
+  padding: 0;
+  appearance: none;
+  background: transparent;
+  cursor: crosshair;
+}
+.cr-curve input::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  background: transparent;
+}
+.cr-ends {
+  grid-column: 2;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+.cr-ends span:last-child {
+  margin-left: auto;
+}
+@media (max-width: 920px) {
+  .cr-plot {
+    margin-top: 16px;
+    padding: 16px;
+  }
+  .cr-plot-options {
+    gap: 8px;
+  }
+  .cr-plot-options select:last-child {
+    flex-basis: 118px;
+  }
+  .cr-plot-body {
+    margin-top: 12px;
+  }
+  .cr-graph {
+    margin-block: 18px 8px;
+  }
+  .cr-curve {
+    height: 114px;
+  }
 }
 .cr-dialog {
   margin: auto;
@@ -780,7 +898,7 @@
 .cr-dialog input[type='checkbox'] {
   accent-color: var(--accent);
 }
-.cr-root :is(.cr-popup, .cr-dialog, .cr-plot) :is(input:not([type='checkbox']), select, .cr-text > textarea) {
+.cr-root :is(.cr-popup, .cr-dialog, .cr-plot) :is(input:not([type='checkbox'], [type='range']), select, .cr-text > textarea) {
   min-width: 0;
   width: 100%;
   padding: 9px 12px;

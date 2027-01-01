@@ -456,7 +456,7 @@ function Workspace({
             </div>
           ) : !data ? (
             <div className="cr-empty" role="status">正在读取记录…</div>
-          ) : tab === '图表' ? (
+          ) : tab === '图表' && (filtered.length > 0 || !active) ? (
             <>
               <Trends types={viewTypes} items={filtered} external={external} />
               {loadEarlier}
