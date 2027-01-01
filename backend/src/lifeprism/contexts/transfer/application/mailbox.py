@@ -162,10 +162,15 @@ class Mailbox:
             raise TransferError("Expired or future transfer")
         self.store.add(item, "delivered")
 
-    def sync(self, now: int) -> None:
+    def sync(self, now: int, *, dispatch_before: int | None = None) -> None:
         """Run on activation, reconnect and periodic maintenance. Retry cleanup even when idle."""
         self.store.expire(now)
         for key in self.store.ids(now, "pending"):
+            if (
+                dispatch_before is not None
+                and self.store.get(key, now)[0].created_at > dispatch_before
+            ):
+                continue
             self.retry(key, now)
         if self.relay is None:
             return

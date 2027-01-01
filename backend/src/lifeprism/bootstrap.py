@@ -132,6 +132,7 @@ from lifeprism.infra.provider_transfer import ProviderTransfers
 from lifeprism.infra.s3_transfer import S3Transfers
 from lifeprism.infra.sync_requests import SyncRequests
 from lifeprism.infra.sync_revisions import SyncRevisions
+from lifeprism.personal_transfer import PersonalTransfers
 from lifeprism.shared import (
     ClockPort,
     InstanceId,
@@ -494,6 +495,7 @@ class AppContainer:
     pairing_service: PairingService
     device_identity: DeviceIdentityService
     _data_dir_lock: DataDirLock
+    personal_transfers: PersonalTransfers = field(default_factory=PersonalTransfers)
     _mirror_bridge: DiaryMirrorSyncBridge | None = None
     _close_lock: threading.Lock = field(default_factory=threading.Lock)
     _closed: bool = False
@@ -1057,6 +1059,7 @@ class AppContainer:
             if not self._closed:
                 # Only mark closed and release dir lock AFTER db.close() succeeds.
                 self.auto_sync.stop()
+                self.personal_transfers.stop()
                 self.classification.stop()
                 self.db.close()
                 self._data_dir_lock.release()

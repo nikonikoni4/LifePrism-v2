@@ -55,7 +55,7 @@ final class PersonalTransferTests: XCTestCase {
     }
 
     private func assertUnavailable() {
-        XCTAssertTrue(app.staticTexts["文件传输尚未接通"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["请先配对电脑或连接同一个云端。"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["发送"].isEnabled)
         XCTAssertFalse(app.buttons["添加附件"].isEnabled)
         XCTAssertFalse(app.descendants(matching: .any)["transfer.draft"].firstMatch.isEnabled)

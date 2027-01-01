@@ -4,7 +4,7 @@ import hmac
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -26,7 +26,9 @@ from lifeprism.adapters.http.routes_time_blocks import router as time_blocks_rou
 from lifeprism.adapters.http.routes_values import router as values_router
 from lifeprism.adapters.http.schemas import HealthResponse, SyncHostRuntimeInfo
 from lifeprism.bootstrap import AppContainer
+from lifeprism.contexts.transfer.application.mailbox import TransferError
 from lifeprism.infra.preferences import CaptureSettings, CaptureState
+from lifeprism.personal_transfer import TransferCommand
 from lifeprism.s3_service import S3Service
 
 DEFAULT_LOCAL_ALLOWED_HOSTS: tuple[str, ...] = ("127.0.0.1", "localhost", "::1")
@@ -196,6 +198,7 @@ def create_http_app(
             yield
         finally:
             container.auto_sync.stop()
+            container.personal_transfers.stop()
             await agent.close()
 
     app = FastAPI(title="LifePrism Local API", version="2.0.0", lifespan=lifespan)
@@ -237,6 +240,21 @@ def create_http_app(
             mirror_review_count=mirror_health.review_count,
             mirror_errors={str(d): msg for d, msg in mirror_health.errors.items()},
         )
+
+    @app.post("/api/v1/personal-transfer")
+    def personal_transfer(body: TransferCommand, response: Response) -> dict[str, object]:
+        response.headers["Cache-Control"] = "no-store"
+        service = container.personal_transfers
+        if body.op == "enable":
+            service.enable(container, s3)
+            return {}
+        if body.op == "disable":
+            service.stop()
+            return {}
+        try:
+            return service.execute(container, body)
+        except TransferError as exc:
+            raise HTTPException(409, detail=str(exc)) from None
 
     app.include_router(diary_router)
     app.include_router(media_router)

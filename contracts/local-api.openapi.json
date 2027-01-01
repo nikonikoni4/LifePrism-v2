@@ -6315,6 +6315,90 @@
         "title": "TraceSetting",
         "type": "object"
       },
+      "TransferCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "created": {
+            "default": 0,
+            "minimum": 0.0,
+            "title": "Created",
+            "type": "integer"
+          },
+          "data": {
+            "default": "",
+            "maxLength": 524288,
+            "title": "Data",
+            "type": "string"
+          },
+          "digest": {
+            "default": "",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Digest",
+            "type": "string"
+          },
+          "id": {
+            "default": "",
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "text",
+            "enum": [
+              "text",
+              "image",
+              "file"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "maxLength": 255,
+            "title": "Name",
+            "type": "string"
+          },
+          "offset": {
+            "default": 0,
+            "maximum": 8388608.0,
+            "minimum": 0.0,
+            "title": "Offset",
+            "type": "integer"
+          },
+          "op": {
+            "enum": [
+              "enable",
+              "disable",
+              "list",
+              "push",
+              "read",
+              "retry",
+              "pending",
+              "ack"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "thread": {
+            "default": "",
+            "maxLength": 64,
+            "title": "Thread",
+            "type": "string"
+          },
+          "total": {
+            "default": 0,
+            "maximum": 8388608.0,
+            "minimum": 0.0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "op"
+        ],
+        "title": "TransferCommand",
+        "type": "object"
+      },
       "TransferStatus": {
         "additionalProperties": false,
         "properties": {
@@ -10087,6 +10171,46 @@
         "tags": [
           "mood"
         ]
+      }
+    },
+    "/api/v1/personal-transfer": {
+      "post": {
+        "operationId": "personal_transfer_api_v1_personal_transfer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Personal Transfer Api V1 Personal Transfer Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Personal Transfer"
       }
     },
     "/api/v1/settings/agent-monitor": {

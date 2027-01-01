@@ -62,6 +62,12 @@ describe('Real Electron-main <-> Python-FastAPI end-to-end integration', () => {
       expect(await api.settings({ kind: 'host' })).toMatchObject({ enabled: false });
       expect(await api.settings({ kind: 'history' })).toEqual({ events: [] });
       expect(await api.settings({ kind: 'peers' })).toEqual([]);
+      const listTransfers = () => api.settings({ kind: 'personalTransfer', data: { op: 'list' } });
+      await expect(listTransfers()).rejects.toThrow('请先在电脑设置中启用文件传输');
+      await api.setTransferEnabled(true);
+      await expect(listTransfers()).rejects.toThrow('请先配对');
+      await api.setTransferEnabled(false);
+      await expect(listTransfers()).rejects.toThrow('请先在电脑设置中启用文件传输');
       const capture = { enabled: false, interval: 10, idle_seconds: 180 };
       const classification = {
         enabled: false,

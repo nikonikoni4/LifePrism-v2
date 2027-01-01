@@ -10,19 +10,6 @@
   box-shadow: 0 22px 60px #132e3033;
 }
 .tp-dialog::backdrop { background: #14272238; }
-.tp-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  text-align: center;
-  gap: 6px;
-}
-.tp-empty svg { margin-bottom: 12px; color: #29776c; }
-.tp-empty strong { font-size: 18px; }
-.tp-empty p { color: #637069; font-size: 14px; margin: 0; }
 .tp-panel {
   display: flex;
   flex-direction: column;

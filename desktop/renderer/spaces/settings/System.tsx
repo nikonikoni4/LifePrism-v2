@@ -50,7 +50,7 @@ export function General({ shell, update, busy }: ShellProps) {
       <Panel title="文件传输助手">
         <Row
           label="启用文件传输"
-          description="在窗口右侧显示纸飞机。关闭后保留历史和文件。当前版本仅可预览，暂不能收发。"
+          description="点击窗口右侧的纸飞机，与手机互传。优先使用已配对的局域网，离线时通过已授权的云端加密中转。关闭后停止传输，保留本机内容。"
           icon={<Send />}
         >
           <Switch

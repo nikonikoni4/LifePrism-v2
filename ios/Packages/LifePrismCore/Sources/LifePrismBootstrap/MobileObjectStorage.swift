@@ -137,6 +137,15 @@ public actor MobileObjectStorage {
         return value
     }
 
+    func transferClient(vault: String) throws -> S3Client {
+        guard let app = owner, let state = try app.s3StateStore.getState(),
+              state.vaultId == vault, state.initState == .ready, state.remoteHaltReason == nil,
+              !state.readOnlyRestoreOnly, state.handoverFreezeState == .none else { throw invalid }
+        let config = try load()
+        guard try computeBucketFingerprint(config.config()) == state.bucketFingerprint else { throw invalid }
+        return try config.client(capabilities: Self.storedProbe(state))
+    }
+
     public func retirementTicket() throws -> String? {
         guard let state = try owner?.s3StateStore.getState(), state.handoverFreezeState == .frozenForRetirement,
               state.remoteHaltReason == nil else { return nil }

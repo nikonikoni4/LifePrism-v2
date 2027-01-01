@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from lifeprism.contexts.sync.domain.s3_models import (
@@ -75,6 +75,16 @@ class S3TransferRelay:
     _seed: bytes
     _peer_public: bytes
     _rdk: bytes
+    local_id: str | None = None
+    peer_id: str | None = None
+    active: Callable[[], bool] | None = None
+    verified_receipts: dict[str, tuple[str, str]] = field(
+        default_factory=dict[str, tuple[str, str]], compare=False
+    )
+
+    def _check_active(self) -> None:
+        if self.active and not self.active():
+            raise TransferError("已暂停中转。")
 
     def __post_init__(self) -> None:
         with _guard():
@@ -90,12 +100,14 @@ class S3TransferRelay:
 
     def _key(self, item: Cleanup, *, receiving: bool = False) -> str:
         pair = (self._peer, self._local) if receiving else (self._local, self._peer)
-        if (item.sender, item.recipient) != pair:
+        logical = (self.local_id or self._local, self.peer_id or self._peer)
+        if (item.sender, item.recipient) != (logical[::-1] if receiving else logical):
             raise TransferError("无权操作此传输。")
         require_hex32(item.transfer_id, "transfer_id", allow_all_zero=True)
         return self._prefix(*pair) + item.transfer_id + ".lpe"
 
     def _read(self, key: str, signer: str) -> tuple[bytes, str] | None:
+        self._check_active()
         limit = 512 if key.endswith(".ack") else MAX_BYTES + 2048
         obj = self._store.get_object(key, max_bytes=limit)
         if obj is None:
@@ -143,6 +155,7 @@ class S3TransferRelay:
             compress=False,
         )
         try:
+            self._check_active()
             self._store.put_object(key, sealed, if_none_match="*")
         except S3PreconditionFailedError:
             if not self._match(key, self._local, raw):
@@ -156,12 +169,21 @@ class S3TransferRelay:
         # skip an already-accepted file without downloading the body on every refresh.
         return self._digest(raw) + self._digest(etag.encode())
 
-    def _already_received(self, key: str, etag: str) -> bool:
+    def _already_received(self, key: str, etag: str, receipt_etag: str) -> bool:
+        # LIST alone never confirms delivery. Reuse a verified signature only for
+        # the very same message and receipt versions in this active session.
+        if etag and receipt_etag and self.verified_receipts.get(key) == (etag, receipt_etag):
+            return True
         try:
             ack = self._read(key + ".ack", self._local)
         except (TransferError, S3ResponseTooLargeError):
             return False
-        return ack is not None and ack[0][64:] == self._digest(etag.encode())
+        if not ack or ack[0][64:] != self._digest(etag.encode()):
+            return False
+        if len(self.verified_receipts) >= 2048:
+            self.verified_receipts.clear()
+        self.verified_receipts[key] = (etag, ack[1])
+        return True
 
     def publish(self, item: Envelope) -> None:
         with _guard():
@@ -173,14 +195,16 @@ class S3TransferRelay:
         seen: set[str] = set()
         with _guard():
             while True:
+                self._check_active()
                 page = self._store.list_objects(prefix, continuation_token=token)
-                listed = {entry.rel_key for entry in page.objects}
+                listed = {entry.rel_key: entry.etag for entry in page.objects}
                 for entry in page.objects:
                     key = entry.rel_key
                     suffix = key.removeprefix(prefix)
                     if key == suffix or not re.fullmatch(r"[0-9a-f]{32}\.lpe", suffix):
                         continue
-                    if key + ".ack" in listed and self._already_received(key, entry.etag):
+                    tag = listed.get(key + ".ack")
+                    if tag and self._already_received(key, entry.etag, tag):
                         continue
                     try:
                         obj = self._read(key, self._peer)
@@ -189,7 +213,12 @@ class S3TransferRelay:
                     if not obj:
                         continue
                     try:
-                        item = _decode(obj[0], self._peer, self._local, suffix[:-4])
+                        item = _decode(
+                            obj[0],
+                            self.peer_id or self._peer,
+                            self.local_id or self._local,
+                            suffix[:-4],
+                        )
                     except (TransferError, ValidationError):
                         continue
                     if now < item.expires_at:
@@ -230,7 +259,9 @@ class S3TransferRelay:
             if not obj:
                 return
             raw, tag = obj
-            saved = _decode(raw, self._local, self._peer, item.transfer_id)
+            saved = _decode(
+                raw, self.local_id or self._local, self.peer_id or self._peer, item.transfer_id
+            )
             if saved.created_at != item.created_at or now < saved.expires_at:
                 raise TransferError("中转内容的到期时间不符。")
             if isinstance(item, Envelope) and saved != item:
@@ -238,5 +269,7 @@ class S3TransferRelay:
             ack = key + ".ack"
             ack_tag = self._match(ack, self._peer, self._receipt(raw, tag))
             if ack_tag:
+                self._check_active()
                 self._store.delete_if_unchanged(ack, ack_tag)
+            self._check_active()
             self._store.delete_if_unchanged(key, tag)

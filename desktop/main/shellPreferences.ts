@@ -67,6 +67,7 @@ export class ShellPreferences {
     key: ShellKey,
     enabled: boolean,
     backend: BackendProcessManager,
+    applyTransfer?: (enabled: boolean) => Promise<void>,
   ): Promise<ShellOptions> {
     if (this.pending) throw new Error('正在应用设置，请稍后重试');
     if (key === 'autostart') {
@@ -80,6 +81,15 @@ export class ShellPreferences {
     this.pending = true;
     try {
       await this.persist({ ...previous, [key]: enabled });
+      if (key === 'transfer' && applyTransfer && backend.getStatus().state === 'ready') {
+        try {
+          await applyTransfer(enabled);
+        } catch (error) {
+          await this.persist(previous);
+          await applyTransfer(previous.transfer).catch(() => {});
+          throw error;
+        }
+      }
       if (key === 'sync' || key === 'mirror') {
         try {
           const ready = await backend.reconfigure(this.values.sync, this.values.mirror);

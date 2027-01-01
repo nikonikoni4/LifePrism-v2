@@ -76,7 +76,27 @@ const config = z.strictObject({
   default_model: ref,
   classification_model: ref,
 });
+const transferRef = {
+  id: z.string().regex(/^[a-f0-9]{32}$/),
+  thread: z.string().regex(/^[a-f0-9]{64}$/),
+};
+const offset = z.int().min(0).max(8 * 1024 * 1024);
 export const settingsCommand = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('personalTransfer'),
+    data: z.discriminatedUnion('op', [
+      z.strictObject({ op: z.literal('list') }),
+      z.strictObject({ op: z.literal('retry'), ...transferRef }),
+      z.strictObject({ op: z.literal('read'), ...transferRef, offset }),
+      z.strictObject({
+        op: z.literal('push'), ...transferRef, offset,
+        kind: z.enum(['text', 'image', 'file']), name: z.string().max(255),
+        created: z.int().positive(), total: offset.positive(),
+        digest: z.string().regex(/^[a-f0-9]{64}$/),
+        data: z.string().min(1).max(512 * 1024),
+      }),
+    ]),
+  }),
   z.strictObject({ kind: z.literal('models') }),
   z.strictObject({ kind: z.literal('save'), data: z.strictObject({ ...revision, config }) }),
   z.strictObject({
@@ -228,6 +248,7 @@ export type Results = {
   pair: Api['PairingImage'];
   probeSync: SyncProbeResult;
   s3: Api['S3Result'];
+  personalTransfer: unknown;
   requestSync: SyncRequestStatus;
   syncRequestStatus: SyncRequestStatus | null;
   cancelSyncRequest: SyncRequestStatus | null;

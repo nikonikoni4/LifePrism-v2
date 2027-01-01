@@ -194,6 +194,12 @@ final class AppStore: ObservableObject {
     private let storageQueue = DispatchQueue(label: "com.lifeprism.app.storage", qos: .userInitiated)
     private var container: AppContainer?
     var objectStorage: MobileObjectStorage? { container?.objectStorage }
+    var fileTransfers: FileTransferService? {
+        #if targetEnvironment(simulator)
+        if Self.isNavigationTest { return nil }
+        #endif
+        return container?.personalTransfers
+    }
     @Published private(set) var storageStatus: MobileS3Status?
     @Published private(set) var storageStatusUnavailable = false
     @Published private(set) var isSyncingCloud = false

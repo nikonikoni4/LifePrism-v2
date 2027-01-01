@@ -6,6 +6,7 @@ struct RootTabView: View {
     @ObservedObject var store: AppStore
     @ObservedObject var voice: VoiceOverlayController
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(TransferPreference.enabledKey, store: TransferPreference.store) private var transferEnabled = false
     @State private var isKeyboardVisible = false
     @State private var showingInvitation = false
     @State private var showingStorageAlert = false
@@ -21,6 +22,13 @@ struct RootTabView: View {
             }
         }
         .preferredColorScheme(palette.colorScheme)
+        .task(id: transferEnabled && scenePhase == .active) {
+            guard transferEnabled, scenePhase == .active, let service = store.fileTransfers else { return }
+            while !Task.isCancelled {
+                await service.refresh()
+                do { try await Task.sleep(nanoseconds: 4_000_000_000) } catch { break }
+            }
+        }
         .onAppear {
             showingInvitation = store.storageInvitation != nil
             showingStorageAlert = store.storageAlert != nil

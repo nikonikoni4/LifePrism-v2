@@ -1035,6 +1035,16 @@ public final class S3Client: ObjectStorePort, @unchecked Sendable {
         )
     }
 
+    public func deleteTransfer(relKey: String, ifMatch: String) async throws {
+        guard relKey.hasPrefix("transfers/v1/"), !ifMatch.isEmpty, ifMatch != "*" else {
+            throw SyncCoreError.validation(code: "INVALID_TRANSFER", detail: "临时对象无效")
+        }
+        let (data, http) = try await sendSigned(method: "DELETE", fullKey: try config.fullKey(relKey),
+            extraHeaders: ["If-Match": ifMatch], isControlRequest: true, isWrite: true)
+        guard !(200..<300).contains(http.statusCode) else { return }
+        _ = try classifyError(status: http.statusCode, body: data, isWrite: true, returnNilOn404: true)
+    }
+
     public func deleteObject(relKey: String) async throws {
         let fullKey = try config.fullKey(relKey)
         let (data, http) = try await sendSigned(method: "DELETE", fullKey: fullKey, isControlRequest: true, isWrite: true)

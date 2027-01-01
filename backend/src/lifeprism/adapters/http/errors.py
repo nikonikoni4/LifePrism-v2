@@ -117,6 +117,11 @@ def register_domain_error_handlers(app: FastAPI) -> None:
         _request: Request,
         exc: RequestValidationError,
     ) -> JSONResponse:
+        if _request.url.path == "/api/v1/personal-transfer":
+            return JSONResponse(
+                status_code=422,
+                content={"code": "REQUEST_VALIDATION_ERROR", "detail": "传输参数无效。"},
+            )
         if _request.url.path == "/api/v1/chat/send":
             return JSONResponse(
                 status_code=422,

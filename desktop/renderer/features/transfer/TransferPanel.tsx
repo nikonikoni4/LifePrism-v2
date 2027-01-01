@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock, Copy, Download, FileText, Folder, Image, Monitor, Send, Smartphone, X } from 'lucide-react';
 import './transfer.css';
+import { createTransferPort } from './transferPort';
 
 export interface TransferItem {
   id: string;
@@ -16,6 +17,8 @@ export interface TransferItem {
 }
 
 export interface TransferPort {
+  readonly ready?: boolean;
+  readonly notice?: string;
   list(): Promise<TransferItem[]>;
   send(payload: string | File): Promise<void>;
   retry(id: string): Promise<void>;
@@ -38,7 +41,7 @@ function useMounted() {
 
 function useMessages(port: TransferPort, revision: number) {
   const [items, setItems] = useState<TransferItem[]>([]);
-  const [unavailable, setUnavailable] = useState(false);
+  const [unavailable, setUnavailable] = useState('');
   useEffect(() => {
     let active = true;
     let timer: number;
@@ -47,10 +50,18 @@ function useMessages(port: TransferPort, revision: number) {
         const rows = await port.list();
         if (active) {
           setItems(rows.filter(alive).sort((a, b) => a.createdAt - b.createdAt));
-          setUnavailable(false);
+          setUnavailable('');
         }
-      } catch {
-        if (active) setUnavailable(true);
+      } catch (error) {
+        if (active) {
+          const message = error instanceof Error ? error.message : '';
+          const paired = message.includes('请先配对');
+          const changed = message.includes('设备已切换');
+          if (changed || paired) setItems([]);
+          setUnavailable(changed ? '设备已切换，请重新打开传输助手。' : paired
+            ? '请先配对一台手机，或确认云端只关联一台手机。'
+            : '暂时无法更新，正在重试。请确认已开启文件传输。');
+        }
       }
       if (active) timer = window.setTimeout(refresh, 3000);
     }
@@ -124,9 +135,10 @@ function Attachment({ item, port, onError }: {
   </div>;
 }
 
-type PanelProps = { port?: TransferPort; onClose?: () => void };
+type PanelProps = { port: TransferPort; onClose?: () => void };
 
 export function TransferDialog({ port, onClose }: { port?: TransferPort; onClose: () => void }) {
+  const [session] = useState(createTransferPort);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const node = dialog.current!;
@@ -141,7 +153,7 @@ export function TransferDialog({ port, onClose }: { port?: TransferPort; onClose
     onClose={e => { if (!e.currentTarget.open) onClose(); }}
     onClick={e => { if (e.target === e.currentTarget) e.currentTarget.close(); }}
   >
-    <TransferPanel port={port} onClose={() => dialog.current?.close()} />
+    <TransferPanel port={port ?? session} onClose={() => dialog.current?.close()} />
   </dialog>;
 }
 
@@ -154,27 +166,11 @@ export function TransferPanel({ port, onClose }: PanelProps) {
   }
   const header = <header>
     <span><Send size={22} /></span>
-    <div><strong>文件传输助手</strong><small>{port ? '此电脑 · 我的 iPhone' : '本机预览'}</small></div>
-    {port && <small><Clock size={15} />7 天后自动清理</small>}
+    <div><strong>文件传输助手</strong><small>此电脑 · 我的 iPhone</small></div>
+    <small><Clock size={15} />7 天后自动清理</small>
     {onClose && <button type="button" aria-label="关闭文件传输助手" title="关闭" onClick={onClose}><X size={20} /></button>}
   </header>;
 
-  // No port means no file pickers, reads, background polling or simulated receipts.
-  if (!port) return <section className="tp-panel" aria-label="文件传输助手" data-media-paste-ignore="true">
-    {header}
-    <div className="tp-empty">
-      <Send size={40} strokeWidth={1.5} />
-      <strong>传输通道尚未接入</strong>
-      <p>当前版本暂不能收发文字、图片或文件。</p>
-    </div>
-    <footer>
-      <div>
-        <button type="button" disabled aria-label="添加图片"><Image size={21}/></button>
-        <button type="button" disabled aria-label="添加文件"><Folder size={21}/></button>
-        <button type="button" className="tp-send" disabled>发送 <Send size={16}/></button>
-      </div>
-    </footer>
-  </section>;
   return <TransferSession key={session.key} port={port} header={header} />;
 }
 
@@ -184,7 +180,8 @@ function TransferSession({ port, header }: { port: TransferPort; header: React.R
   const { items, unavailable } = useMessages(port, revision);
   const [text, setText] = useState('');
   const [files, setFiles] = useState<File[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [sending, setBusy] = useState(false);
+  const busy = sending || Boolean(unavailable) || port.ready === false;
   const [error, setError] = useState('');
   const stream = useRef<HTMLDivElement>(null);
   const photos = useRef<HTMLInputElement>(null);
@@ -252,7 +249,7 @@ function TransferSession({ port, header }: { port: TransferPort; header: React.R
       if (e.clipboardData.files.length) { e.preventDefault(); e.stopPropagation(); add(e.clipboardData.files); }
     }}>
     {header}
-    {(error || unavailable) && <div role="alert">{error || '暂时无法更新，正在重试。'}</div>}
+    {(error || unavailable || port.notice) && <div role="alert">{unavailable || error || port.notice}</div>}
     <div className="tp-stream" ref={stream} role="log" aria-label="互传消息">
       {!items.length && !unavailable && <p>在这里发送文字、图片或文件</p>}
       {items.map((m, i) => {

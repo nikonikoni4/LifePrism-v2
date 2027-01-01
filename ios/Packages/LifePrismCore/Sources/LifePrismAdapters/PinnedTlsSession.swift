@@ -622,6 +622,21 @@ public final class HttpSyncClient: SyncTransportProtocol, @unchecked Sendable {
 
     enum ProviderAction: String { case pending, claim, decline, confirm }
 
+    public func personalTransfer(_ body: Data) async throws -> Data {
+        guard body.count <= 600_000 else {
+            throw SyncCoreError.validation(code: "TRANSFER_TOO_LARGE", detail: "分片过大")
+        }
+        let request = try buildRequest(path: "sync/v1/personal-transfer", method: "POST",
+            additionalHeaders: ["Cache-Control": "no-store"], contentType: "application/json", body: body)
+        let (data, response) = try await performPinnedRequest(session: session, delegate: delegate,
+            request: request, maxResponseBytes: 600_000)
+        guard response.statusCode == 200 else {
+            throw SyncCoreError.network(statusCode: response.statusCode, code: "TRANSFER_DENIED",
+                                        detail: "请检查配对和电脑上的文件传输开关")
+        }
+        return data
+    }
+
     /// This route is deliberately outside SyncTransportProtocol and the background sync engine.
     public enum S3TransferAction: String, Sendable { case create, pending, claim, confirm, decline }
 

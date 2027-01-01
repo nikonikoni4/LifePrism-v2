@@ -24,6 +24,7 @@ struct TransferEntry: View {
     }
 
     let palette: LifePrismPalette
+    let store: AppStore
     @AppStorage(TransferPreference.enabledKey, store: TransferPreference.store) private var enabled = false
     @State private var presentation: Presentation?
     #if targetEnvironment(simulator)
@@ -49,10 +50,10 @@ struct TransferEntry: View {
                     TransferPreview(thread: thread)
                         .preferredColorScheme(thread.isNight ? .dark : .light)
                 } else {
-                    unavailable
+                    TransferConversation(palette: palette, service: store.fileTransfers)
                 }
                 #else
-                unavailable
+                TransferConversation(palette: palette, service: store.fileTransfers)
                 #endif
             }
         }
@@ -69,48 +70,6 @@ struct TransferEntry: View {
         #endif
     }
 
-    // The preference enables the entry point. It never grants a network capability.
-    private var unavailable: some View {
-        VStack(spacing: 0) {
-            TransferHeader(palette: palette)
-            VStack(spacing: 10) {
-                Image(systemName: "paperplane")
-                    .font(.system(size: 34, weight: .light))
-                    .foregroundStyle(palette.brand)
-                Text("文件传输尚未接通").font(.headline)
-                Text("当前版本暂时无法收发消息和文件。")
-                    .font(.subheadline).foregroundStyle(palette.mute)
-            }
-            .multilineTextAlignment(.center)
-            .padding(.horizontal, 24)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            HStack(spacing: 6) {
-                Button {} label: {
-                    Image(systemName: "plus.circle").font(.system(size: 26))
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("添加附件")
-                TextField("输入消息", text: .constant(""))
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .background(palette.base, in: RoundedRectangle(cornerRadius: 19))
-                    .accessibilityIdentifier("transfer.draft")
-                Button {} label: {
-                    Image(systemName: "arrow.up.circle.fill").font(.system(size: 36))
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("发送")
-            }
-            .disabled(true)
-            .foregroundStyle(palette.mute.opacity(0.42))
-            .padding(.horizontal, 8).padding(.vertical, 9)
-            .background(palette.nav.ignoresSafeArea(edges: .bottom))
-            .overlay(alignment: .top) { Divider() }
-        }
-        .foregroundStyle(palette.text)
-        .background(palette.base.ignoresSafeArea())
-        .preferredColorScheme(palette.colorScheme)
-    }
 }
 
 struct TransferHeader: View {

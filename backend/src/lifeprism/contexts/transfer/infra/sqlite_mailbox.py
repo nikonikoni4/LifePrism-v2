@@ -15,15 +15,33 @@ from lifeprism.contexts.transfer.application.mailbox import (
     TransferError,
     validate_pair,
 )
-from lifeprism.infra.config import guard_not_real_user_data
+from lifeprism.infra.config import Settings, guard_not_real_user_data
 
 
 class SqliteMailbox:
-    def __init__(self, directory: Path, local: str, peer: str) -> None:
+    @classmethod
+    def for_app(cls, settings: Settings, local: str, peer: str) -> SqliteMailbox:
+        folder = settings.paths.data_dir / "personal-transfers"
+        if folder.resolve().parent != settings.paths.data_dir.resolve() or folder.is_symlink():
+            raise TransferError("传输目录无效")
+        folder.mkdir(exist_ok=True)
+        return cls(folder, local, peer, settings=settings)
+
+    def __init__(
+        self, directory: Path, local: str, peer: str, *, settings: Settings | None = None
+    ) -> None:
         validate_pair(local, peer)
         self.local = local
         self.peer = peer
-        path = guard_not_real_user_data(directory / f"transfer-{local}-{peer}.sqlite3")
+        path = directory / f"transfer-{local}-{peer}.sqlite3"
+        if path.is_symlink() or path.resolve().parent != directory.resolve():
+            raise TransferError("传输文件无效")
+        if (
+            not settings
+            or not settings.allow_real_user_data
+            or directory != settings.paths.data_dir / "personal-transfers"
+        ):
+            path = guard_not_real_user_data(path)
         self._db = sqlite3.connect(path)
         # Configure before the first table. Expiring temporary files must reclaim disk space.
         self._db.execute("PRAGMA auto_vacuum=FULL")
@@ -41,6 +59,38 @@ class SqliteMailbox:
 
     def close(self) -> None:
         self._db.close()
+
+    def summaries(self, now: int) -> list[dict[str, object]]:
+        rows = self._db.execute(
+            """SELECT id,sender,created,kind,name,length(payload),status,
+        CASE WHEN kind='text' THEN CAST(payload AS TEXT) ELSE '' END FROM messages
+        WHERE created>? ORDER BY created,rowid""",
+            (now - LIFETIME,),
+        )
+        return [
+            dict(
+                id=k,
+                mine=sender == self.local,
+                kind=kind,
+                name=name,
+                text=text,
+                size=size,
+                status=status,
+                createdAt=created,
+                expiresAt=created + LIFETIME,
+            )
+            for k, sender, created, kind, name, size, status, text in rows
+        ]
+
+    def outgoing(self, now: int) -> list[str]:
+        return [
+            row[0]
+            for row in self._db.execute(
+                """SELECT id FROM messages WHERE
+        sender=? AND created>? AND status IN ('pending','sent','failed') ORDER BY created,rowid""",
+                (self.local, now - LIFETIME),
+            )
+        ]
 
     @contextmanager
     def _write(self) -> Generator[None]:

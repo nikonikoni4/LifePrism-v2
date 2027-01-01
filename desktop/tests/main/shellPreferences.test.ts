@@ -14,6 +14,23 @@ vi.mock('node:fs', async (load) => {
   return { ...fs, renameSync: vi.fn(fs.renameSync) };
 });
 
+it('rolls back a failed opt-in and stops the worker on disable', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lifeprism-switch-'));
+  assertNotRealUserDataPath(dir, 'transfer preferences');
+  try {
+    const prefs = new ShellPreferences(dir, false);
+    const backend = { getStatus: () => ({ state: 'ready' }) } as BackendProcessManager;
+    const change = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined);
+    await expect(prefs.update('transfer', true, backend, change)).rejects.toThrow('offline');
+    expect(new ShellPreferences(dir, false).flags.transfer).toBe(false);
+    await prefs.update('transfer', true, backend, change);
+    await prefs.update('transfer', false, backend, change);
+    expect(change.mock.calls).toEqual([[true], [false], [true], [false]]);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('keeps personal transfer opt-in across restarts without restarting sync or removing history', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lifeprism-transfer-prefs-'));
   assertNotRealUserDataPath(dir, 'transfer preferences test');

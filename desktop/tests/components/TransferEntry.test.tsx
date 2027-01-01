@@ -45,6 +45,7 @@ beforeEach(() => {
   saved.transfer = false;
   request.mockImplementation(async (raw: SettingsCommand) => {
     const command = settingsCommand.parse(raw);
+    if (command.kind === 'personalTransfer' && command.data.op === 'list') throw new Error('请先配对一台手机。');
     if (command.kind === 'setShell' && command.key === 'transfer') saved.transfer = command.enabled;
     else if (command.kind !== 'shell') throw new Error('unexpected request');
     return { ...saved };
@@ -83,7 +84,7 @@ it('only exposes the floating entry after a successful opt-in and shows no fake 
   expect(within(screen.getByTestId('module-dock')).queryByLabelText(/传输/)).toBeNull();
   fireEvent.click(entry()!);
   const panel = within(dialog()!);
-  expect(panel.getByText('传输通道尚未接入')).toBeVisible();
+  expect(await panel.findByText(/请先配对一台手机/)).toBeVisible();
   expect(panel.getByRole('button', { name: '添加文件' })).toBeDisabled();
   expect(panel.getByRole('button', { name: '发送' })).toBeDisabled();
   expect(panel.queryByRole('article')).toBeNull();

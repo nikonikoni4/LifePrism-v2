@@ -383,6 +383,21 @@ export class LocalApiClient {
     };
   }
 
+  private transferChanges = Promise.resolve();
+
+  setTransferEnabled(enabled: boolean): Promise<void> {
+    const change = this.transferChanges.then(async () => {
+      const conn = this.requireConnection();
+      const result = await this.requestJson(conn, 'POST', '/api/v1/personal-transfer', {
+        op: enabled ? 'enable' : 'disable',
+      });
+      this.verifyStillSameConnection(conn);
+      if (result.status !== 200) throw new Error('未能切换文件传输，请重试。');
+    });
+    this.transferChanges = change.catch(() => {});
+    return change;
+  }
+
   async settings(
     cmd: Exclude<
       import('@bridge/settings').SettingsCommand,
@@ -411,6 +426,7 @@ export class LocalApiClient {
       network: ['POST', 'sync/refresh-network'],
       peers: ['GET', 'sync/pairing/peers'],
       s3: ['POST', 'sync/s3'],
+      personalTransfer: ['POST', 'personal-transfer'],
       requestSync: ['POST', 'sync/requests'],
       syncRequestStatus: ['GET', 'sync/requests/current'],
       cancelSyncRequest: ['POST', 'sync/requests/cancel'],

@@ -126,7 +126,7 @@ struct HomeView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                TransferEntry(palette: palette)
+                TransferEntry(palette: palette, store: store)
                 Button {
                     showingEditSheet = true
                 } label: {

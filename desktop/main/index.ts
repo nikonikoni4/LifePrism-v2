@@ -118,6 +118,9 @@ function createTrayIcon(): Electron.NativeImage {
 }
 
 function broadcastBackendStatus(status: BackendStatusDto): void {
+  if (status.state === 'ready' && preferences.flags.transfer) {
+    void apiClient.setTransferEnabled(true).catch(() => console.warn('文件传输启动失败'));
+  }
   for (const meta of windowsByWebContentsId.values()) {
     if (!meta.window.isDestroyed()) {
       meta.window.webContents.send(IPC_EVENTS.BACKEND_STATUS_CHANGED, status);

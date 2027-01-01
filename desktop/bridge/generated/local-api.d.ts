@@ -710,6 +710,23 @@ export interface paths {
         patch: operations["update_mood_word_api_v1_mood_words__word_id__patch"];
         trace?: never;
     };
+    "/api/v1/personal-transfer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Personal Transfer */
+        post: operations["personal_transfer_api_v1_personal_transfer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/agent-monitor": {
         parameters: {
             query?: never;
@@ -4175,6 +4192,60 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /** TransferCommand */
+        TransferCommand: {
+            /**
+             * Created
+             * @default 0
+             */
+            created: number;
+            /**
+             * Data
+             * @default
+             */
+            data: string;
+            /**
+             * Digest
+             * @default
+             */
+            digest: string;
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Kind
+             * @default text
+             * @enum {string}
+             */
+            kind: "text" | "image" | "file";
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "enable" | "disable" | "list" | "push" | "read" | "retry" | "pending" | "ack";
+            /**
+             * Thread
+             * @default
+             */
+            thread: string;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
         /** TransferStatus */
         TransferStatus: {
             /** Grant Id */
@@ -6300,6 +6371,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MoodWordResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    personal_transfer_api_v1_personal_transfer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransferCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
                 };
             };
             /** @description Validation Error */

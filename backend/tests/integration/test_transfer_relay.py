@@ -68,6 +68,9 @@ def test_encrypted_retry_and_bound_receipt() -> None:
     store.get_calls.clear()
     assert not list(receiver.inbox(_ITEM.created_at + 1))
     assert all(call[0] != key for call in store.get_calls)
+    store.get_calls.clear()
+    assert not list(receiver.inbox(_ITEM.created_at + 2))
+    assert not store.get_calls
     impostor = replace(_ITEM, payload=b"reused id")
     with pytest.raises(TransferError):
         sender.publish(impostor)

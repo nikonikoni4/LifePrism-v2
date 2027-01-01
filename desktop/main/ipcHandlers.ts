@@ -216,7 +216,13 @@ export function registerIpcHandlers(deps: {
       if (!deps.preferences.read().developer) throw new Error('请先开启开发者模式');
       return sessionTrace(backend.getDataDir(), cmd, (file) => shell.showItemInFolder(file));
     }
-    if (cmd.kind === 'setShell') return deps.preferences.update(cmd.key, cmd.enabled, backend);
+    if (cmd.kind === 'setShell') {
+      return deps.preferences.update(cmd.key, cmd.enabled, backend, enabled =>
+        apiClient.setTransferEnabled(enabled));
+    }
+    if (cmd.kind === 'personalTransfer' && !deps.preferences.flags.transfer) {
+      throw new Error('请先启用文件传输。');
+    }
     if (cmd.kind === 'probeSync') {
       const [host, peers] = await Promise.all([
         apiClient.settings({ kind: 'network' }) as Promise<Results['network']>,

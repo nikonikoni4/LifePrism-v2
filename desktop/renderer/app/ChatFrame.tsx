@@ -107,7 +107,7 @@ export function ChatFrame({ children, chatInstance, onVisit, transferEnabled, tr
           } : undefined}
         />
         {transferEnabled && transferOpen && (
-          <TransferDialog port={transferPort} onClose={() => setTransferOpen(false)} />
+          <TransferDialog key={chatInstance} port={transferPort} onClose={() => setTransferOpen(false)} />
         )}
       </div>
       {overlay && (

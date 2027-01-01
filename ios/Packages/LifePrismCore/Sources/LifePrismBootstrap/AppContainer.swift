@@ -36,6 +36,7 @@ public final class AppContainer: @unchecked Sendable {
     public let s3Crypto: S3CryptoAdapter
     public let safetyBackup: S3SafetyBackup
     public lazy var objectStorage = MobileObjectStorage(container: self)
+    public lazy var personalTransfers = FileTransferService(owner: self)
 
     public let diary: DiaryService
     public let media: MediaService

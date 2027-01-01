@@ -49,6 +49,7 @@ from lifeprism.contexts.sync.domain import (
     SYNC_SESSION_HEADER,
     PairedPeer,
 )
+from lifeprism.contexts.transfer.application.mailbox import TransferError
 from lifeprism.infra.provider_transfer import (
     GrantRef,
     ProviderDelivery,
@@ -62,6 +63,7 @@ from lifeprism.infra.sync_requests import (
     SyncRequestStatus,
     SyncRequestWaitResponse,
 )
+from lifeprism.personal_transfer import TransferCommand
 from lifeprism.shared import (
     ClockPort,
     ConflictError,
@@ -485,7 +487,11 @@ def create_sync_app(
                 "code": "REQUEST_VALIDATION_ERROR",
                 "detail": "Invalid transfer request"
                 if _request.url.path.startswith(
-                    ("/sync/v1/provider-transfers/", "/sync/v1/s3-config-transfers/")
+                    (
+                        "/sync/v1/provider-transfers/",
+                        "/sync/v1/s3-config-transfers/",
+                        "/sync/v1/personal-transfer",
+                    )
                 )
                 else exc.errors(),
             },
@@ -599,6 +605,22 @@ def create_sync_app(
         body: GrantRef, peer: TransferPeerDep, app_container: ContainerDep
     ) -> TransferStatus:
         return app_container.provider_transfers.finish(peer, body, "imported")
+
+    @app.post("/sync/v1/personal-transfer")
+    def exchange_personal(
+        body: TransferCommand, peer: TransferPeerDep, app_container: ContainerDep
+    ) -> dict[str, object]:
+        paired = next(
+            (p for p in app_container.pairing_service.list_peers() if p.peer_id == peer), None
+        )
+        if not paired:
+            raise _SyncHttpError(403, "Unauthorized", code="TRANSFER_DENIED")
+        try:
+            return app_container.personal_transfers.execute(
+                app_container, body, remote=str(paired.peer_instance_id)
+            )
+        except TransferError:
+            raise _SyncHttpError(409, "Transfer unavailable", code="TRANSFER_UNAVAILABLE") from None
 
     @app.get("/sync/v1/hello", response_model=SyncHelloWire)
     def sync_hello(
