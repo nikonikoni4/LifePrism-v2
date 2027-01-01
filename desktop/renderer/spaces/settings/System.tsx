@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Power, PanelsTopLeft, FolderOpen, RefreshCw, Server, Monitor } from 'lucide-react';
-import type { Capture, ShellOptions } from '@bridge/settings';
+import { Power, PanelsTopLeft, FolderOpen, RefreshCw, Send, Server, Monitor } from 'lucide-react';
+import type { Capture, ShellKey, ShellOptions } from '@bridge/settings';
 import { ClassificationPanel } from './ClassificationPanel';
 import { useReconcileAllDiaryMirror } from '@renderer/features/diary';
 import { backendAdapter } from '@renderer/platform/backendAdapter';
@@ -11,7 +11,7 @@ import { Panel, Row, Switch, Load, useSettings, message } from './parts';
 
 export type ShellProps = {
   shell: ShellOptions;
-  update: (key: 'tray' | 'autostart' | 'sync' | 'mirror' | 'developer', v: boolean) => void;
+  update: (key: ShellKey, v: boolean) => void;
   busy: boolean;
 };
 export function General({ shell, update, busy }: ShellProps) {
@@ -44,6 +44,20 @@ export function General({ shell, update, busy }: ShellProps) {
             disabled={busy}
             value={shell.tray}
             onChange={(v) => update('tray', v)}
+          />
+        </Row>
+      </Panel>
+      <Panel title="文件传输助手">
+        <Row
+          label="启用文件传输"
+          description="在窗口右侧显示纸飞机。关闭后保留历史和文件。当前版本仅可预览，暂不能收发。"
+          icon={<Send />}
+        >
+          <Switch
+            label="启用文件传输"
+            disabled={busy}
+            value={shell.transfer}
+            onChange={(v) => update('transfer', v)}
           />
         </Row>
       </Panel>

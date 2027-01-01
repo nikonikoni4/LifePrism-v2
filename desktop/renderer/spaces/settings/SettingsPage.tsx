@@ -16,16 +16,16 @@ import {
 } from 'lucide-react';
 import type { PageComponentProps } from '@renderer/shared/navigation';
 import { useBackendStatusStore } from '@renderer/platform/backendStore';
-import { requestSettings } from '@renderer/platform/settingsAdapter';
+import { useShellOptions } from '@renderer/platform/useShellOptions';
 import { Providers } from './Providers';
 import { DeveloperCenter } from './DeveloperCenter';
 import { General, Storage, Activity as Capture, Diagnostics, type ShellProps } from './System';
 import { Sync } from './Sync';
-import { Load, message, useSettings } from './parts';
+import { Load, message } from './parts';
 import './settings.css';
 
 const tabs = {
-  general: ['通用', SlidersHorizontal, '设置启动与关闭行为。', '系统', '托盘 开机自启'],
+  general: ['通用', SlidersHorizontal, '管理启动、托盘和可选功能。', '系统', '托盘 开机自启 启用文件传输助手 纸飞机'],
   sync: ['设备与同步', RefreshCw, '', '系统', '配对 局域网 二维码'],
   storage: [
     '存储与媒体',
@@ -71,7 +71,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
   const input = useRef<HTMLInputElement>(null),
     main = useRef<HTMLElement>(null);
   const status = useBackendStatusStore((s) => s.status);
-  const shell = useSettings('shell');
+  const shell = useShellOptions();
   const [title, Icon, description] = tabs[tab];
   useEffect(() => {
     if (params.classificationRun) setTab('developer');
@@ -113,8 +113,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
     fail('');
     lock(true);
     try {
-      await requestSettings({ kind: 'setShell', key, enabled });
-      await shell.refetch();
+      await shell.update(key, enabled);
     } catch (e) {
       fail(message(e));
     } finally {
@@ -211,7 +210,7 @@ export const SettingsPage: FC<PageComponentProps<'settings.home'>> = ({ params, 
           </div>
         </div>
       </aside>
-      <main ref={main}>
+      <main ref={main} data-tab={tab}>
         <div className="page">
           {tab !== 'providers' && tab !== 'sync' && tab !== 'developer' && (
             <header>

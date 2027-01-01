@@ -198,6 +198,7 @@ function mountSync(
       <Sync
         shell={{
           developer: false,
+          transfer: false,
           tray: true,
           sync: true,
           mirror: false,

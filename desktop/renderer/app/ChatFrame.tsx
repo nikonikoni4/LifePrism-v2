@@ -1,17 +1,25 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Send } from 'lucide-react';
 import { ChatLauncher, ChatPanel, type ChatView } from '@renderer/features/chat';
+import { TransferDialog, type TransferPort } from '@renderer/features/transfer';
 import { ModuleDock, type ModuleDockProps } from './ModuleDock';
 import type { NavTarget } from '@renderer/shared/navigation';
 
 type Props = Omit<ModuleDockProps, 'onOpenChat'> & {
   chatInstance: number;
+  transferEnabled?: boolean;
+  transferPort?: TransferPort;
   onVisit?: (target: NavTarget) => boolean;
   children: ReactNode;
 };
 
 // Opening chat leaves the page mounted. Only an explicit record link navigates.
-export function ChatFrame({ children, chatInstance, onVisit, ...dock }: Props) {
+export function ChatFrame({ children, chatInstance, onVisit, transferEnabled, transferPort, ...dock }: Props) {
   const [view, setView] = useState<ChatView>('closed');
+  const [transferOpen, setTransferOpen] = useState(false);
+  useEffect(() => {
+    if (!transferEnabled) setTransferOpen(false);
+  }, [transferEnabled]);
   const [width, setWidth] = useState(390);
   const [botName, setBotName] = useState('小屿');
   const [viewport, setViewport] = useState(window.innerWidth);
@@ -87,7 +95,20 @@ export function ChatFrame({ children, chatInstance, onVisit, ...dock }: Props) {
         <div ref={page} className="flex min-h-0 flex-1 flex-col">
           {children}
         </div>
-        <ChatLauncher ref={launcher} hidden={view !== 'closed'} botName={botName} onOpen={() => changeView('side')} />
+        <ChatLauncher
+          ref={launcher}
+          hidden={view !== 'closed'}
+          botName={botName}
+          onOpen={() => changeView('side')}
+          companion={transferEnabled ? {
+            label: '打开文件传输助手',
+            icon: <Send size={22} />,
+            onOpen: () => setTransferOpen(true),
+          } : undefined}
+        />
+        {transferEnabled && transferOpen && (
+          <TransferDialog port={transferPort} onClose={() => setTransferOpen(false)} />
+        )}
       </div>
       {overlay && (
         <div className="fixed inset-0 z-[60] bg-slate-950/20" onClick={() => changeView('closed')} />
