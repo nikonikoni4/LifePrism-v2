@@ -122,16 +122,10 @@
 .chat-panel[data-view="full"] {
   inset: 0;
   max-width: none;
-  padding-top: 44px;
   flex-direction: row;
   border: none;
   box-shadow: none;
   font-size: 15px;
-}
-
-.chat-panel[data-view="full"] > nav {
-  position: absolute;
-  inset: 0 0 auto;
 }
 
 /* Left sidebar (full mode) */

@@ -86,7 +86,7 @@ describe('Computer activity', () => {
     act(ready);
     await waitFor(() => expect(requestActivity).toHaveBeenCalledWith({ kind: 'categories' }));
   });
-  it('offers the collection settings from empty activity screens without three blank summaries', async () => {
+  it('keeps the timeline controls on empty days and only offers collection settings in the overview', async () => {
     ready();
     vi.mocked(requestActivity).mockImplementation(async (cmd) =>
       cmd.kind === 'categories' ? [] : { items: [], total: 0 },
@@ -94,15 +94,15 @@ describe('Computer activity', () => {
     const pushTarget = vi.fn();
     show(pushTarget);
     const target = { targetId: 'settings.home', params: { activitySettings: true } };
-    fireEvent.click(await screen.findByRole('button', { name: '活动采集设置' }));
-    expect(pushTarget).toHaveBeenCalledWith(target);
+    expect(await screen.findByRole('group', { name: '活动时段' })).toBeVisible();
+    expect(screen.queryByRole('button', { name: '活动采集设置' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '概览' }));
     await screen.findByText('当天暂无活动记录');
     expect(screen.queryByText('暂无数据')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('30 天活动趋势')).not.toBeInTheDocument();
     expect(screen.queryByTitle(/尚未到来/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '活动采集设置' }));
-    expect(pushTarget).toHaveBeenCalledTimes(2);
+    expect(pushTarget).toHaveBeenCalledTimes(1);
     expect(pushTarget).toHaveBeenLastCalledWith(target);
     fireEvent.click(screen.getByLabelText('前一天'));
     expect(screen.queryByRole('button', { name: '活动采集设置' })).not.toBeInTheDocument();
@@ -149,15 +149,16 @@ describe('Computer activity', () => {
     fireEvent.click(screen.getByLabelText('前一天'));
     expect(day.value).toBe(shiftDay(today, -1));
     go('时间线');
-    await screen.findByText('当天暂无电脑活动');
-    expect(screen.getByRole('button', { name: '添加时段' })).toBeEnabled();
-    expect(screen.queryByRole('group', { name: '活动时段' })).not.toBeInTheDocument();
-    expect(screen.queryByText('缩略图')).not.toBeInTheDocument();
+    expect(await screen.findByRole('group', { name: '活动时段' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '缩略图' })).toHaveAttribute('aria-pressed', 'true');
     const date = screen.getByLabelText('时间线日期') as HTMLInputElement;
     const previous = date.value;
     fireEvent.click(screen.getByRole('button', { name: '前一天' }));
     expect(date.value).not.toBe(previous);
-    fireEvent.click(await screen.findByRole('button', { name: '回到今天' }));
+    expect(await screen.findByRole('group', { name: '活动时段' })).toBeVisible();
+    expect(screen.getByRole('button', { name: '活动明细' })).toBeEnabled();
+    expect(screen.queryByText('当天暂无电脑活动')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '后一天' }));
     expect(date.value).toBe(previous);
   });
 
@@ -290,6 +291,52 @@ describe('Computer activity', () => {
       '2026-12-16': { total: 600, 'cat-work': 600, 'sub-work': 600 },
       '2026-12-17': { total: 1800, 'cat-work': 1200, 'sub-work': 1200 },
     });
+  });
+
+  it('keeps the inspector open across view changes until explicitly closed', async () => {
+    ready();
+    const start = new Date();
+    start.setHours(11, 0, 0, 0);
+    const item = {
+      id: 'row', app: 'Code', title: 'Test', category_id: 'work',
+      subcategory_id: null, app_description: null, started_at: start.toISOString(),
+      ended_at: new Date(start.getTime() + 1200000).toISOString(),
+    };
+    vi.mocked(requestActivity).mockImplementation(async (cmd) =>
+      cmd.kind === 'categories'
+        ? [{ id: 'work', name: '工作', parent_id: null, color: '#3344aa', enabled: true }]
+        : { items: [item], total: 1 },
+    );
+    show();
+    const click = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const inspector = () => screen.queryByRole('region', { name: '所选活动详情' });
+    const hour = await screen.findByRole('button', { name: /11:00.*12:00.*工作.*20分钟/ });
+    expect(inspector()).toBeNull();
+    fireEvent.click(hour);
+    const panel = screen.getByRole('region', { name: '所选活动详情' });
+    await within(panel).findByText('时段内的活动分布');
+    click('活动明细');
+    expect(inspector()).toBe(panel);
+    expect(within(panel).getByText('时段概览')).toBeVisible();
+    click('缩略图');
+    expect(screen.getByRole('button', { name: /11:00.*12:00.*工作/ })).toHaveAttribute('aria-pressed', 'true');
+    click('关闭时段概览');
+    expect(inspector()).toBeNull();
+    click('活动明细');
+    expect(inspector()).toBeNull();
+    click('Code Test 11:00:00');
+    click('缩略图');
+    expect(inspector()).toBe(panel);
+    expect(within(panel).getByRole('heading', { name: 'Test' })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('缩略图时间间隔'), { target: { value: '2' } });
+    click('活动明细');
+    fireEvent.change(screen.getByLabelText('忽略短于多少分钟的活动'), { target: { value: '30' } });
+    expect(within(panel).getByRole('heading', { name: 'Test' })).toBeVisible();
+    click('前一天');
+    expect(inspector()).toBe(panel);
+    expect(within(panel).queryByRole('heading', { name: 'Test' })).toBeNull();
+    click('关闭活动详情');
+    expect(inspector()).toBeNull();
   });
 
   it('requires confirmation, keeps failed deletes visible, refreshes totals and removes only one matching window', async () => {
@@ -439,8 +486,11 @@ describe('Computer activity', () => {
     expect(event).toHaveAttribute('aria-pressed', 'true');
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
     try {
-      fireEvent.click(screen.getByRole('button', { name: '关闭活动详情' }));
       fireEvent.click(screen.getByRole('button', { name: '缩略图' }));
+      expect(confirm).not.toHaveBeenCalled();
+      expect(category).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(screen.getByRole('button', { name: /11:00.*12:00.*工作/ }));
+      fireEvent.click(screen.getByRole('button', { name: '关闭活动详情' }));
       fireEvent.click(screen.getByRole('button', { name: '前一天' }));
       fireEvent.click(screen.getByRole('button', { name: '概览' }));
       expect(window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }))).toBe(false);

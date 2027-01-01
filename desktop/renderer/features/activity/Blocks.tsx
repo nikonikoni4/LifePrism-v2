@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { formatLocalClock } from '@renderer/shared/time';
 import type { ActivityLogItem, TimelineBlockStats } from './timelineModel';
 import { formatDuration } from './data';
@@ -79,22 +79,106 @@ const CategoryBlock: React.FC<CategoryBlockProps> = ({
   duration,
   isLast = false,
 }) => {
-  const details = `${name} · ${formatDuration(duration)} · ${percentage.toFixed(1)}%`;
+  const [showTooltip, setShowTooltip] = useState(false);
+
+  const showText = percentage > 15;
+
+  const showSimpleText = percentage > 10 && percentage <= 15;
+
   return (
     <span
-      className="activity-segment relative h-full overflow-hidden rounded-md"
-      title={details}
+      className="relative group/block"
       style={{
-        width: `calc(${percentage}% - 2px)`,
-        marginRight: isLast ? 0 : 2,
-        background: `linear-gradient(135deg, color-mix(in srgb, ${color} 78%, white), ${color})`,
+        width: `calc(${percentage}% - 2px)`, // 减去间隙
+        marginRight: isLast ? '0' : '2px', // 色块间隙
       }}
+      onMouseEnter={() => setShowTooltip(true)}
+      onMouseLeave={() => setShowTooltip(false)}
     >
-      <span className="activity-segment-label">
-        <strong>{name}</strong>
-        <span>{formatDuration(duration)}</span>
-        <span>{percentage.toFixed(0)}%</span>
+      {/* 色块本体 */}
+      <span
+        className="block h-full rounded-md overflow-hidden transition-all duration-200
+                           group-hover/block:scale-[1.02] group-hover/block:shadow-lg
+                           group-hover/block:z-10 relative"
+        style={{
+          background: `linear-gradient(135deg, ${color} 0%, ${adjustBrightness(color, -15)} 100%)`,
+          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.2), inset 0 -1px 0 rgba(0,0,0,0.1)`,
+        }}
+      >
+        {/* 玻璃质感高光层 */}
+        <span
+          className="absolute inset-0 opacity-30 pointer-events-none"
+          style={{
+            background: 'linear-gradient(180deg, rgba(255,255,255,0.4) 0%, transparent 50%)',
+          }}
+        />
+
+        {/* 文字内容 */}
+        <span className="h-full flex items-center justify-center">
+          {showText && (
+            <span className="min-w-0 px-2 text-center leading-tight text-white">
+              <span
+                className="block font-bold truncate text-[10px]"
+                style={{
+                  textShadow: '0 1px 3px rgba(0,0,0,0.5), 0 0 8px rgba(0,0,0,0.3)',
+                }}
+              >
+                {name}
+              </span>
+              <span
+                className="block text-[9px] opacity-90 font-medium"
+                style={{
+                  textShadow: '0 1px 2px rgba(0,0,0,0.4)',
+                }}
+              >
+                {formatDuration(duration)}
+              </span>
+              <span
+                className="block text-[8px] opacity-75"
+                style={{
+                  textShadow: '0 1px 2px rgba(0,0,0,0.3)',
+                }}
+              >
+                {percentage.toFixed(0)}%
+              </span>
+            </span>
+          )}
+          {showSimpleText && (
+            <span
+              className="text-[9px] font-bold text-white truncate px-1"
+              style={{
+                textShadow: '0 1px 3px rgba(0,0,0,0.5)',
+              }}
+            >
+              {name}
+            </span>
+          )}
+        </span>
       </span>
+
+      {/* Tooltip */}
+      {showTooltip && (
+        <span
+          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 z-50
+                                pointer-events-none animate-fade-in"
+        >
+          <span
+            className="block bg-slate-900/95 backdrop-blur-sm text-white text-xs
+                                    rounded-lg px-3 py-2 shadow-xl whitespace-nowrap
+                                    border border-white/10"
+          >
+            <span className="block font-bold text-sm">{name}</span>
+            <span className="block text-slate-300 mt-0.5">
+              {formatDuration(duration)} · {percentage.toFixed(1)}%
+            </span>
+            {/* 小三角 */}
+            <span
+              className="absolute top-full left-1/2 -translate-x-1/2
+                                        border-4 border-transparent border-t-slate-900/95"
+            />
+          </span>
+        </span>
+      )}
     </span>
   );
 };
@@ -161,7 +245,7 @@ export const ThumbnailBlock: React.FC<ThumbnailBlockProps> = ({
       <span className="absolute bottom-0 left-0 right-0 h-px bg-gradient-to-r from-transparent via-gray-200 to-transparent" />
 
       {/* 横向堆叠条容器 */}
-      <span className="absolute inset-x-2 flex items-stretch" style={{ insetBlock: Math.min(8, height * 0.07) }}>
+      <span className="absolute inset-2 flex items-stretch">
         {/* Top N 分类 */}
         {topCategories.map((cat, index) => (
           <CategoryBlock

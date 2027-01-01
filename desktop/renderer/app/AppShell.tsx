@@ -139,7 +139,6 @@ export const AppShell: React.FC = () => {
   return (
     <ChatFrame
       chatInstance={chatInstance}
-      floating={activeVisit.target.targetId === 'mindspace.values' || activeVisit.target.targetId === 'mindspace.commitments'}
       onVisit={(target) => {
         const allowed = window.dispatchEvent(new Event('lifeprism-before-navigation', { cancelable: true }));
         if (allowed) pushTarget(target);

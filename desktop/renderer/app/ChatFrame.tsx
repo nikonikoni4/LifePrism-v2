@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { PanelRightOpen } from 'lucide-react';
 import { ChatLauncher, ChatPanel, type ChatView } from '@renderer/features/chat';
 import { ModuleDock, type ModuleDockProps } from './ModuleDock';
 import type { NavTarget } from '@renderer/shared/navigation';
 
-type Props = Omit<ModuleDockProps, 'onOpenChat' | 'sideLauncher'> & {
+type Props = Omit<ModuleDockProps, 'onOpenChat'> & {
   chatInstance: number;
   onVisit?: (target: NavTarget) => boolean;
   children: ReactNode;
@@ -70,20 +69,6 @@ export function ChatFrame({ children, chatInstance, onVisit, ...dock }: Props) {
   const navigation = (
     <ModuleDock
       entries={dock.entries}
-      sideLauncher={!dock.floating && view === 'closed' && (
-        <button
-          ref={launcher}
-          type="button"
-          aria-label="打开聊天侧栏"
-          aria-keyshortcuts="Control+J"
-          title={`和${botName}聊聊 · 打开侧栏 (Ctrl + J)`}
-          onClick={() => changeView('side')}
-          className="grid h-8 w-8 shrink-0 cursor-pointer place-items-center rounded-lg hover:bg-slate-400/15 focus-visible:outline-2 focus-visible:outline-blue-500"
-        >
-          <PanelRightOpen size={16} />
-        </button>
-      )}
-      floating={view !== 'full' && dock.floating}
       activeSpace={view === 'full' ? 'chat' : dock.activeSpace}
       onOpenChat={() => {
         if (view !== 'full') changeView('full');
@@ -99,12 +84,14 @@ export function ChatFrame({ children, chatInstance, onVisit, ...dock }: Props) {
     <div className="relative flex h-screen w-screen overflow-hidden">
       <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden" inert={modal}>
         {view !== 'full' && navigation}
-        <div ref={page} className="flex min-h-0 flex-1 flex-col">
+        <div
+          ref={page}
+          data-chat-launcher={view === 'closed' ? 'visible' : undefined}
+          className="flex min-h-0 flex-1 flex-col"
+        >
           {children}
         </div>
-        {dock.floating && (
-          <ChatLauncher ref={launcher} hidden={view !== 'closed'} botName={botName} onOpen={() => changeView('side')} />
-        )}
+        <ChatLauncher ref={launcher} hidden={view !== 'closed'} botName={botName} onOpen={() => changeView('side')} />
       </div>
       {overlay && (
         <div className="fixed inset-0 z-[60] bg-slate-950/20" onClick={() => changeView('closed')} />

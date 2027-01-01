@@ -280,8 +280,9 @@ describe('Window-wide chat', () => {
     expect(dock.closest('[inert]')).toBeNull();
     expect(screen.getByRole('dialog')).toContainElement(dock);
     expect(screen.getByTestId('dock-item-chat')).toHaveAttribute('aria-current', 'page');
-    expect(dock).toBeVisible();
-    expect(within(dock).getByText('设置')).toBeVisible();
+    expect(dock).toHaveClass('pointer-events-none');
+    fireEvent.focus(screen.getByRole('button', { name: '展开顶部导航 Dock' }));
+    expect(dock).toHaveClass('pointer-events-auto');
     select.mockReturnValueOnce(false);
     fireEvent.click(screen.getByTestId('dock-item-settings'));
     expect(select).toHaveBeenCalledWith('settings');
@@ -297,11 +298,17 @@ describe('Window-wide chat', () => {
 
   it('shares one draft across both entry points and page changes without pushing a navigation visit', () => {
     const { select, changePage } = mount();
-    expect(screen.getByTestId('module-dock')).toContainElement(screen.getByLabelText('打开聊天侧栏'));
+    const dock = screen.getByTestId('module-dock');
+    expect(dock).toHaveClass('pointer-events-none');
+    expect(dock).not.toContainElement(screen.getByLabelText('打开聊天侧栏'));
+    expect(screen.getByLabelText('打开聊天侧栏')).toHaveClass('chat-launcher');
     expect(screen.getByLabelText('打开聊天侧栏')).toHaveAttribute('aria-keyshortcuts', 'Control+J');
     const diary = screen.getByLabelText('日记正文');
+    const page = diary.closest('[data-chat-launcher]');
+    expect(page).toHaveAttribute('data-chat-launcher', 'visible');
     fireEvent.change(diary, { target: { value: '日记未完成' } });
     click('打开聊天侧栏');
+    expect(page).not.toHaveAttribute('data-chat-launcher');
     expect(input()).toHaveFocus();
     type('聊到一半');
     click('全屏聊天');
@@ -312,6 +319,7 @@ describe('Window-wide chat', () => {
     expect(screen.getByLabelText('日记正文')).toBe(diary);
     expect(diary).toHaveValue('日记未完成');
     click('收起聊天');
+    expect(page).toHaveAttribute('data-chat-launcher', 'visible');
     click('打开全屏聊天');
     expect(input()).toHaveValue('聊到一半');
     click('切换到聊天侧栏');

@@ -52,19 +52,19 @@ import {
 import { EventTooltip, ThumbnailBlock, adjustBrightness } from './Blocks';
 import { softenColor, disabledColor } from './colors';
 const Overview = lazy(() => import('./Overview').then((m) => ({ default: m.Overview })));
-type SelectedTimeRange = { startHour: number; endHour: number };
+type Inspector =
+  | { kind: 'closed' | 'empty' }
+  | { kind: 'event'; id: string }
+  | { kind: 'range'; range: { startHour: number; endHour: number } };
 /** 格式化时间（小时浮点数 → "HH:MM"） */
 const formatTime = (time: number): string => {
   const h = Math.floor(time);
   const m = Math.round((time - h) * 60);
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
 };
-const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }> = ({
-  initialDay,
-  captureAction,
-}) => {
+const Timeline: React.FC<{ initialDay?: string }> = ({ initialDay }) => {
   // === 日期状态 ===
-  const [currentDate, setCurrentDate, today] = useFollowTodayDate(initialDay);
+  const [currentDate, setCurrentDate] = useFollowTodayDate(initialDay);
   const dateInputRef = useRef<HTMLInputElement>(null);
 
   // === 缩略图配置 ===
@@ -78,8 +78,10 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
   const [minDurationFilter, setMinDurationFilter] = useState<number>(3);
 
   // === 选中状态 ===
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [selectedTimeRange, setSelectedTimeRange] = useState<SelectedTimeRange | null>(null);
+  // Changing the canvas mode must not dismiss the inspector or discard a draft.
+  const [inspector, setInspector] = useState<Inspector>({ kind: 'closed' });
+  const selectedEventId = inspector.kind === 'event' ? inspector.id : null;
+  const selectedTimeRange = inspector.kind === 'range' ? inspector.range : null;
   const [hoveredEventId, setHoveredEventId] = useState<string | null>(null);
   const [mousePosition, setMousePosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
@@ -112,7 +114,6 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
     | null
   >(null);
   const activityLogs = useMemo(() => query.data?.map(asLog) ?? [], [query.data]);
-  const hasActivity = activityLogs.length > 0;
   const thumbnailData = useMemo(
     () =>
       blocks(activityLogs, categories, currentDate, thumbnailConfig, (color) =>
@@ -128,25 +129,22 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
   const [syncStart, setSyncStart] = useState('');
   const [syncEnd, setSyncEnd] = useState('');
   const pending = activityLogs.find((e) => e.id === deleting);
-  const select = (id: string | null) => {
-    setSelectedTimeRange(null);
-    setSelectedEventId(id);
+  const select = (next: Inspector) => {
+    setInspector(next);
     setShowSaveDialog(false);
     setSyncHistory(false);
     setSyncStart('');
     setSyncEnd('');
     edit.reset();
   };
-  const handleCloseOverview = () => setSelectedTimeRange(null);
   const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.value && e.target.value !== currentDate && canChangeSelection()) setCurrentDate(e.target.value);
   };
   const handleCalendarClick = () => dateInputRef.current?.showPicker();
   useEffect(() => {
-    setSelectedEventId(null);
-    setSelectedTimeRange(null);
+    setInspector((current) => current.kind === 'closed' ? current : { kind: 'empty' });
     setHoveredEventId(null);
-  }, [currentDate, thumbnailConfig.hourGranularity]);
+  }, [currentDate]);
   const openCreateBlockModal = useCallback(
     (startMin: number, endMin?: number) => {
       timeBlockMutation.reset();
@@ -334,6 +332,9 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
     window.addEventListener('lifeprism-before-navigation', guard);
     return () => window.removeEventListener('lifeprism-before-navigation', guard);
   }, [canChangeSelection, hasChanges, isSaving]);
+  const closeInspector = () => {
+    if (canChangeSelection()) select({ kind: 'closed' });
+  };
   const handleCategoryChange = (categoryId: string) => {
     if (categoryId === editedCategory) return;
     setEditedCategory(categoryId);
@@ -509,18 +510,23 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
             </button>
           </div>
 
-          {currentDate !== today && (
+          {/* 缩放控制 */}
+          <div className="flex items-center gap-2 bg-gray-100 px-3 py-1.5 rounded-lg whitespace-nowrap">
+            <span className="text-xs font-medium text-gray-600">缩放</span>
+            <span className="text-xs font-bold text-gray-800 min-w-[3rem] text-center">{zoomPercentage}%</span>
             <button
-              type="button"
-              className="rounded-md px-2 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-50"
-              onClick={() => { if (canChangeSelection()) setCurrentDate(today); }}
+              onClick={() => setHourHeight(DEFAULT_HOUR_HEIGHT)}
+              className="text-xs text-indigo-600 hover:text-indigo-800 font-medium px-2 py-0.5 hover:bg-indigo-50 rounded transition-colors"
+              title="重置缩放"
             >
-              回到今天
+              重置
             </button>
-          )}
+            <span className="text-[10px] text-gray-400 hidden lg:inline">Ctrl+滚轮缩放</span>
+          </div>
+
           <button
             type="button"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+            className="sr-only focus:not-sr-only focus:flex focus:items-center focus:gap-1 focus:rounded focus:bg-indigo-600 focus:p-2 focus:text-white"
             onClick={() => {
               const now = new Date();
               const end = Math.max(5, now.getHours() * 60 + now.getMinutes());
@@ -529,132 +535,107 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
           >
             <Plus size={16} />添加时段
           </button>
-
-          <label className="flex items-center gap-1.5 text-xs text-slate-600" title="也可以用 Ctrl + 滚轮缩放">
-            缩放
-            <select
-              className="rounded-md border border-gray-200 bg-white p-1.5"
-              value={zoomPercentage}
-              onChange={(e) => setHourHeight(DEFAULT_HOUR_HEIGHT * Number(e.target.value) / 100)}
-            >
-              {[...new Set([50, 75, 100, 125, 150, 200, 300, zoomPercentage])]
-                .sort((a, b) => a - b).map((zoom) => (
-                  <option key={zoom} value={zoom}>{zoom}%</option>
-                ))}
-            </select>
-          </label>
-
         </div>
 
-        {hasActivity ? (
-          <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
-            <div role="group" aria-label="电脑活动显示方式" className="flex gap-0.5 rounded-lg bg-slate-100 p-1">
-              {(['缩略图', '活动明细'] as const).map((label) => {
-                const enabled = label === '缩略图';
-                const active = thumbnailConfig.enabled === enabled;
-                return (
-                  <button
-                    type="button"
-                    key={label}
-                    aria-pressed={active}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md ${
-                      active ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                    onClick={() => {
-                      if (active || !canChangeSelection()) return;
-                      select(null);
-                      setThumbnailConfig((prev) => ({ ...prev, enabled }));
-                    }}
-                  >
-                    {label}
-                  </button>
-                );
-              })}
-            </div>
-            {thumbnailConfig.enabled ? (
-              <>
-                {/* 时间粒度 */}
-                <select
-                  aria-label="缩略图时间间隔"
-                  value={thumbnailConfig.hourGranularity}
-                  onChange={(e) =>
-                    setThumbnailConfig((prev) => ({
-                      ...prev,
-                      hourGranularity: Number(e.target.value),
-                    }))
-                  }
-                  className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
+        <div className="ml-auto flex w-[26.5rem] max-w-full flex-wrap items-center gap-2 whitespace-nowrap">
+          <div role="group" aria-label="电脑活动显示方式" className="flex gap-0.5 rounded-lg bg-slate-100 p-1">
+            {(['缩略图', '活动明细'] as const).map((label) => {
+              const enabled = label === '缩略图';
+              const active = thumbnailConfig.enabled === enabled;
+              return (
+                <button
+                  type="button"
+                  key={label}
+                  aria-pressed={active}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md ${
+                    active ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  onClick={() => {
+                    if (active) return;
+                    setHoveredEventId(null);
+                    setThumbnailConfig((prev) => ({ ...prev, enabled }));
+                  }}
                 >
-                  <option value={1}>1小时</option>
-                  <option value={2}>2小时</option>
-                  <option value={3}>3小时</option>
-                  <option value={4}>4小时</option>
-                  <option value={6}>6小时</option>
-                </select>
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {thumbnailConfig.enabled ? (
+            <>
+              {/* 时间粒度 */}
+              <select
+                aria-label="缩略图时间间隔"
+                value={thumbnailConfig.hourGranularity}
+                onChange={(e) =>
+                  setThumbnailConfig((prev) => ({
+                    ...prev,
+                    hourGranularity: Number(e.target.value),
+                  }))
+                }
+                className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
+              >
+                <option value={1}>1小时</option>
+                <option value={2}>2小时</option>
+                <option value={3}>3小时</option>
+                <option value={4}>4小时</option>
+                <option value={6}>6小时</option>
+              </select>
 
-                {/* 分类级别 */}
-                <select
-                  aria-label="缩略图分类层级"
-                  value={thumbnailConfig.categoryLevel}
-                  onChange={(e) =>
-                    setThumbnailConfig((prev) => ({
-                      ...prev,
-                      categoryLevel: e.target.value as ThumbnailConfig['categoryLevel'],
-                    }))
-                  }
-                  className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
-                >
-                  <option value="main">主分类</option>
-                  <option value="sub">子分类</option>
-                </select>
+              {/* 分类级别 */}
+              <select
+                aria-label="缩略图分类层级"
+                value={thumbnailConfig.categoryLevel}
+                onChange={(e) =>
+                  setThumbnailConfig((prev) => ({
+                    ...prev,
+                    categoryLevel: e.target.value as ThumbnailConfig['categoryLevel'],
+                  }))
+                }
+                className="text-xs border border-slate-300 rounded-md px-2 py-1.5 bg-white"
+              >
+                <option value="main">主分类</option>
+                <option value="sub">子分类</option>
+              </select>
 
-                {/* 显示数量 */}
-                <div className="flex items-center gap-1">
-                  <span className="text-xs text-slate-600">显示前</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={5}
-                    value={thumbnailConfig.maxCategories}
-                    onChange={(e) =>
-                      setThumbnailConfig((prev) => ({
-                        ...prev,
-                        maxCategories: Math.max(1, Math.min(5, Number(e.target.value))),
-                      }))
-                    }
-                    className="w-12 text-xs border border-slate-300 rounded-md px-1 py-1.5 text-center"
-                    aria-label="显示分类数量"
-                  />
-                  <span className="text-xs text-slate-600">项</span>
-                </div>
-              </>
-            ) : (
-              <div className="flex items-center gap-2 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200 whitespace-nowrap">
-                <span className="text-xs font-medium text-gray-600">最短时长</span>
+              {/* 显示数量 */}
+              <div className="flex items-center gap-1">
+                <span className="text-xs text-slate-600">显示前</span>
                 <input
                   type="number"
-                  min={0}
-                  aria-label="忽略短于多少分钟的活动"
-                  value={minDurationFilter}
-                  onChange={(e) => {
-                    if (!canChangeSelection()) return;
-                    setMinDurationFilter(Math.max(0, Number(e.target.value)));
-                    select(null);
-                  }}
-                  className="w-16 text-xs border border-slate-300 rounded-md px-2 py-1.5 text-center"
-                  placeholder="0"
+                  min={1}
+                  max={5}
+                  value={thumbnailConfig.maxCategories}
+                  onChange={(e) =>
+                    setThumbnailConfig((prev) => ({
+                      ...prev,
+                      maxCategories: Math.max(1, Math.min(5, Number(e.target.value))),
+                    }))
+                  }
+                  className="w-12 text-xs border border-slate-300 rounded-md px-1 py-1.5 text-center"
+                  aria-label="显示分类数量"
                 />
-                <span className="text-xs text-gray-500">分钟</span>
+                <span className="text-xs text-slate-600">项</span>
               </div>
-            )}
-          </div>
-        ) : query.isSuccess && categoryQuery.isSuccess ? (
-          <div className="flex flex-wrap items-center gap-2 text-sm text-slate-600 [&>button]:mt-0">
-            <Monitor size={17} aria-hidden="true" />
-            当天暂无电脑活动
-            {currentDate === today && captureAction}
-          </div>
-        ) : null}
+            </>
+          ) : (
+            <div className="flex items-center gap-2 bg-gray-50 px-3 py-0.5 rounded-lg border border-gray-200 whitespace-nowrap">
+              <span className="text-xs font-medium text-gray-600">最短时长</span>
+              <input
+                type="number"
+                min={0}
+                aria-label="忽略短于多少分钟的活动"
+                value={minDurationFilter}
+                onChange={(e) => {
+                  setMinDurationFilter(Math.max(0, Number(e.target.value)));
+                }}
+                className="w-16 text-xs border border-slate-300 rounded-md px-2 py-1.5 text-center"
+                placeholder="0"
+              />
+              <span className="text-xs text-gray-500">分钟</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 时段记录加载异常提示（不阻塞电脑活动时间线） */}
@@ -706,7 +687,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   {majorTicks.map((t) => (
                     <div
                       key={t}
-                      className="absolute w-full flex justify-end pr-2 text-[11px] font-mono font-medium text-slate-500"
+                      className="absolute w-full flex justify-end pr-2 text-[10px] font-mono font-medium text-gray-400"
                       style={{ top: `${Math.max(0, Math.min(t * HOUR_HEIGHT - 8, 24 * HOUR_HEIGHT - 17))}px` }}
                     >
                       {formatTime(t)}
@@ -722,7 +703,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   currentDate={currentDate}
                   positionedBlocks={positionedBlocks}
                   hourHeight={HOUR_HEIGHT}
-                  fullWidth={!hasActivity}
+                  isLoading={timeBlocksQuery.isPending}
                   onCreateAtMinute={openCreateBlockModal}
                   onCreateRange={openCreateBlockModal}
                   onEditBlock={openEditBlockModal}
@@ -732,7 +713,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 {majorTicks.map((t) => (
                   <div
                     key={`major-${t}`}
-                    className={`absolute right-0 border-t border-gray-200 pointer-events-none ${hasActivity ? 'left-36' : 'left-16'}`}
+                    className="absolute left-36 right-0 border-t border-gray-200 pointer-events-none"
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
@@ -741,13 +722,13 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 {minorTicks.map((t) => (
                   <div
                     key={`minor-${t}`}
-                    className={`absolute right-0 border-t border-gray-100 pointer-events-none ${hasActivity ? 'left-36' : 'left-16'}`}
+                    className="absolute left-36 right-0 border-t border-gray-100 pointer-events-none"
                     style={{ top: `${t * HOUR_HEIGHT}px` }}
                   />
                 ))}
 
                 {/* === 条件渲染：缩略图 OR 事件详情 === */}
-                {!hasActivity ? null : thumbnailConfig.enabled ? (
+                {thumbnailConfig.enabled ? (
                   /* 缩略图视图 */
                   <div className="absolute left-36 right-0 top-0 bottom-0 z-[1]" role="group" aria-label="活动时段" aria-description="使用上下方向键切换时段">
                     {thumbnailData.map((block) => (
@@ -757,10 +738,13 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                         interval={`${formatTime(block.start_hour)} 至 ${formatTime(block.end_hour)}`}
                         height={HOUR_HEIGHT * thumbnailConfig.hourGranularity}
                         maxCategories={thumbnailConfig.maxCategories}
-                        isSelected={selectedTimeRange?.startHour === block.start_hour}
+                        isSelected={selectedTimeRange?.startHour === block.start_hour && selectedTimeRange.endHour === block.end_hour}
                         onClick={() => {
-                          setSelectedEventId(null);
-                          setSelectedTimeRange({ startHour: block.start_hour, endHour: block.end_hour });
+                          if (!canChangeSelection()) return;
+                          select({
+                            kind: 'range',
+                            range: { startHour: block.start_hour, endHour: block.end_hour },
+                          });
                         }}
                       />
                     ))}
@@ -768,10 +752,10 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 ) : (
                   /* 事件详情视图 */
                   <>
-                    {activityLogs.length > 0 && !activityLogs.some((log) => log.duration >= minDurationFilter * 60) && (
+                    {!activityLogs.some((log) => log.duration >= minDurationFilter * 60) && (
                       <div className="sticky top-1/3 ml-36 text-center text-slate-600 text-sm p-5 pointer-events-none">
                         <Monitor className="mx-auto mb-2" />
-                        没有符合时长过滤条件的活动
+                        {activityLogs.length ? '没有符合时长过滤条件的活动' : '该日期暂无活动记录'}
                       </div>
                     )}
                     {/* 水平小时行布局 */}
@@ -843,7 +827,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                                         }}
                                         aria-pressed={isSelected}
                                         onClick={() => {
-                                          if (!isSelected && canChangeSelection()) select(log.id);
+                                          if (!isSelected && canChangeSelection()) select({ kind: 'event', id: log.id });
                                         }}
                                         onMouseEnter={(e) => {
                                           setHoveredEventId(log.id);
@@ -882,7 +866,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
 
         {/* Right Column: Inspector Panel */}
         <div
-          hidden={!selectedTimeRange && !selectedEvent}
+          hidden={inspector.kind === 'closed'}
           className="w-[35%] min-w-[320px] h-full bg-white border-l border-gray-200 overflow-y-auto"
           role="region"
           aria-label="所选活动详情"
@@ -896,7 +880,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   时段概览
                 </div>
                 <button
-                  onClick={handleCloseOverview}
+                  onClick={closeInspector}
                   className="p-1.5 hover:bg-gray-100 rounded-lg transition-colors"
                   title="关闭时段概览"
                   aria-label="关闭时段概览"
@@ -912,7 +896,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   {...selectedTimeRange}
                   logs={activityLogs}
                   categories={categories}
-                  select={select}
+                  select={(id) => select({ kind: 'event', id })}
                 />
               </Suspense>
             </div>
@@ -925,7 +909,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                   type="button"
                   aria-label="关闭活动详情"
                   className="ml-auto p-2 rounded-lg text-slate-600 hover:bg-gray-100"
-                  onClick={() => { if (canChangeSelection()) select(null); }}
+                  onClick={closeInspector}
                 >
                   <X size={16} />
                 </button>
@@ -1051,6 +1035,18 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
                 )}
               </div>
             </div>
+          ) : inspector.kind !== 'closed' ? (
+            <div className="flex h-full flex-col p-4">
+              <button
+                type="button"
+                aria-label="关闭活动详情"
+                className="self-end rounded-lg p-2 text-slate-600 hover:bg-gray-100"
+                onClick={closeInspector}
+              >
+                <X size={16} />
+              </button>
+              <p className="m-auto text-sm text-slate-500">尚未选择{thumbnailConfig.enabled ? '时段' : '活动'}</p>
+            </div>
           ) : null}
         </div>
       </div>
@@ -1142,7 +1138,7 @@ const Timeline: React.FC<{ initialDay?: string; captureAction: React.ReactNode }
               {
                 onSuccess: () => {
                   setDeleting(null);
-                  select(null);
+                  select({ kind: 'empty' });
                   setHoveredEventId(null);
                 },
               },

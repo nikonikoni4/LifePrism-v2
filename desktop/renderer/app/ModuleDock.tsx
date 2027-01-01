@@ -9,13 +9,10 @@ import {
   Settings,
 } from 'lucide-react';
 import type { DockEntryDeclaration, SpaceId } from '@renderer/shared/navigation';
-import { useDayPhase } from '@renderer/shared/ui/dayPhase';
 import { ChatAvatar } from '@renderer/features/chat';
 
 export interface ModuleDockProps {
   entries: readonly DockEntryDeclaration[];
-  floating?: boolean;
-  sideLauncher?: React.ReactNode;
   activeSpace: SpaceId | 'chat';
   onSelectSpace: (spaceId: SpaceId) => boolean;
   onOpenChat: () => void;
@@ -31,66 +28,7 @@ const ICON_BY_SPACE: Record<SpaceId, React.ComponentType<{ className?: string }>
   settings: Settings,
 };
 
-function dockItems(entries: ModuleDockProps['entries']) {
-  const items: { spaceId: SpaceId | 'chat'; label: string; accentColor: string }[] = [...entries];
-  const settings = items.findIndex((item) => item.spaceId === 'settings');
-  items.splice(settings < 0 ? items.length : settings, 0, {
-    spaceId: 'chat', label: '聊天', accentColor: '#386e87',
-  });
-  return items;
-}
-
-export function ModuleDock(props: ModuleDockProps) {
-  const phase = useDayPhase();
-  if (props.floating) return <FloatingDock {...props} />;
-  const { entries, activeSpace, onSelectSpace, onOpenChat } = props;
-  const dark = phase === 'night' && ['home', 'report', 'chat'].includes(activeSpace);
-  return (
-    <nav
-      aria-label="主空间导航 Dock"
-      data-testid="module-dock"
-      className={`@container flex h-11 shrink-0 items-center justify-center gap-1 border-b px-1.5 ${
-        dark ? 'bg-[#162333] border-white/10 text-slate-300' : 'bg-white border-slate-200 text-slate-600'
-      }`}
-    >
-      {dockItems(entries).map(({ spaceId, label, accentColor }) => {
-        const Icon = spaceId === 'chat' ? null : ICON_BY_SPACE[spaceId];
-        const active = activeSpace === spaceId;
-        return (
-          <React.Fragment key={spaceId}>
-            {spaceId === 'chat' && (
-              <span role="separator" aria-orientation="vertical" data-testid="dock-separator-chat"
-                className="mx-1 h-5 w-px bg-slate-400/40" />
-            )}
-            <button
-              type="button"
-              data-testid={`dock-item-${spaceId}`}
-              aria-current={active ? 'page' : undefined}
-              aria-label={spaceId === 'chat' ? '打开全屏聊天' : label}
-              onClick={() => spaceId === 'chat' ? onOpenChat() : onSelectSpace(spaceId)}
-              className={`flex h-8 items-center justify-center gap-1.5 rounded-lg px-1.5 @min-[570px]:px-2 text-[13px] @min-[820px]:px-3.5 whitespace-nowrap cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-500 ${
-                active ? 'font-semibold' : dark ? 'hover:bg-white/10' : 'hover:bg-slate-100'
-              }`}
-              style={active ? {
-                backgroundColor: dark ? '#31485f' : accentColor + '12',
-                color: dark ? '#f8fafc' : accentColor,
-              } : undefined}
-            >
-              <span className="hidden @min-[710px]:block">
-                {Icon ? <Icon className="h-4 w-4" /> : <ChatAvatar size={20} />}
-              </span>
-              {label}
-            </button>
-            {spaceId === 'chat' && props.sideLauncher}
-          </React.Fragment>
-        );
-      })}
-    </nav>
-  );
-}
-
-// Preserve the immersive layout and existing activation behavior in values and commitments.
-const FloatingDock: React.FC<ModuleDockProps> = ({
+export const ModuleDock: React.FC<ModuleDockProps> = ({
   entries,
   activeSpace,
   onSelectSpace,
@@ -128,7 +66,12 @@ const FloatingDock: React.FC<ModuleDockProps> = ({
     return () => cancelHide();
   }, [cancelHide]);
 
-  const items = dockItems(entries);
+  // Chat is a window action, not a navigation target on the page stack.
+  const items: { spaceId: SpaceId | 'chat'; label: string; accentColor: string }[] = [...entries];
+  const settings = items.findIndex((entry) => entry.spaceId === 'settings');
+  items.splice(settings < 0 ? items.length : settings, 0, {
+    spaceId: 'chat', label: '聊天', accentColor: '#386e87',
+  });
   const activeLabel = items.find((e) => e.spaceId === (hoveredSpace ?? activeSpace))?.label;
 
   return (

@@ -116,7 +116,7 @@ export function ActivityPage({ params, nav }: PageComponentProps<'activity.home'
       <main className="flex-1 min-w-0 h-full relative">
         {ready && notice}
         {!ready ? null : currentPage === 'timeline' ? (
-          <Timeline initialDay={params.day} captureAction={captureAction} />
+          <Timeline initialDay={params.day} />
         ) : currentPage === 'overview' ? (
           <Dashboard classification={action} captureAction={captureAction} />
         ) : (

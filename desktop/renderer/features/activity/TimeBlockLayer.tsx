@@ -14,7 +14,7 @@ interface TimeBlockLayerProps {
   currentDate: string;
   positionedBlocks: readonly PositionedTimeBlock[];
   hourHeight: number;
-  fullWidth: boolean;
+  isLoading: boolean;
   onCreateAtMinute: (startMin: number) => void;
   onCreateRange: (startMin: number, endMin: number) => void;
   onEditBlock: (block: TimeBlockDto) => void;
@@ -24,7 +24,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
   currentDate,
   positionedBlocks,
   hourHeight,
-  fullWidth,
+  isLoading,
   onCreateAtMinute,
   onCreateRange,
   onEditBlock,
@@ -144,7 +144,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
               style={{
                 top: `${top}px`,
                 height: `${height}px`,
-                backgroundColor: hexToRgba(baseColor, swatch.id === 'custom' ? 0.34 : 0.5),
+                backgroundColor: hexToRgba(baseColor, 0.5),
                 borderLeft: `3px solid ${baseColor}`,
               }}
               onClick={() => onEditBlock(block)}
@@ -153,11 +153,11 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
         })}
       </div>
 
-      {/* 没有电脑活动时，手动时段可使用整个时间轴 */}
+      {/* 左侧标签列 (left-16 w-20, z-[3]) */}
       <div
         data-testid="time-blocks-label-area"
         title="点击添加时段，或拖动选择时间范围"
-        className={`absolute left-16 top-0 bottom-0 z-[3] select-none ${fullWidth ? 'right-0' : 'w-20'}`}
+        className="absolute left-16 top-0 bottom-0 w-20 z-[3] select-none"
         onMouseMove={handleLabelAreaMouseMove}
         onMouseLeave={handleLabelAreaMouseLeave}
         onPointerDown={handleRailPointerDown}
@@ -199,7 +199,7 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
                   className="w-1.5 h-1.5 rounded-full shrink-0"
                   style={{ backgroundColor: dotColor }}
                 />
-                <span className={`${fullWidth ? 'text-sm' : 'text-xs'} font-medium text-slate-900 break-all text-center leading-tight line-clamp-3 overflow-hidden`}>
+                <span className="text-[10px] font-medium text-gray-700 break-all text-center leading-[1.15] line-clamp-3 overflow-hidden">
                   {block.content}
                 </span>
               </button>
@@ -268,6 +268,19 @@ export const TimeBlockLayer: React.FC<TimeBlockLayerProps> = ({
         </div>
       </div>
 
+      {/* 空状态提示 - 当日无时段记录且未悬停 */}
+      {positionedBlocks.length === 0 && !isLoading && !labelAreaHover && !dragSelection && (
+        <div className="absolute left-16 top-0 bottom-0 w-20 pointer-events-none z-[2]">
+          <div className="sticky top-1/2 -translate-y-1/2 flex flex-col items-center justify-center gap-1 text-gray-300 py-8">
+            <Plus size={18} />
+            <span className="text-[10px] font-medium text-center leading-tight">
+              移动到此处
+              <br />
+              添加时段记录
+            </span>
+          </div>
+        </div>
+      )}
     </>
   );
 };
