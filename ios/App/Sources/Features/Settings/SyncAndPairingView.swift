@@ -37,12 +37,11 @@ struct SyncAndPairingView: View {
                     errorNoticeCard(error)
                 }
 
-                if !store.syncConflictReviews.isEmpty { conflictSection }
+                // Fixed 4-module order (conflicts never jump to top inside Settings)
                 connectionSection
-                if hasPairedHost {
-                    syncSection
-                    modelImportSection
-                }
+                syncSection
+                conflictSection
+                modelImportSection
                 advancedSection
             }
             .padding(.horizontal, 16)
@@ -93,13 +92,13 @@ struct SyncAndPairingView: View {
     // MARK: - 1. 同步连接配置（无重复状态点，仅呈现配对关系与维护操作）
 
     private var connectionSection: some View {
-        settingsSection(title: "连接电脑") {
+        settingsSection(title: "同步连接配置") {
             if let credential = store.pairedCredential {
                 HStack(spacing: 12) {
                     iconBadge("desktopcomputer", tint: palette.brand, background: palette.soft)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Windows 电脑")
-                            .font(.body.weight(.semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(palette.ink)
                         Text(credential.displayName.isEmpty ? "已配对设备" : credential.displayName)
                             .font(.caption)
@@ -136,9 +135,9 @@ struct SyncAndPairingView: View {
                     iconBadge("qrcode.viewfinder", tint: palette.brand, background: palette.soft)
                     VStack(alignment: .leading, spacing: 3) {
                         Text("尚未连接电脑")
-                            .font(.body.weight(.semibold))
+                            .font(.system(size: 15.5, weight: .semibold))
                             .foregroundStyle(palette.ink)
-                        Text("在电脑的「设置 → 设备与同步」打开二维码，配对后可同步数据和导入模型配置。")
+                        Text("扫描电脑端二维码完成配对")
                             .font(.caption)
                             .foregroundStyle(palette.mute)
                     }
@@ -156,10 +155,10 @@ struct SyncAndPairingView: View {
                         if store.isPairing { ProgressView().tint(palette.onBrand) }
                         Text(store.isPairing ? "正在配对…" : "扫码配对")
                     }
-                    .font(.headline)
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(palette.onBrand)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: 50)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
                     .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.brand))
                 }
                 .buttonStyle(.plain)
@@ -174,105 +173,108 @@ struct SyncAndPairingView: View {
 
     private var syncSection: some View {
         settingsSection(title: "同步") {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(statusDotColor)
-                    .frame(width: 8, height: 8)
-                Text(statusTitle)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(statusTextColor)
-                Spacer(minLength: 8)
-                if let lastAt = store.lastSyncAt {
-                    Text("上次同步 \(Self.compactSyncTime(lastAt))")
-                        .font(.caption)
-                        .foregroundStyle(palette.mute)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 16)
-            .padding(.bottom, 4)
-
-            VStack(spacing: 12) {
-                Button {
-                    dismissKeyboard()
-                    Task { await store.runSync(overrideBaseURL: manualURLOverride) }
-                } label: {
-                    HStack(spacing: 8) {
-                        if store.isSyncing { ProgressView().tint(palette.onBrand) }
-                        Text(store.isSyncing ? "正在同步…" : "立即同步")
+            if !hasPairedHost {
+                emptyRow("配对电脑后即可同步", symbol: "info.circle")
+            } else {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(statusDotColor)
+                        .frame(width: 8, height: 8)
+                    Text(statusTitle)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(statusTextColor)
+                    Spacer(minLength: 8)
+                    if let lastAt = store.lastSyncAt {
+                        Text("上次同步 \(Self.compactSyncTime(lastAt))")
+                            .font(.caption)
+                            .foregroundStyle(palette.mute)
                     }
-                    .font(.headline)
-                    .foregroundStyle(palette.onBrand)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, minHeight: 50)
-                    .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.brand))
                 }
-                .buttonStyle(.plain)
-                .disabled(store.isSyncing || store.isTestingConnection)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 4)
 
-                if store.isSyncing {
-                    Button(role: .destructive) {
-                        store.cancelActiveSync()
+                VStack(spacing: 12) {
+                    Button {
+                        dismissKeyboard()
+                        Task { await store.runSync(overrideBaseURL: manualURLOverride) }
                     } label: {
-                        Text("取消同步")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(palette.danger)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .frame(minHeight: 44)
-                            .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(palette.danger.opacity(0.1))
-                            )
+                        HStack(spacing: 8) {
+                            if store.isSyncing { ProgressView().tint(palette.onBrand) }
+                            Text(store.isSyncing ? "正在同步…" : "立即同步")
+                        }
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.onBrand)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.brand))
                     }
                     .buttonStyle(.plain)
+                    .disabled(store.isSyncing || store.isTestingConnection)
+
+                    if store.isSyncing {
+                        Button(role: .destructive) {
+                            store.cancelActiveSync()
+                        } label: {
+                            Text("取消同步")
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(palette.danger)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .fill(palette.danger.opacity(0.1))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 22)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 22)
 
-            if let errorDetail = connectionFailureDetail {
-                Text(errorDetail)
-                    .font(.caption)
-                    .foregroundStyle(palette.danger)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(palette.danger.opacity(0.1))
-                    )
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 18)
-            }
+                if let errorDetail = connectionFailureDetail {
+                    Text(errorDetail)
+                        .font(.caption)
+                        .foregroundStyle(palette.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(palette.danger.opacity(0.1))
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 18)
+                }
 
-            Divider().padding(.leading, 60)
-            actionRow(
-                title: store.connectionState.isUnreachable ? "重新连接" : "测试连接",
-                symbol: store.connectionState.isUnreachable
-                    ? "arrow.clockwise"
-                    : "antenna.radiowaves.left.and.right",
-                tint: palette.brand,
-                verticalPadding: 16
-            ) {
-                dismissKeyboard()
-                Task { await store.testHostConnection(overrideBaseURL: manualURLOverride) }
-            }
-            .disabled(store.isTestingConnection || store.isSyncing)
+                Divider().padding(.leading, 60)
+                actionRow(
+                    title: store.connectionState.isUnreachable ? "重新连接" : "测试连接",
+                    symbol: store.connectionState.isUnreachable
+                        ? "arrow.clockwise"
+                        : "antenna.radiowaves.left.and.right",
+                    tint: palette.brand,
+                    verticalPadding: 16
+                ) {
+                    dismissKeyboard()
+                    Task { await store.testHostConnection(overrideBaseURL: manualURLOverride) }
+                }
+                .disabled(store.isTestingConnection || store.isSyncing)
 
-            if let summary = store.lastSyncSummary {
-                Text(Self.syncSummaryText(summary))
-                    .font(.caption)
-                    .foregroundStyle(summary.isComplete ? palette.mute : palette.warning)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 14)
+                if let summary = store.lastSyncSummary {
+                    Text(Self.syncSummaryText(summary))
+                        .font(.caption)
+                        .foregroundStyle(summary.isComplete ? palette.mute : palette.warning)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 14)
+                }
             }
         }
     }
 
-    // MARK: - 3. 待处理的冲突
+    // MARK: - 3. 冲突处理（固定位置，不置顶）
 
     private var conflictSection: some View {
         let count = store.syncConflictReviews.count
@@ -281,35 +283,39 @@ struct SyncAndPairingView: View {
             badgeText: count > 0 ? "\(count) 条" : nil,
             highlighted: count > 0
         ) {
-            VStack(spacing: 0) {
-                ForEach(store.syncConflictReviews) { review in
-                    Button { presentedConflict = review } label: {
-                        HStack(spacing: 12) {
-                            iconBadge(
-                                "exclamationmark.triangle.fill",
-                                tint: palette.warning,
-                                background: palette.warning.opacity(0.14)
-                            )
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("\(review.conflict.diaryDate) 日记")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(palette.ink)
-                                Text(conflictSubtitle(for: review))
-                                    .font(.caption)
-                                    .foregroundStyle(palette.mute)
+            if store.syncConflictReviews.isEmpty {
+                emptyRow("暂无待处理冲突", symbol: "checkmark.circle", tint: palette.success)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(store.syncConflictReviews) { review in
+                        Button { presentedConflict = review } label: {
+                            HStack(spacing: 12) {
+                                iconBadge(
+                                    "exclamationmark.triangle.fill",
+                                    tint: palette.warning,
+                                    background: palette.warning.opacity(0.14)
+                                )
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("\(review.conflict.diaryDate) 日记")
+                                        .font(.system(size: 15.5, weight: .semibold))
+                                        .foregroundStyle(palette.ink)
+                                    Text(conflictSubtitle(for: review))
+                                        .font(.caption)
+                                        .foregroundStyle(palette.mute)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(palette.mute.opacity(0.7))
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(palette.mute.opacity(0.7))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .contentShape(Rectangle())
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 14)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    if review.id != store.syncConflictReviews.last?.id {
-                        Divider().padding(.leading, 60)
+                        .buttonStyle(.plain)
+                        if review.id != store.syncConflictReviews.last?.id {
+                            Divider().padding(.leading, 60)
+                        }
                     }
                 }
             }
@@ -324,22 +330,30 @@ struct SyncAndPairingView: View {
                 HStack(spacing: 12) {
                     iconBadge(
                         "square.and.arrow.down",
-                        tint: palette.brand,
-                        background: palette.soft
+                        tint: hasPairedHost ? palette.brand : palette.mute,
+                        background: hasPairedHost ? palette.soft : palette.base
                     )
-                    Text("从电脑导入模型配置")
-                        .font(.body)
-                        .foregroundStyle(palette.ink)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("从电脑导入模型配置")
+                            .font(.system(size: 15.5, weight: .medium))
+                            .foregroundStyle(hasPairedHost ? palette.ink : palette.mute)
+                        if !hasPairedHost {
+                            Text("配对电脑后可用")
+                                .font(.caption)
+                                .foregroundStyle(palette.mute)
+                        }
+                    }
                     Spacer()
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(palette.mute.opacity(0.7))
+                        .foregroundStyle(palette.mute.opacity(hasPairedHost ? 0.7 : 0.35))
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(!hasPairedHost)
         }
     }
 
@@ -392,7 +406,7 @@ struct SyncAndPairingView: View {
                         }
                     } label: {
                         Text("从剪贴板粘贴配对信息")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(palette.brand)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 11)
@@ -460,13 +474,12 @@ struct SyncAndPairingView: View {
                                 ProgressView().tint(palette.onBrand)
                             } else {
                                 Text("发起配对")
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(.system(size: 14.5, weight: .semibold))
                             }
                             Spacer()
                         }
                         .foregroundStyle(palette.onBrand)
-                        .padding(.vertical, 6)
-                        .frame(minHeight: 44)
+                        .frame(height: 44)
                         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(palette.brand))
                     }
                     .buttonStyle(.plain)
@@ -475,7 +488,7 @@ struct SyncAndPairingView: View {
                 .padding(.top, 12)
             }
         }
-        .font(.subheadline.weight(.medium))
+        .font(.system(size: 14, weight: .medium))
         .foregroundStyle(palette.mute)
         .padding(16)
         .background(
@@ -545,7 +558,7 @@ struct SyncAndPairingView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(title)
-                    .font(.footnote.weight(.medium))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.mute)
                 Spacer()
                 if let badgeText {
@@ -595,7 +608,7 @@ struct SyncAndPairingView: View {
             HStack(spacing: 12) {
                 iconBadge(symbol, tint: tint, background: tint == palette.danger ? palette.danger.opacity(0.1) : palette.soft)
                 Text(title)
-                    .font(.subheadline.weight(.medium))
+                    .font(.system(size: 15.5, weight: .medium))
                     .foregroundStyle(titleColor ?? palette.ink)
                 Spacer()
                 Image(systemName: "chevron.right")
@@ -607,6 +620,18 @@ struct SyncAndPairingView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    private func emptyRow(_ title: String, symbol: String, tint: Color? = nil) -> some View {
+        HStack(spacing: 12) {
+            iconBadge(symbol, tint: tint ?? palette.mute, background: (tint ?? palette.mute).opacity(0.12))
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(palette.mute)
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
     }
 
     private func fallbackField(_ placeholder: String, text: Binding<String>, keyboard: UIKeyboardType) -> some View {
@@ -719,17 +744,10 @@ private struct SyncConflictResolutionSheet: View {
     let palette: LifePrismPalette
     let onClose: () -> Void
 
-    @Environment(\.dynamicTypeSize) private var textSize
     @State private var activeReview: DiaryConflictReview
     @State private var selectedSide: ConflictSideChoice? = nil
     @State private var expandedSides: Set<ConflictSideChoice> = []
     @State private var showingMergeSheet = false
-    // Only keep the draft while this review is presented. Never write it to a diary until confirmed.
-    @State private var mergeDraft: String?
-    @State private var confirmClose = false
-    @State private var confirmUseSide = false
-    @State private var reviewChanged = false
-    @State private var reviewUnavailable = false
     @State private var occAlertMessage: String? = nil
     @State private var localError: String? = nil
     @State private var isSaving = false
@@ -759,22 +777,21 @@ private struct SyncConflictResolutionSheet: View {
                                     .foregroundStyle(palette.danger)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
-                            if !reviewUnavailable {
-                                Button("刷新") { Task { await reloadLatestReview() } }
-                                    .disabled(isSaving)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(palette.danger)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 7)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .fill(palette.card)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .stroke(palette.danger.opacity(0.35), lineWidth: 1)
-                                        )
-                                )
+                            Button("刷新") {
+                                Task { await reloadLatestReview() }
                             }
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(palette.danger)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 7)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.card)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .stroke(palette.danger.opacity(0.35), lineWidth: 1)
+                                    )
+                            )
                         }
                         .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -826,7 +843,7 @@ private struct SyncConflictResolutionSheet: View {
                         Button {
                             showingMergeSheet = true
                         } label: {
-                            Text(mergeDraft == nil ? "手动合并" : "继续编辑合并草稿")
+                            Text("编辑合并后保存")
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(palette.brand)
                                 .frame(maxWidth: .infinity)
@@ -837,8 +854,8 @@ private struct SyncConflictResolutionSheet: View {
                         .disabled(isSaving)
 
                         Button {
-                            if mergeDraft != nil { confirmUseSide = true }
-                            else { saveSelectedSide() }
+                            guard let choice = selectedChoice else { return }
+                            Task { await submit(choice: choice) }
                         } label: {
                             HStack(spacing: 8) {
                                 if isSaving { ProgressView().tint(palette.onBrand) }
@@ -854,7 +871,7 @@ private struct SyncConflictResolutionSheet: View {
                             )
                         }
                         .buttonStyle(.plain)
-                        .disabled(selectedSide == nil || isSaving || occAlertMessage != nil)
+                        .disabled(selectedSide == nil || isSaving)
                     }
                     .padding(.top, 4)
                 }
@@ -865,20 +882,12 @@ private struct SyncConflictResolutionSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("返回") {
-                        if mergeDraft != nil { confirmClose = true }
-                        else { onClose() }
-                    }.disabled(isSaving)
+                    Button("返回", action: onClose).disabled(isSaving)
                 }
             }
             .sheet(isPresented: $showingMergeSheet) {
                 MergeConflictContentSheet(
-                    text: Binding(
-                        get: { mergeDraft ?? initialMergeText },
-                        set: { mergeDraft = $0 == initialMergeText ? nil : $0 }
-                    ),
-                    reviewChanged: reviewChanged,
-                    saveBlockedMessage: occAlertMessage,
+                    initialText: initialMergeText,
                     palette: palette,
                     onCancel: { showingMergeSheet = false },
                     onSave: { merged in
@@ -888,17 +897,6 @@ private struct SyncConflictResolutionSheet: View {
                 )
             }
         }
-        .interactiveDismissDisabled(isSaving || mergeDraft != nil)
-        .confirmDiscard($confirmClose, discard: onClose)
-        .alert("放弃合并草稿并保留所选版本？", isPresented: $confirmUseSide) {
-            Button("取消", role: .cancel) {}
-            Button("保留所选版本", role: .destructive, action: saveSelectedSide)
-        }
-    }
-
-    private func saveSelectedSide() {
-        guard let choice = selectedChoice else { return }
-        Task { await submit(choice: choice) }
     }
 
     private var initialMergeText: String {
@@ -948,29 +946,24 @@ private struct SyncConflictResolutionSheet: View {
                 selectedSide = sideKey
             } label: {
                 VStack(alignment: .leading, spacing: 10) {
-                    let header = textSize.isAccessibilitySize
-                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-                        : AnyLayout(HStackLayout(spacing: 8))
-                    header {
-                        HStack(spacing: 8) {
-                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(isSelected ? palette.brand : palette.mute)
-                                .accessibilityHidden(true)
-                            Text(title)
-                                .font(.body.weight(.semibold))
-                                .foregroundStyle(palette.ink)
-                            if title != roleTag {
-                                Text(roleTag)
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(isPrimaryRole ? palette.brand : palette.mute)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(Capsule().fill(isPrimaryRole ? palette.soft : palette.base))
-                            }
-                        }
-                        if !textSize.isAccessibilitySize { Spacer(minLength: 0) }
+                    HStack(spacing: 8) {
+                        Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 19))
+                            .foregroundStyle(isSelected ? palette.brand : palette.mute.opacity(0.65))
+                        Text(title)
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundStyle(palette.ink)
+                        Text(roleTag)
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(isPrimaryRole ? palette.brand : palette.mute)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(isPrimaryRole ? palette.soft : palette.base))
+                        Spacer(minLength: 4)
                         if let timestamp {
-                            Text(timestamp).font(.caption).foregroundStyle(palette.mute)
+                            Text(timestamp)
+                                .font(.caption2)
+                                .foregroundStyle(palette.mute)
                         }
                     }
 
@@ -979,7 +972,6 @@ private struct SyncConflictResolutionSheet: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if let sideData, sideData.isTruncated {
                 HStack {
@@ -994,7 +986,6 @@ private struct SyncConflictResolutionSheet: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.brand)
                     .buttonStyle(.plain)
-                    .frame(minHeight: 44)
                 }
             }
         }
@@ -1102,7 +1093,6 @@ private struct SyncConflictResolutionSheet: View {
     }
 
     private func submit(choice: DiaryConflictResolutionChoice) async {
-        guard !isSaving, occAlertMessage == nil else { return }
         isSaving = true
         occAlertMessage = nil
         localError = nil
@@ -1119,20 +1109,13 @@ private struct SyncConflictResolutionSheet: View {
     }
 
     private func reloadLatestReview() async {
-        guard !isSaving else { return }
-        isSaving = true
-        defer { isSaving = false }
         await store.refreshNodeCounters()
         if let fresh = store.syncConflictReviews.first(where: { $0.id == activeReview.id }) {
-            reviewChanged = mergeDraft != nil
             activeReview = fresh
             selectedSide = nil
             expandedSides.removeAll()
             occAlertMessage = nil
             localError = nil
-        } else if mergeDraft != nil {
-            reviewUnavailable = true
-            occAlertMessage = "这条冲突已不在列表中。请打开合并草稿，复制需要保留的内容。"
         } else {
             onClose()
         }
@@ -1140,25 +1123,29 @@ private struct SyncConflictResolutionSheet: View {
 }
 
 private struct MergeConflictContentSheet: View {
-    @Binding var text: String
-    let reviewChanged: Bool
-    let saveBlockedMessage: String?
+    @State private var text: String
+    @State private var showEmptyError = false
     let palette: LifePrismPalette
     let onCancel: () -> Void
     let onSave: (String) -> Void
 
+    init(
+        initialText: String,
+        palette: LifePrismPalette,
+        onCancel: @escaping () -> Void,
+        onSave: @escaping (String) -> Void
+    ) {
+        self._text = State(initialValue: initialText)
+        self.palette = palette
+        self.onCancel = onCancel
+        self.onSave = onSave
+    }
+
     var body: some View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 12) {
-                if let saveBlockedMessage {
-                    Text(saveBlockedMessage).font(.subheadline).foregroundStyle(palette.danger)
-                } else if reviewChanged {
-                    Text("原文已更新。请核对最新版本后再保存草稿。")
-                        .font(.subheadline).foregroundStyle(palette.warning)
-                }
                 TextEditor(text: $text)
-                    .accessibilityLabel("合并内容")
-                    .font(.system(.body, design: .serif))
+                    .font(.system(size: 15.5, design: .serif))
                     .foregroundStyle(palette.ink)
                     .padding(10)
                     .background(
@@ -1171,16 +1158,28 @@ private struct MergeConflictContentSheet: View {
                     )
                     .frame(maxHeight: .infinity)
 
-                if saveBlockedMessage == nil {
-                    Button { onSave(text) } label: {
-                        Text("保存合并结果")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(palette.brand)
-                    .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                if showEmptyError {
+                    Text("合并内容不能为空")
+                        .font(.caption)
+                        .foregroundStyle(palette.danger)
                 }
+
+                Button {
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        showEmptyError = true
+                    } else {
+                        showEmptyError = false
+                        onSave(text)
+                    }
+                } label: {
+                    Text("保存")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.onBrand)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.brand))
+                }
+                .buttonStyle(.plain)
             }
             .padding(16)
             .background(palette.base.ignoresSafeArea())
@@ -1188,7 +1187,7 @@ private struct MergeConflictContentSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("返回", action: onCancel)
+                    Button("取消", action: onCancel)
                 }
             }
         }

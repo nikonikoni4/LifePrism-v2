@@ -63,7 +63,7 @@ it('developer mode controls visibility only, and evaluation has no actions or re
       />
     </QueryClientProvider>,
   );
-  fireEvent.click(screen.getByRole('button', { name: '通用' }));
+  fireEvent.click(screen.getByText('通用'));
   const toggle = await screen.findByRole('switch', { name: '开发者模式' });
   expect(screen.queryByText('开发者中心')).toBeNull();
   fireEvent.click(toggle);
@@ -72,7 +72,7 @@ it('developer mode controls visibility only, and evaluation has no actions or re
   fireEvent.click(screen.getByText('Agent 评测'));
   expect(screen.getByText('Agent 评测尚未开放')).toBeInTheDocument();
   expect(queries).toBe(1);
-  fireEvent.click(screen.getByRole('button', { name: '通用' }));
+  fireEvent.click(screen.getByText('通用'));
   fireEvent.click(screen.getByRole('switch', { name: '开发者模式' }));
   await waitFor(() => expect(screen.queryByText('开发者中心')).toBeNull());
 });
